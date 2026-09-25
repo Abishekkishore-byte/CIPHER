@@ -1,0 +1,265 @@
+# CIPHER — Status (2026-09-22, phase 9)
+
+What is real, what is not, and what was not verified.
+
+## Test results
+
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **281 passed, 0 failed.**
+
+| suite | tests |
+|---|---|
+| cipher-core unit | 65 |
+| core `agent_loop` (scripted model) | 11 |
+| core `boundary`, `proof`, `semantic` | 15 |
+| core `detection` (benchmark floors) | 4 |
+| cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
+| tools `end_to_end` (real files, real tools) | 10 |
+| tools `crew` (planner + scoped workers on a real project) | 3 |
+| cipher-model unit | 32 |
+| model `wire` (real HTTP to a local stand-in server) | 4 |
+| cipher-mcp unit | 3 |
+| mcp `gateway` (a real MCP server process over stdio) | 11 |
+| cipher-store unit (sealing, tamper, expiry, removal, key wrapping) | 24 |
+| store `resume` (a session across a simulated restart) | 1 |
+| cipher-api unit | 2 |
+| api `http` (a real listener, real client, raw TCP) | 13 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy) | 25 |
+
+`cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
+
+## Implemented
+
+- Model-driven agent loop with budgets (steps, tool calls, failures, repeats), approval,
+  unknown-tool recovery.
+- Secret detection in source/config; `protect` on every tool result and on the goal.
+- Capability store (scoped, counted, expiring, revocable) and the re-hydration gate.
+- `assert_clean`: refuses to send any request carrying a vaulted value to a non-local model.
+- Provenance, nonce-fenced envelopes, instruction-shaped-content scan.
+- Audit trail with per-ref `trace` and counter `summary`; no free-text field.
+- 12 real tools: read/write/edit file, list, search code/files, git status/diff/log/add/commit,
+  run_command with risk classification, ceiling and timeout.
+- Workspace confinement (absolute, traversal, symlink).
+- Providers: Ollama, OpenAI-compatible (OpenAI, DeepSeek, any `/v1/chat/completions`),
+  Anthropic Messages.
+- `cipher` CLI: one-shot and REPL, `--model`, `--privacy standard|strict|paranoid`,
+  `--dir`, `--yes`, `init`, `audit`, `tools`, `doctor`, `/audit`, `/trace REF`, `/vault`.
+
+Phase 2 added:
+
+- `cipher init` and `.cipher/config.yaml`, merged **tighten-only** — a project file cannot
+  choose a remote model or raise the shell ceiling. Verified live against a hostile config.
+- Never-read paths (globs), enforced by the workspace, search, `git_diff` and the shell.
+- Project secret patterns (regex, optional capture group), used by `protect` and the
+  pre-commit scan.
+- `git_add`, `git_commit` with a pre-commit scan of added lines.
+- Enforced command timeout with process-tree kill; 64 KB output cap.
+- Session trails saved to `.cipher/audit/*.jsonl`; `cipher audit [latest|ID]`.
+- Fixes found along the way: refs for multi-word kinds (`EMPLOYEE_ID_01`) did not
+  round-trip because three separate ref regexes disagreed — now one `REF_PATTERN`;
+  `reference_count` was inflated by the example refs in the system prompt.
+
+Phase 3 added:
+
+- **Wire-level tests** (`crates/model/tests/wire.rs`): the real adapters and HTTP client
+  talk to a local server playing each provider's side; the flagship task runs through all
+  three formats and the assertions read the raw request bytes. Mutation-checked — with
+  protection disabled, all three fail.
+- **A live run of the actual `cipher` binary** over HTTP (a scripted stand-in for Ollama,
+  `OLLAMA_HOST=127.0.0.1:11499`): 7 requests, the key in none of them, the never-read
+  file's content in none of them, the fix on disk with the real key, the README injection
+  flagged, the shell refused the credential.
+- **`cipher report`** → `.cipher/report.html`: totals, per-session timeline with filters,
+  and a per-reference **trace view** (stored → granted → spent → resolved). Verified in a
+  browser against that live run: interactions work, no console errors, no horizontal
+  scroll at 375px. Screenshot not captured (the app window was hidden).
+- `OLLAMA_HOST` honoured; "local" now means a loopback host, so an Ollama on another
+  machine is governed as remote. `0.0.0.0` (the bind-all value set on this machine) maps to
+  loopback, as Ollama's own client does.
+- Metric fixes found by building the report: `raw_values_exposed` was hardcoded to 0 and
+  is now measured on every request; each gate refusal was recorded twice; the per-turn line
+  printed "0 refused" under a refused call.
+- The gate is checked **before** the owner is asked to approve a call, so nobody is asked to
+  approve something that will be refused anyway.
+
+Phase 4 added the **MCP tool gateway** (`crates/mcp`): JSON-RPC 2.0 over a child
+process's stdio — initialize handshake, paginated `tools/list`, `tools/call`, per-call
+deadline. Third-party tools obey every rule a built-in does, plus:
+
+- they can never receive a protected value (`may_resolve` is empty, with no setting to widen it);
+- they are registered as `mcp__{server}__{tool}` and cannot shadow a built-in;
+- a description containing instructions aimed at the model (override, role change, false
+  authority, policy talk) is refused registration and audited as an injection attempt —
+  while an honest "List secrets in the vault" is not mistaken for poison;
+- the server gets a minimal environment, plus only the variables the owner names;
+- a project config can *declare* a server; only `--mcp NAME` starts one, and paranoid mode
+  starts none.
+
+Verified against `crates/mcp/tests/fixtures/server.py`, a real server process built to
+misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing name, poisoned
+and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
+environment dump), and live through the CLI. Not tested against a published third-party
+MCP server.
+
+## Passphrase-protected vault key (phase 9)
+
+`cipher key status | protect | change | plain`. Protecting wraps the existing data key —
+XChaCha20-Poly1305 under an Argon2id-derived key (64 MiB, 3 passes, random 16-byte salt) —
+so every saved session keeps opening and changing the passphrase rewrites one small file.
+The cost parameters and salt are bound into the associated data, so they cannot be edited
+down. The key file is only ever replaced atomically. A project can set
+`sessions.require_passphrase: true`; with an unprotected key, sessions are then not saved at all.
+
+The passphrase is typed without echo, or read from `CIPHER_PASSPHRASE` (`CIPHER_NEW_PASSPHRASE`
+for `protect`/`change`) for unattended runs. Listing, removing and pruning sessions need no key.
+
+Verified live: protect (238 ms at full cost in the dev build) → the earlier session still
+resumed with the right passphrase; the wrong one refused; `change` rotated it; `plain` removed
+it; `require_passphrase` made `doctor` fail and sessions stop saving.
+
+Found while testing: `cipher sessions` asked for the passphrase just to list, and with no
+terminal the prompt blocked forever — which would hang any CI job or scripted `serve`. Listing
+is now keyless, and the prompt is skipped when there is no terminal. The resume error also
+pointed at `cipher init` when the real problem was the passphrase; it now names the cause.
+
+## Scoped multi-agent runs (phase 8)
+
+`cipher --crew "goal"` (or `"crew": true` in the API) runs a planner that assigns tasks to a
+researcher, coder, tester or reviewer. All of them — planner included — go through the same
+`agent::run`, so protection, the leak check and the gate have one implementation.
+
+| scope | enforced by |
+|---|---|
+| context | each worker's conversation starts with only the task text; the planner sees reports, not transcripts |
+| tools | a per-session allowlist: tools outside a role are neither offered nor callable; the planner has none |
+| authority | each worker has its own capability store — a researcher's read does not let the coder write |
+| meaning | the vault is shared, so a ref means the same value to every agent |
+| depth | workers cannot delegate; the crew has a task budget and each worker a step budget |
+
+Verified by `tools/tests/crew.rs`, which reads back what each agent's model was actually
+sent, and live with `--crew` on the real binary (researcher → coder; the fix landed with the
+real key; no worker request contained the owner's goal; 0 key occurrences in 8 requests).
+
+Found while building it: text that already contained a ref in a secret position
+(`API_KEY = "CREDENTIAL_01"`, as a planner writes into a task) was being vaulted as a *new*
+secret — a ref for a ref, caught by the leak check as a false alarm. `protect` now never
+vaults a value that is a ref the vault already knows (not crew-specific: an owner quoting a
+ref hit the same path). And "values protected" counted protection events, so a key read by
+two agents showed as 2; it now counts distinct values.
+
+## Local HTTP API (phase 7)
+
+`cipher serve` exposes the same harness on `127.0.0.1` — see [API.md](API.md). Loopback only
+with no option to bind elsewhere; operator and viewer tokens, fresh per start, in
+`~/.cipher/api.json`; `Origin` or a foreign `Host` → 403 (DNS rebinding, browsers); JSON-only
+bodies ≤ 1 MB; references not values unless the operator asks; tools needing approval are
+refused unless the request names them; one turn per session at a time (409).
+
+Verified with 12 tests over real HTTP (and raw TCP for the forged-`Host` case), and live:
+`cipher serve` driven with `curl` — 401 without a token, 403 for the viewer creating a session
+and for a browser `Origin`, the reply carrying `CREDENTIAL_01` and not the key, the viewer's
+trace free of the key, and 0 key occurrences in the 2 requests to the (stand-in) model.
+
+## Sessions sealed at rest (phase 6)
+
+`cipher --resume` continues the latest session, `--resume=ID` a named one; `cipher sessions`
+lists them, `sessions rm ID` overwrites and deletes one, `sessions prune` removes expired ones.
+
+- Each session (messages **and** vault) is one XChaCha20-Poly1305 ciphertext in
+  `.cipher/sessions/ID.session`, with a fresh random nonce per save and the plaintext header
+  as associated data — an edited header (e.g. to dodge expiry) or a transplanted ciphertext
+  fails to decrypt. Saves are atomic.
+- The key is 32 random bytes in `~/.cipher/vault.key` (or `$CIPHER_HOME`), never in the
+  project, so a copied, synced or committed project folder carries only ciphertext.
+- **Grants are not saved.** After a resume a ref from history is refused until the file is
+  re-read, which re-grants it the ordinary way. Refs keep their meaning: numbering continues,
+  so no ref is reused for a different value.
+- Vault values and sealed buffers are zeroized on drop (best-effort, see THREAT_MODEL.md).
+- Retention defaults to 7 days (project file may set 1–30); an expired session is refused.
+
+Verified live across two real processes of the `cipher` binary: run 1 read `config.py`; run 2
+resumed, its immediate write-back was refused, the re-read re-granted it, the write landed
+with the real key intact; the first request of run 2 carried the full history; the key
+appeared in none of 6 requests and not in the session file.
+
+## Secret detection — measured (phase 5)
+
+`cipher bench` (or `cargo run --release -p cipher-core --example bench`) scores the detector
+against two labeled sets in `crates/core/benchdata/`. Synthetic tokens are stored with `§`
+breaks so repository secret scanners do not flag them; the loader removes them.
+
+| set | cases | precision | recall |
+|---|---|---|---|
+| tuning corpus, **before** this phase | 74 | 100% | 44.2% |
+| tuning corpus, after | 74 | 100% | 88.4% |
+| **held-out** (written after tuning, never tuned against) | 23 | **90.0%** | **64.3%** |
+
+**The held-out row is the number to believe.** The detector was fitted to the tuning corpus,
+and the corpus was written by the same hands as the detector; the gap between 88% and 64% is
+the overfitting, shown rather than hidden.
+
+The baseline showed the detector missed every unquoted value — `.env`, YAML, INI, compose,
+Kubernetes — and every HTTP credential, and had a regex bug that meant a field named just
+`password`/`token`/`secret` could never match (only prefixed names like `DB_PASSWORD`). That
+same bug had been *hiding* false positives on `author`, `secretary`, `tokenizer`; fixing it
+required a rule for names that describe a secret (`_url`, `_file`, `_ttl`, `_field`…).
+Unquoted values must mix letters and digits and not read as code, so `password = get_password()`
+and `token = self.token` stay clean.
+
+Known misses, left as misses: base64-encoded and split-across-lines secrets, shapeless values
+in innocently named variables, secrets in comments (tuning `hard`); XML `<password>` elements,
+`docker run -e`, `--password=` CLI flags, `.netrc`, GitLab tokens inside a header string
+(held-out). Known false alarm: a dependency named like a keyword (`"jsonwebtoken": "^9.0.2"`).
+Throughput ≈ 19–27 MB/s (release) on these corpora.
+
+The flagship claim is proven by
+`tools/tests/end_to_end.rs::the_model_fixes_a_file_it_was_never_allowed_to_read_the_secret_of`:
+a model reads `config.py`, rewrites it with a fix, the file on disk keeps the real API key
+and database password, and the model's transcript contains neither.
+
+## Not verified
+
+- **No live *model* run.** The binary has run end to end over real HTTP, but against a
+  scripted stand-in, not a model. Ollama is not installed on this machine and no API keys were
+  used. Every agent test uses the `Scripted` provider. The three HTTP adapters are
+  tested at the serialize/parse level only; they have never talked to a real endpoint.
+  First thing to do: `ollama pull qwen2.5-coder:7b`, then `cipher doctor`, then
+  `cipher "list the files and summarise the project"`.
+- **cipher-desktop** source was ported to the new API but **not compiled** (the
+  MSVC/Tauri check was skipped).
+- **site/** (the browser demo) was not rebuilt. `crates/wasm` compiles and keeps the
+  field names `site/main.js` reads, but `site/pkg/` still holds the old build and needs
+  `wasm-pack build crates/wasm --target web --out-dir ../../site/pkg`.
+
+## Not implemented
+
+Listed so nobody mistakes them for features:
+
+- Per-target YAML policy rows (e.g. "remote_llm: location: pseudonymize") — the config sets
+  modes, ceilings, paths and patterns, not the firewall's per-kind actions
+- OS keychain / DPAPI storage for the key (the passphrase is the stronger option that exists)
+- Project / semantic memory beyond the existing `memory::evaluate` decision
+- Sandboxing beyond workspace cwd and the risk ceiling
+- Streaming responses
+- git branch/stash/checkout as dedicated tools (reachable only via `run_command`)
+- TypeScript/Python SDK (the HTTP API is the integration surface today)
+- TLS, or any non-loopback bind for the API; streaming responses from the API
+- MCP over HTTP/SSE transports (stdio only), MCP resources and prompts (tools only)
+- Configurable roles (the four built-in roles are fixed in code); parallel workers
+- A *live* dashboard (the report is regenerated on demand, not streamed during a session)
+- A larger, independently-written detection corpus (the current one is ~100 cases, same author)
+- Benchmarks beyond detection: agent task success, token overhead, model performance with protected context
+- Semantic-equivalence guard
+
+## Design decisions worth knowing
+
+- **One tool trait with structured JSON arguments.** The old `(EntityKind, String)` trait and
+  the intent→tool lookup-table planner were removed; a model plans now.
+- **Absolute paths are refused**, not canonicalized and compared.
+- **A ref-shaped token not in the vault is ordinary text** — otherwise `SHA_256` breaks.
+- **Command substitution is refused**, not classified.
+- **Capability ids are a counter**; unforgeability is structural (no input channel), and
+  the docs say so.
+
+## Known limitations
+
+See THREAT_MODEL.md § Residual risks.

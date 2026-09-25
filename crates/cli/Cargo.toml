@@ -1,0 +1,27 @@
+[package]
+name = "cipher-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The cipher command: an agent harness that plans, reads and edits a project with every model and tool interaction governed."
+
+[[bin]]
+name = "cipher"
+path = "src/main.rs"
+
+[dependencies]
+cipher-core = { path = "../core" }
+cipher-model = { path = "../model" }
+cipher-tools = { path = "../tools" }
+cipher-mcp = { path = "../mcp" }
+cipher-store = { path = "../store" }
+cipher-api = { path = "../api" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = "0.9"
+rpassword = "7"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

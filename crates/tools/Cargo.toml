@@ -1,0 +1,17 @@
+[package]
+name = "cipher-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The tools CIPHER can actually run: filesystem, search, git and the terminal, each confined to a workspace and declaring what it may ever resolve."
+
+[dependencies]
+cipher-core = { path = "../core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+once_cell = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

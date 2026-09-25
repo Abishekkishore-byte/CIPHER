@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+# crates/desktop is intentionally NOT a default member (`default-members`) — it needs MSVC
+# + WebView2 to build on Windows, and `cargo test`/`cargo build` at the workspace root must
+# keep working on a machine that only has the GNU toolchain the rest of this workspace uses.
+# Build it explicitly: `cargo build -p cipher-desktop` (or `cargo tauri dev`/`build` from
+# inside crates/desktop).
+# crates/wasm is likewise not a default member: it only builds for the wasm32-unknown-unknown
+# target, which the workspace's default GNU/native builds do not target. Build it explicitly:
+# `cargo build -p cipher-wasm --target wasm32-unknown-unknown --release`.
+members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/store", "crates/api", "crates/cli", "crates/desktop", "crates/wasm"]
+default-members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/store", "crates/api", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+authors = ["Deep Pebble"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+once_cell = "1"
+
+# Argon2 at the production cost (64 MiB, 3 passes) takes many seconds unoptimised. Optimise
+# just the KDF crates in dev builds so `cipher key` and a protected-key startup stay usable
+# from a debug binary; everything else keeps fast debug compiles.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

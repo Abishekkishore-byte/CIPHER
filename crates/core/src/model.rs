@@ -1,0 +1,314 @@
+//! The model boundary: what a model is asked, and the check that it was asked safely.
+//!
+//! The trait and its message types live in the core rather than beside the HTTP adapters, for
+//! one reason: [`ModelRequest::assert_clean`]. Before any request crosses to a target that is
+//! not trusted, it is re-read against the vault, and if a single protected value appears in
+//! the clear the request is **refused** rather than sent.
+//!
+//! That check is redundant. [`crate::output::protect`] has already run on everything that goes
+//! into a request, so in a correct run it never fires. It exists precisely because "in a
+//! correct run" is the assumption that fails — a new tool whose output skipped the protect
+//! pass, a prompt assembled by hand, a future refactor that reorders two calls. The invariant
+//! this whole system claims is *no raw sensitive value reaches a remote model*, and an
+//! invariant that is merely maintained by careful coding is one nobody can check. Asserting it
+//! at the boundary turns it into something a test can prove and a bug cannot quietly break.
+
+use serde::{Deserialize, Serialize};
+
+use crate::policy::Target;
+use crate::tool::{ToolCall, ToolSpec};
+use crate::vault::Vault;
+
+/// One turn in the conversation the model sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Message {
+    /// The owner's own words. The only content that may direct the run.
+    User { content: String },
+    /// What the model said, and what it asked to run.
+    Assistant {
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<ToolCall>,
+    },
+    /// What a tool returned, already protected and enveloped.
+    Tool { id: String, tool: String, content: String },
+}
+
+impl Message {
+    pub fn user(content: impl Into<String>) -> Self {
+        Message::User { content: content.into() }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Message::Assistant { content: content.into(), calls: Vec::new() }
+    }
+
+    /// The text a leak check has to look at.
+    pub fn text(&self) -> &str {
+        match self {
+            Message::User { content }
+            | Message::Assistant { content, .. }
+            | Message::Tool { content, .. } => content,
+        }
+    }
+}
+
+/// Everything sent to a model for one turn.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelRequest {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub temperature: f32,
+    /// Where this is going. Decides how strict [`ModelRequest::assert_clean`] is.
+    #[serde(skip)]
+    pub target: Target,
+}
+
+/// A raw value found where it should not be. Carries no value — naming it in an error would
+/// put the secret in a log, which is the thing being prevented.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leak {
+    pub reference: crate::context_ir::EntityRef,
+    pub kind: crate::context_ir::EntityKind,
+    /// Which message it was found in, by index, with the system prompt as `None`.
+    pub message: Option<usize>,
+}
+
+impl std::fmt::Display for Leak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let place = match self.message {
+            None => "the system prompt".to_string(),
+            Some(i) => format!("message {i}"),
+        };
+        write!(
+            f,
+            "a {} value ({}) was about to be sent in the clear in {place}",
+            self.kind.tag(),
+            self.reference
+        )
+    }
+}
+
+impl ModelRequest {
+    pub fn new(system: impl Into<String>, target: Target) -> Self {
+        Self {
+            system: system.into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            temperature: 0.0,
+            target,
+        }
+    }
+
+    pub fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    pub fn push(&mut self, message: Message) -> &mut Self {
+        self.messages.push(message);
+        self
+    }
+
+    /// Refuse to send if any value the vault holds appears in the clear.
+    ///
+    /// Trusted targets are exempt: the owner's own screen and an on-device model are inside
+    /// the boundary, and redacting there would be theatre. For everything else this is the
+    /// last gate before the network.
+    pub fn assert_clean(&self, vault: &Vault) -> Result<(), Leak> {
+        if matches!(self.target, Target::User | Target::LocalModel) {
+            return Ok(());
+        }
+        for (kind, value) in vault.known_values() {
+            // Very short values would collide with ordinary words and make this unusable.
+            // They are also the ones least likely to be a real secret.
+            if value.len() < 6 {
+                continue;
+            }
+            if self.system.contains(&value) {
+                return Err(Leak {
+                    reference: vault.reference_for(&kind, &value).unwrap_or_default(),
+                    kind,
+                    message: None,
+                });
+            }
+            for (i, message) in self.messages.iter().enumerate() {
+                if message.text().contains(&value) {
+                    return Err(Leak {
+                        reference: vault.reference_for(&kind, &value).unwrap_or_default(),
+                        kind,
+                        message: Some(i),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How many distinct vaulted values appear in the clear anywhere in this request — measured,
+    /// for every target. [`ModelRequest::assert_clean`] refuses to send this to a remote model
+    /// when it is non-zero; for an on-device model it is permitted by policy, and this is what
+    /// makes that visible in the audit instead of a zero nobody computed.
+    pub fn raw_count(&self, vault: &Vault) -> usize {
+        vault
+            .known_values()
+            .into_iter()
+            .filter(|(_, value)| value.len() >= 6)
+            .filter(|(_, value)| {
+                self.system.contains(value.as_str())
+                    || self.messages.iter().any(|m| m.text().contains(value.as_str()))
+            })
+            .count()
+    }
+
+    /// How many protected refs the model can see in the conversation. Telemetry for the audit
+    /// event.
+    ///
+    /// The system prompt is deliberately not counted: it names `CREDENTIAL_01` and `PERSON_02`
+    /// as *examples* of the convention, and counting those inflated every request by two refs
+    /// that stood for nothing — a small lie in exactly the number the audit exists to report.
+    pub fn reference_count(&self) -> usize {
+        use crate::context_ir::REF_PATTERN as RE;
+        let mut seen = std::collections::HashSet::new();
+        for text in self.messages.iter().map(Message::text) {
+            for m in RE.find_iter(text) {
+                seen.insert(m.as_str().to_string());
+            }
+        }
+        seen.len()
+    }
+}
+
+/// What a model said back.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct ModelResponse {
+    pub text: String,
+    #[serde(default)]
+    pub calls: Vec<ToolCall>,
+}
+
+/// Why a model could not answer. Separated from a *refusal* to send (a [`Leak`]) because the
+/// two need completely different handling: one is a network problem, the other is a bug or an
+/// attack and must never be retried.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelError {
+    Unreachable(String),
+    Protocol(String),
+    Refused(Leak),
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModelError::Unreachable(e) => write!(f, "the model could not be reached: {e}"),
+            ModelError::Protocol(e) => write!(f, "the model replied in a form we could not read: {e}"),
+            ModelError::Refused(leak) => write!(f, "refused to send: {leak}"),
+        }
+    }
+}
+
+/// A source of completions. Implemented by the adapters in `cipher-model`, and by test doubles.
+///
+/// Note what is *not* in this trait: nothing that takes a raw string. A provider cannot be
+/// handed the user's sentence, only a [`ModelRequest`] that has been through the boundary.
+pub trait ModelProvider: Send + Sync {
+    /// A name for the audit trail, e.g. `ollama/qwen2.5-coder`.
+    fn name(&self) -> String;
+
+    /// Whether this provider runs on-device. Decides the [`Target`] the harness governs for,
+    /// so a local model may be trusted with more and a remote one with nothing.
+    fn is_local(&self) -> bool;
+
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context_ir::EntityKind;
+
+    fn vault_with_key() -> (Vault, String) {
+        let mut vault = Vault::new();
+        let secret = "sk-live-4f8a2bd91c7e5506".to_string();
+        vault.intern(EntityKind::Credential, &secret);
+        (vault, secret)
+    }
+
+    #[test]
+    fn a_clean_request_passes() {
+        let (vault, _) = vault_with_key();
+        let mut request = ModelRequest::new("You are a careful engineer.", Target::RemoteModel);
+        request.push(Message::user("Rotate the key in CREDENTIAL_01."));
+        assert_eq!(request.assert_clean(&vault), Ok(()));
+    }
+
+    #[test]
+    fn a_raw_secret_in_a_message_refuses_the_send() {
+        let (vault, secret) = vault_with_key();
+        let mut request = ModelRequest::new("sys", Target::RemoteModel);
+        request.push(Message::user(format!("the key is {secret}")));
+        let leak = request.assert_clean(&vault).unwrap_err();
+        assert_eq!(leak.message, Some(0));
+        assert_eq!(leak.kind, EntityKind::Credential);
+        // The error itself must not carry the secret.
+        assert!(!leak.to_string().contains(&secret));
+    }
+
+    #[test]
+    fn a_raw_secret_in_the_system_prompt_refuses_the_send() {
+        let (vault, secret) = vault_with_key();
+        let request = ModelRequest::new(format!("context: {secret}"), Target::RemoteModel);
+        assert_eq!(request.assert_clean(&vault).unwrap_err().message, None);
+    }
+
+    #[test]
+    fn a_secret_smuggled_back_in_a_tool_result_is_caught() {
+        // The case the check exists for: a tool whose output skipped the protect pass.
+        let (vault, secret) = vault_with_key();
+        let mut request = ModelRequest::new("sys", Target::RemoteModel);
+        request.push(Message::Tool {
+            id: "1".into(),
+            tool: "read_file".into(),
+            content: format!("API_KEY = \"{secret}\""),
+        });
+        assert!(request.assert_clean(&vault).is_err());
+    }
+
+    #[test]
+    fn a_local_model_is_inside_the_boundary_and_not_redacted() {
+        let (vault, secret) = vault_with_key();
+        let mut request = ModelRequest::new("sys", Target::LocalModel);
+        request.push(Message::user(format!("the key is {secret}")));
+        assert_eq!(
+            request.assert_clean(&vault),
+            Ok(()),
+            "an on-device model is trusted; redacting there would be theatre"
+        );
+    }
+
+    #[test]
+    fn references_are_counted_once_each() {
+        let mut request = ModelRequest::new("sys", Target::RemoteModel);
+        request.push(Message::user("edit CREDENTIAL_01 and PERSON_02, then CREDENTIAL_01 again"));
+        assert_eq!(request.reference_count(), 2);
+    }
+
+    #[test]
+    fn raw_values_are_measured_for_a_local_target_too() {
+        let (vault, secret) = vault_with_key();
+        let mut request = ModelRequest::new("sys", Target::LocalModel);
+        assert_eq!(request.raw_count(&vault), 0);
+        request.push(Message::user(format!("the key is {secret}")));
+        assert_eq!(request.assert_clean(&vault), Ok(()), "local is allowed by policy");
+        assert_eq!(request.raw_count(&vault), 1, "…but it is still counted, not assumed zero");
+    }
+
+    #[test]
+    fn example_references_in_the_system_prompt_are_not_counted() {
+        let request =
+            ModelRequest::new("you will see refs like CREDENTIAL_01 or PERSON_02", Target::RemoteModel);
+        assert_eq!(request.reference_count(), 0);
+    }
+}

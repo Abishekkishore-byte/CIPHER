@@ -1,0 +1,90 @@
+//! Resuming a session end to end: real files, real tools, a scripted model, and a session
+//! that goes to disk encrypted and comes back in what stands in for a new process.
+
+use cipher_core::agent::{self, AutoApprove, Budget, Scripted, Session};
+use cipher_core::audit::{Risk, StopReason};
+use cipher_core::model::ModelResponse;
+use cipher_core::tool::ToolCall;
+use cipher_store::{Key, Store};
+use serde_json::json;
+
+const KEY: &str = "sk-live-4f8a2bd91c7e5506";
+
+fn call(tool: &str, arguments: serde_json::Value) -> ModelResponse {
+    ModelResponse { text: String::new(), calls: vec![ToolCall::new(tool, arguments)] }
+}
+
+fn reply(text: &str) -> ModelResponse {
+    ModelResponse { text: text.into(), calls: vec![] }
+}
+
+#[test]
+fn a_resumed_session_remembers_its_values_but_not_its_grants() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n"))
+        .unwrap();
+    let ws = cipher_tools::Workspace::new(project.path()).unwrap();
+    let registry = cipher_tools::default_set(ws.clone(), Risk::Medium);
+    let store = || {
+        Store::new(
+            project.path().join(".cipher/sessions"),
+            Key::load_or_create(home.path()).unwrap(),
+            7,
+        )
+    };
+
+    // ---- first run: read the config, then stop ----------------------------------------
+    let first = Scripted::new(vec![
+        call("read_file", json!({"path": "config.py"})),
+        reply("It has a 3 second timeout."),
+    ]);
+    let mut session = Session::new();
+    agent::run("what is in config.py?", &first, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    store().save("s1", "scripted", &session.messages, &session.vault).unwrap();
+    drop(session);
+
+    // The file on disk is sealed.
+    let raw = std::fs::read_to_string(project.path().join(".cipher/sessions/s1.session")).unwrap();
+    assert!(!raw.contains(KEY));
+
+    // ---- second run: a new process, resumed from disk ---------------------------------
+    let loaded = store().load("s1").unwrap();
+    let mut session = Session::new();
+    session.vault = loaded.vault;
+    session.messages = loaded.messages;
+
+    let rewrite = json!({"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\nTIMEOUT = 30\n"});
+    let second = Scripted::new(vec![
+        // Straight away, from memory of the old conversation: no grant survived the restart.
+        call("write_file", rewrite.clone()),
+        // Re-read, which re-grants through the ordinary path…
+        call("read_file", json!({"path": "config.py"})),
+        // …and now the same write is allowed.
+        call("write_file", rewrite),
+        reply("Raised the timeout."),
+    ]);
+    let outcome = agent::run(
+        "now raise the timeout to 30",
+        &second,
+        &registry,
+        &AutoApprove,
+        &mut session,
+        ws.root(),
+        Budget::default(),
+    );
+    assert_eq!(outcome.stopped, StopReason::Done);
+
+    let writes: Vec<_> = outcome.steps.iter().filter(|s| s.tool == "write_file").collect();
+    assert!(!writes[0].permitted, "a grant from the previous run was still live after resuming");
+    assert!(writes[1].permitted && writes[1].ok, "{:?}", writes[1]);
+
+    // The same ref still means the same value — the history the model remembers is still true.
+    let transcript = second.transcript();
+    assert!(transcript.contains("CREDENTIAL_01"));
+    assert!(!transcript.contains("CREDENTIAL_02"), "the resumed vault minted a second ref for the same key");
+    assert!(!transcript.contains(KEY), "the model saw the key after resuming");
+
+    let on_disk = std::fs::read_to_string(project.path().join("config.py")).unwrap();
+    assert!(on_disk.contains(KEY) && on_disk.contains("TIMEOUT = 30"), "{on_disk}");
+}

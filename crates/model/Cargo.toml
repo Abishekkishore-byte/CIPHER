@@ -1,0 +1,20 @@
+[package]
+name = "cipher-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Model providers for CIPHER: Ollama, OpenAI-compatible and Anthropic-compatible, behind one trait so the model stays replaceable."
+
+[dependencies]
+cipher-core = { path = "../core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `json` is not a default feature; without it there is no send_json/into_json. `tls` brings
+# rustls, which keeps this pure Rust — the toolchain here is mingw-w64 with no MSVC, so a
+# native OpenSSL dependency would not build.
+ureq = { version = "2", features = ["json", "tls"] }
+
+[dev-dependencies]
+cipher-tools = { path = "../tools" }
+tempfile = "3"

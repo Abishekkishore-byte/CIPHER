@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Cipher</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>cipher</h1>
+    <p class="tagline">raw input never reaches a model until it has been governed</p>
+    <p class="tagline" id="wasm-note">running entirely in this tab — WebAssembly, nothing sent to a server</p>
+    <p class="vault" id="vault-status">loading engine…</p>
+  </header>
+
+  <main>
+    <form id="turn-form" autocomplete="off">
+      <input
+        id="turn-input"
+        type="text"
+        placeholder="Type a sentence — e.g. “Send ₹25,000 from my HDFC account to Ravi's account ending 8832.”"
+        autofocus
+      />
+      <button type="submit">Run</button>
+    </form>
+
+    <section id="log" aria-live="polite"></section>
+  </main>
+
+  <template id="turn-template">
+    <article class="turn">
+      <div class="turn-input"></div>
+      <div class="panes">
+        <div class="pane remote">
+          <h2>what a REMOTE MODEL would see</h2>
+          <pre class="remote-prompt"></pre>
+          <p class="remote-meta"></p>
+        </div>
+        <div class="pane happened">
+          <h2>what happened</h2>
+          <ul class="steps"></ul>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

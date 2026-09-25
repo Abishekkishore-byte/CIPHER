@@ -1,0 +1,1427 @@
+//! `cipher` — the harness, as a command.
+//!
+//! ```text
+//! cipher                          an interactive session in the current directory
+//! cipher "fix the failing test"   one goal, then exit
+//! cipher init                     write .cipher/config.yaml, the project's own policy
+//! cipher audit [latest|ID]        what earlier sessions protected, granted and refused
+//! cipher report                   the same trails as one page, with a trace view per value
+//! cipher --resume[=ID]            continue a saved session (encrypted at rest)
+//! cipher sessions [rm ID|prune]   list, remove or expire saved sessions
+//! cipher serve [--port N]         the same harness as a local HTTP API (loopback only)
+//! cipher key [status|protect|change|plain]   passphrase-protect the vault key
+//! cipher --model ollama:llama3.1  choose the model
+//! cipher --privacy paranoid       read-only tools, on-device model only
+//! cipher tools                    what the model can call, and what each may resolve
+//! cipher doctor                   check the setup before blaming the model
+//! ```
+//!
+//! Inside a session, `/audit` and `/trace REF` are the point of the whole thing: they show
+//! what was protected, what was granted, and where each value actually went.
+
+mod config;
+mod report;
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use cipher_core::agent::{self, Approver, Budget, Decision, Session};
+use cipher_core::audit::{Record, Risk};
+use cipher_core::secrets::Custom;
+use cipher_core::tool::{Tool, ToolCall, ToolSpec};
+use cipher_core::EntityRef;
+use cipher_model::Choice;
+use cipher_tools::{ToolConfig, Workspace};
+
+/// How much the harness is allowed to do on its own. Ordered loosest to strictest, which is
+/// what lets a project config be merged as "may only move right".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Privacy {
+    /// Everything, with the shell capped at project-level work.
+    Standard,
+    /// The shell may only read. Files can still be edited through the file tools, where the
+    /// gate applies — a shell command is the one place a secret could be laundered into an
+    /// argument nobody classified.
+    Strict,
+    /// Read-only tools, and an on-device model or nothing.
+    Paranoid,
+}
+
+impl Privacy {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "standard" => Ok(Privacy::Standard),
+            "strict" => Ok(Privacy::Strict),
+            "paranoid" => Ok(Privacy::Paranoid),
+            other => Err(format!("unknown privacy mode '{other}' (standard|strict|paranoid)")),
+        }
+    }
+
+    fn ceiling(self) -> Risk {
+        match self {
+            Privacy::Standard => Risk::Medium,
+            Privacy::Strict | Privacy::Paranoid => Risk::Safe,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Privacy::Standard => "STANDARD",
+            Privacy::Strict => "STRICT",
+            Privacy::Paranoid => "PARANOID",
+        }
+    }
+}
+
+/// What was said on the command line. `None` means "not said", which is different from the
+/// default: only something the owner actually typed may loosen what the project file set.
+struct Options {
+    positionals: Vec<String>,
+    model: Option<Choice>,
+    privacy: Option<Privacy>,
+    yes: bool,
+    workspace: PathBuf,
+    /// Declared MCP servers the owner asked to start, by name.
+    mcp: Vec<String>,
+    /// `--resume` (latest) or `--resume=ID`.
+    resume: Option<String>,
+    port: Option<u16>,
+    /// Run each goal with a planner and scoped workers instead of one agent.
+    crew: bool,
+}
+
+/// Everything the run will actually use, after the command line and the project file are
+/// merged — plus what the merge refused, so it can be shown rather than silently applied.
+struct Settings {
+    model: Choice,
+    privacy: Privacy,
+    tools: ToolConfig,
+    never_read: Vec<String>,
+    patterns: Vec<Custom>,
+    persist_audit: bool,
+    persist_sessions: bool,
+    require_passphrase: bool,
+    retain_days: u64,
+    /// MCP servers to start: declared by the project, enabled by the owner.
+    mcp: Vec<cipher_mcp::ServerConfig>,
+    /// Where each setting came from, and anything the project file was not allowed to do.
+    notes: Vec<String>,
+}
+
+const USAGE: &str = "\
+cipher — a privacy-native agent harness
+
+USAGE
+  cipher [OPTIONS] [GOAL]
+  cipher init                   write .cipher/config.yaml for this project
+  cipher audit [latest|ID]      list saved session trails, or show one
+  cipher report                 write .cipher/report.html from the saved trails
+  cipher sessions               list saved sessions; `sessions rm ID`, `sessions prune`
+  cipher serve [--port N]       run as a local HTTP API on 127.0.0.1 (default port 4717)
+  cipher key [status|protect|change|plain]
+                                passphrase-protect the key saved sessions are sealed under
+  cipher bench                  measure the secret detector against its labeled corpus
+  cipher tools | doctor | help
+
+OPTIONS
+  --model <spec>     ollama | openai | deepseek | anthropic, optionally :model-name
+  --privacy <mode>   standard (default) | strict | paranoid
+  --dir <path>       workspace root (default: the current directory)
+  --mcp <name>       start an MCP server declared in .cipher/config.yaml (repeatable)
+  --resume[=ID]      continue the latest saved session, or the one named
+  --crew             a planner splits the goal between scoped agents (researcher, coder,
+                     tester, reviewer), each seeing only its task and its tools
+  --yes              approve tool calls without asking. Use only where the blast radius
+                     is already bounded by --privacy and the registry.
+
+  .cipher/config.yaml can make a project stricter than these defaults, never looser.
+  Loosening — a remote model, a weaker mode — takes the flag.
+
+IN A SESSION
+  /audit             every privacy decision this session made
+  /trace REF         where one protected value came from and went
+  /vault             how many values are held (never what they are)
+  /tools             the registered tools
+  /exit";
+
+fn parse_args() -> Result<Options, String> {
+    let mut positionals = Vec::new();
+    let mut model = None;
+    let mut privacy = None;
+    let mut yes = false;
+    let mut mcp = Vec::new();
+    let mut resume = None;
+    let mut port = None;
+    let mut crew = false;
+    let mut workspace = std::env::current_dir().map_err(|e| e.to_string())?;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--model" | "-m" => {
+                model = Some(Choice::parse(&args.next().ok_or("--model needs a value")?)?)
+            }
+            "--privacy" | "-p" => {
+                privacy = Some(Privacy::parse(&args.next().ok_or("--privacy needs a value")?)?)
+            }
+            "--dir" | "-C" => workspace = PathBuf::from(args.next().ok_or("--dir needs a path")?),
+            "--yes" | "-y" => yes = true,
+            "--crew" => crew = true,
+            "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
+            "--resume" => resume = Some("latest".to_string()),
+            "--port" => {
+                port = Some(
+                    args.next()
+                        .ok_or("--port needs a number")?
+                        .parse()
+                        .map_err(|_| "--port needs a number from 0 to 65535")?,
+                )
+            }
+            other if other.starts_with("--resume=") => {
+                resume = Some(other.trim_start_matches("--resume=").to_string())
+            }
+            "--help" | "-h" | "help" => return Err(USAGE.into()),
+            other if other.starts_with('-') => return Err(format!("unknown option '{other}'")),
+            other => positionals.push(other.to_string()),
+        }
+    }
+    Ok(Options { positionals, model, privacy, yes, workspace, mcp, resume, port, crew })
+}
+
+/// Merge the command line over the project file under the tighten-only rule.
+fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, String> {
+    let file = file.unwrap_or_default();
+    let mut notes = Vec::new();
+
+    // Privacy: every value a file can name is at least as strict as the default, so the file
+    // may set it freely. A flag overrides in either direction — the owner typed it.
+    let from_file = file.privacy.as_deref().map(Privacy::parse).transpose()?;
+    let privacy = match (options.privacy, from_file) {
+        (Some(flag), Some(f)) if flag < f => {
+            notes.push(format!(
+                "privacy {} from --privacy overrides the project's {}",
+                flag.label(),
+                f.label()
+            ));
+            flag
+        }
+        (Some(flag), _) => flag,
+        (None, Some(f)) => {
+            notes.push(format!("privacy {} from .cipher/config.yaml", f.label()));
+            f
+        }
+        (None, None) => Privacy::Standard,
+    };
+
+    // Model: a file may choose an on-device model. Choosing a remote one would send the
+    // project off the machine on the say-so of a file anyone could have committed.
+    let model = match (&options.model, file.model.as_deref()) {
+        (Some(flag), _) => flag.clone(),
+        (None, Some(spec)) => {
+            let chosen = Choice::parse(spec)?;
+            if matches!(chosen, Choice::Ollama { .. }) {
+                notes.push(format!("model {} from .cipher/config.yaml", chosen.describe()));
+                chosen
+            } else {
+                notes.push(format!(
+                    "IGNORED model '{spec}' in .cipher/config.yaml: a project file may not \
+                     choose a remote model. Pass --model {spec} to use it."
+                ));
+                Choice::default_local()
+            }
+        }
+        (None, None) => Choice::default_local(),
+    };
+
+    // MCP: declared by the file, started only by name from the command line.
+    let mut mcp = Vec::new();
+    for name in &options.mcp {
+        match file.mcp.servers.iter().find(|s| &s.name == name) {
+            Some(server) => mcp.push(server.clone()),
+            None => {
+                return Err(format!(
+                    "--mcp {name}: no server with that name is declared in .cipher/config.yaml"
+                ))
+            }
+        }
+    }
+    if privacy == Privacy::Paranoid && !mcp.is_empty() {
+        return Err("paranoid mode runs no third-party code; drop --mcp or use another mode".into());
+    }
+    let idle: Vec<&str> = file
+        .mcp
+        .servers
+        .iter()
+        .map(|s| s.name.as_str())
+        .filter(|n| !options.mcp.iter().any(|m| m == n))
+        .collect();
+    if !idle.is_empty() {
+        notes.push(format!(
+            "MCP server(s) declared but not started: {} (start with --mcp NAME)",
+            idle.join(", ")
+        ));
+    }
+
+    if privacy == Privacy::Paranoid && !matches!(model, Choice::Ollama { .. }) {
+        return Err(
+            "paranoid mode runs on-device only; use --model ollama or a different mode".into()
+        );
+    }
+
+    // Shell ceiling: the mode grants one; the file may only lower it.
+    let mut ceiling = privacy.ceiling();
+    if let Some(spec) = file.tools.terminal.ceiling.as_deref() {
+        let asked = config::parse_risk(spec)?;
+        if asked < ceiling {
+            notes.push(format!("shell ceiling {asked} from .cipher/config.yaml"));
+            ceiling = asked;
+        } else if asked > ceiling {
+            notes.push(format!(
+                "IGNORED shell ceiling '{spec}' in .cipher/config.yaml: it is looser than \
+                 {ceiling}, which {} grants",
+                privacy.label()
+            ));
+        }
+    }
+
+    let timeout_secs = file.tools.terminal.timeout_secs.unwrap_or(120).clamp(1, 3600);
+    let patterns = config::compile_patterns(&file.protect.patterns)?;
+    if !file.protect.never_read.is_empty() {
+        notes.push(format!("{} never-read path pattern(s)", file.protect.never_read.len()));
+    }
+    if !patterns.is_empty() {
+        notes.push(format!("{} project secret pattern(s)", patterns.len()));
+    }
+    if !file.tools.disabled.is_empty() {
+        notes.push(format!("disabled: {}", file.tools.disabled.join(", ")));
+    }
+
+    Ok(Settings {
+        model,
+        privacy,
+        tools: ToolConfig {
+            ceiling,
+            timeout_secs,
+            disabled: file.tools.disabled,
+            patterns: patterns.clone(),
+        },
+        never_read: file.protect.never_read,
+        patterns,
+        persist_audit: file.audit.persist,
+        persist_sessions: file.sessions.persist,
+        require_passphrase: file.sessions.require_passphrase,
+        retain_days: file.sessions.retain_days.clamp(1, 30),
+        mcp,
+        notes,
+    })
+}
+
+/// Asks the owner, in the terminal. The one implementation that can actually say no.
+struct Ask {
+    auto: bool,
+}
+
+impl Approver for Ask {
+    fn approve(&self, call: &ToolCall, spec: &ToolSpec) -> Decision {
+        if self.auto {
+            return Decision::Once;
+        }
+        println!("\n  ┌─ approval needed ─────────────────────────────────");
+        println!("  │ tool  {}", spec.name);
+        println!("  │ risk  {}", spec.risk);
+        if let Some(why) = call.arguments.get("why").and_then(|v| v.as_str()) {
+            println!("  │ why   {why}");
+        }
+        for (key, value) in call.arguments.as_object().into_iter().flatten() {
+            if key == "why" {
+                continue;
+            }
+            let shown = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+            let shown: String = shown.chars().take(160).collect();
+            println!("  │ {key:<5} {shown}");
+        }
+        println!("  └── [y] once  [a] all this session  [n] no");
+        print!("  > ");
+        io::stdout().flush().ok();
+        let mut answer = String::new();
+        if io::stdin().read_line(&mut answer).unwrap_or(0) == 0 {
+            return Decision::Deny;
+        }
+        match answer.trim() {
+            "y" | "Y" => Decision::Once,
+            "a" | "A" => Decision::Session,
+            _ => Decision::Deny,
+        }
+    }
+}
+
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let options = match parse_args() {
+        Ok(o) => o,
+        Err(message) => {
+            println!("{message}");
+            std::process::exit(if message.starts_with("cipher —") { 0 } else { 2 });
+        }
+    };
+
+    // Subcommands that need neither a model nor a merged policy.
+    match options.positionals.first().map(String::as_str) {
+        Some("init") => return init(&options),
+        Some("audit") => return show_audit(&options),
+        Some("report") => return write_report(&options),
+        Some("key") => return key_command(&options),
+        Some("bench") => return bench(),
+        _ => {}
+    }
+
+    let file = config::load(&options.workspace).unwrap_or_else(|e| fail(e));
+    let settings = settle(&options, file).unwrap_or_else(|e| fail(e));
+    let workspace = Workspace::new(&options.workspace)
+        .map_err(|e| format!("cannot use {}: {e}", options.workspace.display()))
+        .and_then(|w| w.deny(&settings.never_read))
+        .unwrap_or_else(|e| fail(e));
+
+    match options.positionals.first().map(String::as_str) {
+        Some("tools") => return print_tools(&workspace, &settings),
+        Some("doctor") => return doctor(&options, &settings),
+        Some("sessions") => return sessions(&options, &settings),
+        Some("serve") => return serve(&options, &settings, &workspace),
+        _ => {}
+    }
+
+    let (registry, rejected, mut mcp_notes) = build_registry(&workspace, &settings);
+    let provider = settings.model.build().unwrap_or_else(|e| fail(e));
+
+    let project_dir = config::dir(workspace.root());
+    let store = open_store(&project_dir, &settings);
+    let (mut session, id, resumed) = match &options.resume {
+        None => (Session::new(), stamp(cipher_core::capability::now()), None),
+        Some(which) => resume(&project_dir, store.as_ref(), which, &settings),
+    };
+    session.patterns = settings.patterns.clone();
+    // A tool refused for a poisoned description is recorded like any other injection attempt.
+    for r in &rejected {
+        if !r.signals.is_empty() {
+            session.audit.record(cipher_core::Event::InjectionBlocked {
+                source: format!("description of MCP tool {}/{}", r.server, r.tool),
+                signals: r.signals.len(),
+            });
+        }
+    }
+    let approver = Ask { auto: options.yes };
+
+    // Only persist into a project that has opted in with `cipher init` — writing a .cipher
+    // directory into every folder cipher is ever run in would be clutter nobody asked for.
+    let trail = (settings.persist_audit && project_dir.exists()).then(|| trail_path(workspace.root(), &id));
+    let saver = Saver { trail, store, id: id.clone(), model: provider.name(), crew: options.crew };
+
+    banner(&workspace, &options, &settings, registry.len(), provider.name(), saver.trail.as_deref());
+    match (&resumed, &saver.store) {
+        (Some(note), _) => println!("  session   {id} — {note}"),
+        (None, Some(_)) => println!("  session   {id} — saved encrypted to .cipher/sessions/"),
+        (None, None) => {}
+    }
+    for note in mcp_notes.drain(..) {
+        println!("  mcp       {note}");
+    }
+    if !settings.mcp.is_empty() {
+        println!();
+    }
+
+    let goal = options.positionals.join(" ");
+    if goal.is_empty() {
+        repl(&*provider, &registry, &approver, &mut session, workspace.root(), &saver);
+    } else {
+        turn(&goal, &*provider, &registry, &approver, &mut session, workspace.root(), &saver);
+    }
+
+    if saver.store.is_some() {
+        println!(
+            "\n{} value(s) in the session vault; on disk only encrypted, in \
+             .cipher/sessions/{id}.session (resume with --resume={id}).",
+            session.vault.len()
+        );
+    } else {
+        println!(
+            "\n{} value(s) held in the session vault, never written to disk.",
+            session.vault.len()
+        );
+    }
+}
+
+/// Where a turn's results go: the audit trail and, when enabled, the sealed session.
+struct Saver {
+    trail: Option<PathBuf>,
+    store: Option<cipher_store::Store>,
+    id: String,
+    model: String,
+    /// Not a destination, but decided once per run like the rest: one agent, or a crew.
+    crew: bool,
+}
+
+impl Saver {
+    fn save(&self, session: &Session) {
+        persist(self.trail.as_deref(), session);
+        if let Some(store) = &self.store {
+            if let Err(e) = store.save(&self.id, &self.model, &session.messages, &session.vault) {
+                eprintln!("  (could not save the session: {e})");
+            }
+        }
+    }
+}
+
+/// The session store for an initialised project, if sessions are enabled and a key can be
+/// had. `None` means sessions simply are not saved — never that they are saved unencrypted.
+fn open_store(project_dir: &Path, settings: &Settings) -> Option<cipher_store::Store> {
+    if !settings.persist_sessions || !project_dir.exists() {
+        return None;
+    }
+    let key_dir = cipher_store::Key::default_dir()?;
+    if settings.require_passphrase && cipher_store::Key::state(&key_dir) != cipher_store::KeyState::Protected {
+        eprintln!(
+            "  (sessions will not be saved: this project requires a passphrase-protected vault \
+             key — run `cipher key protect`)"
+        );
+        return None;
+    }
+    match cipher_store::Key::load_or_create_with(&key_dir, &ask_passphrase) {
+        Ok(key) => Some(cipher_store::Store::new(project_dir.join("sessions"), key, settings.retain_days)),
+        Err(e) => {
+            eprintln!("  (sessions will not be saved: the vault key is unavailable: {e})");
+            None
+        }
+    }
+}
+
+/// The passphrase for a protected key: `CIPHER_PASSPHRASE` if set, else typed without echo.
+/// Only called when the key file is actually protected.
+///
+/// With no interactive terminal (CI, a service, `cipher serve` started from a script) it does
+/// not prompt at all: a prompt nobody can answer is a process that hangs forever.
+fn ask_passphrase() -> Option<zeroize::Zeroizing<String>> {
+    use std::io::IsTerminal;
+    cipher_store::env_passphrase()
+        .or_else(|| {
+            if !std::io::stdin().is_terminal() {
+                return None;
+            }
+            rpassword::prompt_password("vault passphrase: ").ok().map(zeroize::Zeroizing::new)
+        })
+        .filter(|p| !p.is_empty())
+}
+
+/// A new passphrase: `CIPHER_NEW_PASSPHRASE` (for provisioning scripts), else typed twice.
+fn ask_new_passphrase() -> zeroize::Zeroizing<String> {
+    if let Ok(p) = std::env::var("CIPHER_NEW_PASSPHRASE") {
+        return zeroize::Zeroizing::new(p);
+    }
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        fail("no terminal to type a passphrase into; set CIPHER_NEW_PASSPHRASE to provide one");
+    }
+    let first = rpassword::prompt_password("new vault passphrase: ")
+        .unwrap_or_else(|e| fail(format!("cannot read a passphrase here: {e}")));
+    let second = rpassword::prompt_password("again: ")
+        .unwrap_or_else(|e| fail(format!("cannot read a passphrase here: {e}")));
+    if first != second {
+        fail("the two passphrases differ; nothing was changed");
+    }
+    zeroize::Zeroizing::new(first)
+}
+
+fn key_command(options: &Options) {
+    use cipher_store::{Key, KeyState};
+    let Some(dir) = Key::default_dir() else { fail("no home directory for the vault key") };
+    let path = dir.join("vault.key");
+    let state = Key::state(&dir);
+    match options.positionals.get(1).map(String::as_str) {
+        None | Some("status") => match state {
+            KeyState::Missing => println!("  no vault key yet ({}); one is created on first save", path.display()),
+            KeyState::Plain => println!(
+                "  UNPROTECTED  {}\n  Anyone who can read this file can open your saved sessions.\n  \
+                 `cipher key protect` adds a passphrase; existing sessions keep working.",
+                path.display()
+            ),
+            KeyState::Protected => println!(
+                "  protected by a passphrase (Argon2id)  {}\n  CIPHER_PASSPHRASE unlocks it for unattended runs.",
+                path.display()
+            ),
+        },
+        Some("protect") => {
+            if state == KeyState::Protected {
+                fail("the key is already protected; use `cipher key change`");
+            }
+            let new = ask_new_passphrase();
+            Key::protect(&dir, None, &new).unwrap_or_else(|e| fail(e));
+            println!("  protected {}. Existing sessions are unchanged and still open.", path.display());
+        }
+        Some("change") => {
+            if state != KeyState::Protected {
+                fail("the key is not protected yet; use `cipher key protect`");
+            }
+            let current = ask_passphrase().unwrap_or_else(|| fail(cipher_store::Error::NeedsPassphrase));
+            let new = ask_new_passphrase();
+            Key::protect(&dir, Some(&current), &new).unwrap_or_else(|e| fail(e));
+            println!("  passphrase changed. Sessions are unchanged and still open.");
+        }
+        Some("plain") => {
+            if state != KeyState::Protected {
+                fail("the key is not protected");
+            }
+            let current = ask_passphrase().unwrap_or_else(|| fail(cipher_store::Error::NeedsPassphrase));
+            Key::unprotect(&dir, &current).unwrap_or_else(|e| fail(e));
+            println!(
+                "  passphrase removed. {} now holds the key directly — anyone who can read it can \
+                 open your saved sessions.",
+                path.display()
+            );
+        }
+        Some(other) => fail(format!("unknown `key {other}` (status, protect, change, plain)")),
+    }
+}
+
+/// Load a saved session into a fresh `Session`. Capabilities start empty on purpose.
+fn resume(
+    project_dir: &Path,
+    store: Option<&cipher_store::Store>,
+    which: &str,
+    settings: &Settings,
+) -> (Session, String, Option<String>) {
+    let Some(store) = store else {
+        // Name the actual reason: "run cipher init" is the wrong advice when the real problem
+        // is a missing or wrong passphrase.
+        let why = if !project_dir.exists() {
+            "sessions are not saved here (run `cipher init`)"
+        } else if !settings.persist_sessions {
+            "sessions.persist is false in .cipher/config.yaml"
+        } else {
+            "the vault key could not be unlocked (the reason is above)"
+        };
+        fail(format!("cannot resume: {why}"));
+    };
+    let id = if which == "latest" {
+        match store.latest() {
+            Some(h) => h.id,
+            None => fail("no saved sessions to resume"),
+        }
+    } else {
+        which.to_string()
+    };
+    let loaded = store.load(&id).unwrap_or_else(|e| fail(e));
+    let mut session = Session::new();
+    session.vault = loaded.vault;
+    session.messages = loaded.messages;
+    // Continue the same trail, so the saved audit is the whole history of the session.
+    let trail = project_dir.join("audit").join(format!("{id}.jsonl"));
+    if trail.exists() {
+        session.audit = cipher_core::Audit::restore(load_trail(&trail));
+    }
+    let note = format!(
+        "resumed ({} message(s), {} protected value(s); grants start empty — re-read a file \
+         before writing a value back)",
+        session.messages.len(),
+        session.vault.len()
+    );
+    (session, id, Some(note))
+}
+
+/// Serve the harness over HTTP on this machine. Fresh tokens every start, written to a file in
+/// the owner's profile rather than printed, so they do not end up in terminal scrollback,
+/// screen shares or CI logs.
+fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
+    let (registry, _rejected, notes) = build_registry(workspace, settings);
+    let provider = settings.model.build().unwrap_or_else(|e| fail(e));
+    let model = provider.name();
+    let store = open_store(&config::dir(workspace.root()), settings);
+    let persisted = store.is_some();
+    let tokens = cipher_api::Tokens {
+        operator: cipher_api::new_token(),
+        viewer: cipher_api::new_token(),
+    };
+    let harness = cipher_api::Harness {
+        provider,
+        registry,
+        patterns: settings.patterns.clone(),
+        store,
+        workspace: workspace.root().to_path_buf(),
+    };
+    let running = cipher_api::start(options.port.unwrap_or(4717), tokens.clone(), harness)
+        .unwrap_or_else(|e| fail(format!("could not listen: {e}")));
+    let url = format!("http://127.0.0.1:{}", running.port);
+
+    let Some(home) = cipher_store::Key::default_dir() else {
+        fail("no home directory to write the API tokens to");
+    };
+    let token_file = home.join("api.json");
+    let written = std::fs::create_dir_all(&home).and_then(|_| {
+        let body = serde_json::json!({
+            "url": url,
+            "operator": tokens.operator,
+            "viewer": tokens.viewer,
+            "project": workspace.display_root(),
+        });
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&token_file)?;
+        file.write_all(serde_json::to_string_pretty(&body).unwrap().as_bytes())
+    });
+    if let Err(e) = written {
+        fail(format!("could not write {}: {e}", token_file.display()));
+    }
+
+    println!("CIPHER API on {url}  (loopback only)");
+    println!("  project   {}", workspace.display_root());
+    println!("  model     {model}");
+    println!("  privacy   {}", settings.privacy.label());
+    println!("  sessions  {}", if persisted { "saved encrypted" } else { "in memory only" });
+    for note in notes {
+        println!("  mcp       {note}");
+    }
+    println!("  tokens    {} (new on every start; operator runs, viewer reads)", token_file.display());
+    println!("
+  curl -s -H \"Authorization: Bearer $OPERATOR\" -H \"Content-Type: application/json\" \\");
+    println!("       -d '{{}}' {url}/sessions");
+    println!("
+Ctrl+C to stop.");
+    running.wait();
+}
+
+fn sessions(options: &Options, settings: &Settings) {
+    let project_dir = config::dir(&options.workspace);
+    if !project_dir.exists() {
+        fail("sessions are not saved here (run `cipher init`)");
+    }
+    // Listing, removing and pruning read plaintext headers and overwrite ciphertext; none of
+    // it needs the key, so none of it asks for the passphrase.
+    let store = cipher_store::Store::keyless(project_dir.join("sessions"), settings.retain_days);
+    match options.positionals.get(1).map(String::as_str) {
+        Some("rm") => {
+            let Some(id) = options.positionals.get(2) else { fail("usage: cipher sessions rm ID") };
+            match store.remove(id) {
+                Ok(()) => println!("  removed  {id} (overwritten, then deleted)"),
+                Err(e) => fail(e),
+            }
+        }
+        Some("prune") => {
+            let removed = store.prune();
+            println!("  removed {} session(s) past {} day(s)", removed.len(), settings.retain_days);
+            for id in removed {
+                println!("    {id}");
+            }
+        }
+        Some(other) => fail(format!("unknown `sessions {other}` (use: rm ID, prune)")),
+        None => {
+            let list = store.list();
+            if list.is_empty() {
+                println!("no saved sessions");
+                return;
+            }
+            let now = cipher_core::capability::now();
+            for h in list {
+                let age = now.saturating_sub(h.updated);
+                let age = if age < 3600 {
+                    format!("{}m ago", age / 60)
+                } else if age < 86_400 {
+                    format!("{}h ago", age / 3600)
+                } else {
+                    format!("{}d ago", age / 86_400)
+                };
+                let flag = if store.is_expired(&h) { "  EXPIRED" } else { "" };
+                println!("  {}  {:>8}  {:>3} msg  {}{flag}", h.id, age, h.messages, h.model);
+            }
+            println!("\n`cipher --resume` continues the latest; `--resume=ID` a specific one.");
+        }
+    }
+}
+
+fn banner(
+    workspace: &Workspace,
+    options: &Options,
+    settings: &Settings,
+    tools: usize,
+    model: String,
+    trail: Option<&Path>,
+) {
+    println!("┌──────────────────────────────────────────────────────────────┐");
+    println!("│  CIPHER — a privacy-native agent harness                     │");
+    println!("└──────────────────────────────────────────────────────────────┘");
+    println!("  project   {}", workspace.display_root());
+    println!("  model     {model}");
+    println!("  privacy   {}", settings.privacy.label());
+    println!("  tools     {tools} registered");
+    if options.yes {
+        println!("  approval  AUTOMATIC (--yes)");
+    }
+    if options.crew {
+        println!("  mode      CREW (planner → researcher / coder / tester / reviewer)");
+    }
+    if let Some(trail) = trail {
+        let shown = trail.to_string_lossy();
+        println!("  audit     {}", shown.strip_prefix(r"\\?\").unwrap_or(&shown));
+    }
+    for note in &settings.notes {
+        println!("  policy    {note}");
+    }
+    println!();
+}
+
+/// A session's trail, named by its id (UTC start time), so `cipher audit` lists them in order
+/// and a resumed session keeps writing to the trail it started.
+fn trail_path(root: &Path, id: &str) -> PathBuf {
+    config::dir(root).join("audit").join(format!("{id}.jsonl"))
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC from Unix seconds, without pulling in a date library for one line.
+fn stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Howard Hinnant's days-from-civil, inverted.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Write the whole trail. The event type has no field that can hold a protected value, so
+/// this file is safe by construction rather than by redaction.
+fn persist(trail: Option<&Path>, session: &Session) {
+    if let Some(path) = trail {
+        if let Err(e) = std::fs::write(path, session.audit.to_jsonl() + "\n") {
+            eprintln!("  (could not save the audit trail to {}: {e})", path.display());
+        }
+    }
+}
+
+fn init(options: &Options) {
+    match config::init(&options.workspace) {
+        Ok(written) => {
+            for path in written {
+                println!("  created  {}", path.display());
+            }
+            println!(
+                "\nEdit .cipher/config.yaml to add never-read paths and project secret patterns."
+            );
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// Saved trail files, oldest first.
+fn trail_files(workspace: &Path) -> Vec<PathBuf> {
+    let dir = config::dir(workspace).join("audit");
+    let mut trails: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+                .collect()
+        })
+        .unwrap_or_default();
+    trails.sort();
+    trails
+}
+
+fn load_trail(path: &Path) -> Vec<Record> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Score the detector. Both sets are printed, and the held-out one is labelled as the number
+/// to believe: the tuning corpus is what the detector was fitted to, so it flatters it.
+fn bench() {
+    use cipher_core::bench::{load, render, run, CORPUS, HOLDOUT};
+    println!("tuning corpus — the detector was fitted to these, so this flatters it
+");
+    print!("{}", render(&run(&load(CORPUS).unwrap_or_else(|e| fail(e)))));
+    println!("
+held-out — written after tuning and never tuned against: the honest estimate
+");
+    print!("{}", render(&run(&load(HOLDOUT).unwrap_or_else(|e| fail(e)))));
+}
+
+fn write_report(options: &Options) {
+    let root = config::dir(&options.workspace);
+    if !root.exists() {
+        fail("no .cipher/ here — run `cipher init` first so sessions are saved");
+    }
+    let sessions: Vec<(String, Vec<Record>)> = trail_files(&options.workspace)
+        .iter()
+        .map(|p| {
+            (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), load_trail(p))
+        })
+        .collect();
+    let out = root.join("report.html");
+    let page = report::render(&options.workspace, &sessions);
+    match std::fs::write(&out, page) {
+        Ok(()) => println!("  wrote  {}  ({} session(s))", out.display(), sessions.len()),
+        Err(e) => fail(format!("{}: {e}", out.display())),
+    }
+}
+
+fn show_audit(options: &Options) {
+    let dir = config::dir(&options.workspace).join("audit");
+    let trails = trail_files(&options.workspace);
+    if trails.is_empty() {
+        println!("no saved sessions in {} (run `cipher init` to enable them)", dir.display());
+        return;
+    }
+
+    let load = load_trail;
+
+    let Some(which) = options.positionals.get(1) else {
+        for path in &trails {
+            let mut audit = cipher_core::Audit::new();
+            let records = load(path);
+            let count = records.len();
+            for r in records {
+                audit.record(r.event);
+            }
+            let s = audit.summary();
+            println!(
+                "  {}  {count:>4} events · {} protected · {} refused · {} raw exposed",
+                path.file_stem().unwrap_or_default().to_string_lossy(),
+                s.protected,
+                s.refusals + s.blocked,
+                s.raw_values_exposed
+            );
+        }
+        println!("\n`cipher audit latest` or `cipher audit ID` to see one.");
+        return;
+    };
+
+    let path = if which == "latest" {
+        trails.last().cloned()
+    } else {
+        trails.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == *which)).cloned()
+    };
+    let Some(path) = path else { fail(format!("no saved session '{which}'")) };
+    println!("  {}", path.display());
+    for record in load(&path) {
+        println!("  {}  {}", stamp(record.at).split('-').nth(1).unwrap_or(""), summarize(&record.event));
+    }
+}
+
+fn turn(
+    goal: &str,
+    provider: &dyn cipher_core::ModelProvider,
+    registry: &cipher_core::Registry,
+    approver: &dyn Approver,
+    session: &mut Session,
+    workspace: &std::path::Path,
+    saver: &Saver,
+) {
+    let run = if saver.crew { cipher_core::crew::run } else { agent::run };
+    let outcome = run(goal, provider, registry, approver, session, workspace, Budget::default());
+
+    for step in &outcome.steps {
+        if step.tool == "assign" {
+            let role = step.arguments.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+            let mark = if step.ok { "✓" } else { "✗" };
+            let first = step.observed.lines().next().unwrap_or("");
+            println!("  {mark} → {role}: {first}");
+        } else if step.permitted {
+            let mark = if step.ok { "✓" } else { "✗" };
+            println!("  {mark} {}", step.tool);
+        } else {
+            println!(
+                "  ⃠ {} — {}",
+                step.tool,
+                step.denial_reason.clone().unwrap_or_default()
+            );
+        }
+        for signal in &step.injection_signals {
+            println!(
+                "    ⚠ instruction-shaped content in that result ({:?}): {}",
+                signal.kind, signal.excerpt
+            );
+        }
+    }
+
+    if !outcome.reply.trim().is_empty() {
+        println!("\n{}", outcome.reply.trim());
+    }
+    if outcome.stopped != cipher_core::StopReason::Done {
+        println!("\n(stopped: {})", outcome.stopped);
+    }
+    saver.save(session);
+    let summary = session.audit.summary();
+    println!(
+        "\n  privacy  {} protected · {} granted · {} refused or blocked · {} raw values sent to a model",
+        summary.protected,
+        summary.capabilities_issued,
+        // A tool that never declared a kind is refused at the gate as a blocked call, not a
+        // capability refusal; counting only one of the two printed "0 refused" directly under
+        // a refused run_command.
+        summary.refusals + summary.blocked,
+        summary.raw_values_exposed
+    );
+}
+
+fn repl(
+    provider: &dyn cipher_core::ModelProvider,
+    registry: &cipher_core::Registry,
+    approver: &dyn Approver,
+    session: &mut Session,
+    workspace: &std::path::Path,
+    saver: &Saver,
+) {
+    println!("Type a goal. /exit to leave, /audit to see what was protected.\n");
+    let stdin = io::stdin();
+    loop {
+        print!("you › ");
+        io::stdout().flush().ok();
+        let mut line = String::new();
+        if stdin.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let input = line.trim();
+        if input.is_empty() {
+            continue;
+        }
+        match input {
+            "/exit" | "/quit" | "/q" => break,
+            "/audit" => {
+                print_audit(session);
+                continue;
+            }
+            "/vault" => {
+                println!(
+                    "  {} value(s) held, {} live capabilit(ies). Contents are never printed.\n",
+                    session.vault.len(),
+                    session.capabilities.len()
+                );
+                continue;
+            }
+            "/tools" => {
+                for spec in registry.specs() {
+                    println!("  {:<16} {}", spec.name, spec.risk);
+                }
+                println!();
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(reference) = input.strip_prefix("/trace ") {
+            print_trace(session, reference.trim());
+            continue;
+        }
+        turn(input, provider, registry, approver, session, workspace, saver);
+        println!();
+    }
+}
+
+fn print_audit(session: &Session) {
+    for record in session.audit.records() {
+        println!("  {}", summarize(&record.event));
+    }
+    let s = session.audit.summary();
+    println!(
+        "\n  {} protected · {} minimized · {} granted · {} spent · {} refused · \
+         {} raw values exposed\n",
+        s.protected, s.minimized, s.capabilities_issued, s.rehydrations, s.refusals,
+        s.raw_values_exposed
+    );
+}
+
+fn print_trace(session: &Session, reference: &str) {
+    let reference = EntityRef(reference.to_string());
+    let trace = session.audit.trace(&reference);
+    if trace.is_empty() {
+        println!("  nothing recorded for {reference}\n");
+        return;
+    }
+    println!("  {reference}");
+    for record in trace {
+        println!("    ↓ {}", summarize(&record.event));
+    }
+    println!();
+}
+
+/// One line per event. Deliberately reads as prose — an audit nobody can read is not an audit.
+fn summarize(event: &cipher_core::Event) -> String {
+    use cipher_core::Event::*;
+    match event {
+        ContextDetected { reference, kind, sensitivity } => {
+            format!("detected {reference} ({}, {sensitivity:?})", kind.tag())
+        }
+        VaultStored { reference, kind } => {
+            format!("stored {reference} ({}) in the vault", kind.tag())
+        }
+        Classified { reference, target, action } => {
+            format!("{reference} → {target}: {action:?}")
+        }
+        Minimized { reference } => format!("dropped {reference}, the task did not need it"),
+        ExposureDenied { target, reason } => format!("refused to expose to {target}: {reason}"),
+        CapabilityIssued { reference, target, purpose, .. } => {
+            format!("granted {target} use of {reference} for {purpose}")
+        }
+        CapabilityRedeemed { reference, operation, .. } => {
+            format!("spent a grant on {reference} to {operation}")
+        }
+        CapabilityRefused { reference, target, denial } => {
+            format!("refused {target} the value of {reference}: {denial}")
+        }
+        ModelRequest { target, exposed, raw_exposed } => {
+            format!("asked {target}: {exposed} reference(s), {raw_exposed} raw value(s)")
+        }
+        ModelResponse { tool_calls, .. } => format!("model asked for {tool_calls} tool call(s)"),
+        ToolRequest { tool, operation, risk } => format!("{tool}.{operation} ({risk})"),
+        ToolDenied { tool, reason } => format!("denied {tool}: {reason}"),
+        ToolCompleted { tool, ok } => {
+            format!("{tool} {}", if *ok { "succeeded" } else { "failed" })
+        }
+        Rehydrated { reference, target } => format!("resolved {reference} for {target}"),
+        OutputRedacted { target, count } => format!("redacted {count} element(s) for {target}"),
+        InjectionBlocked { source, signals } => {
+            format!("{signals} instruction-shaped signal(s) in {source}")
+        }
+        ConfirmationRequested { tool, risk } => format!("asked the owner about {tool} ({risk})"),
+        ConfirmationResolved { tool, allowed } => {
+            format!("owner {} {tool}", if *allowed { "allowed" } else { "declined" })
+        }
+        AgentStep { index, .. } => format!("step {index}"),
+        Delegated { role, task } => format!("planner assigned task {} to the {role}", task + 1),
+        Returned { role, steps, reason } => format!("{role} returned after {steps} tool call(s): {reason}"),
+        AgentCompleted { steps, reason } => format!("finished after {steps} step(s): {reason}"),
+    }
+}
+
+/// The built-in toolset for the mode, plus the tools of every MCP server the owner started.
+/// Returns the tools refused at connection time and a line per server for the banner.
+fn build_registry(
+    workspace: &Workspace,
+    settings: &Settings,
+) -> (cipher_core::Registry, Vec<cipher_mcp::Rejected>, Vec<String>) {
+    let mut registry = if settings.privacy == Privacy::Paranoid {
+        cipher_tools::read_only_set(workspace.clone())
+    } else {
+        cipher_tools::configured_set(workspace.clone(), &settings.tools)
+    };
+    let mut rejected = Vec::new();
+    let mut notes = Vec::new();
+    for server in &settings.mcp {
+        match cipher_mcp::connect(server) {
+            Ok((tools, refused)) => {
+                notes.push(format!(
+                    "{}: {} tool(s) registered, {} refused",
+                    server.name,
+                    tools.len(),
+                    refused.len()
+                ));
+                for r in &refused {
+                    notes.push(format!("  refused {}/{}: {}", r.server, r.tool, r.reason));
+                }
+                for tool in tools {
+                    if !settings.tools.disabled.contains(&tool.spec().name) {
+                        registry.register(Box::new(tool));
+                    }
+                }
+                rejected.extend(refused);
+            }
+            // A server that will not start is reported, not fatal: the built-in tools still work.
+            Err(e) => notes.push(format!("{}: NOT STARTED — {e}", server.name)),
+        }
+    }
+    (registry, rejected, notes)
+}
+
+fn print_tools(workspace: &Workspace, settings: &Settings) {
+    let (registry, _, notes) = build_registry(workspace, settings);
+    for note in notes {
+        println!("mcp  {note}");
+    }
+    let specs = registry.specs();
+    let w = specs.iter().map(|s| s.name.len()).max().unwrap_or(4).max(15) + 1;
+    println!("{:<w$} {:<12} {:<8} may resolve", "TOOL", "RISK", "CONFIRM");
+    for spec in specs {
+        let resolves = if spec.may_resolve.is_empty() {
+            "nothing".to_string()
+        } else {
+            spec.may_resolve.iter().map(|k| k.tag()).collect::<Vec<_>>().join(", ")
+        };
+        println!(
+            "{:<w$} {:<12} {:<8} {resolves}",
+            spec.name,
+            spec.risk.to_string(),
+            if spec.requires_confirmation { "yes" } else { "no" }
+        );
+    }
+}
+
+/// Check the things that actually go wrong, and say what to do about each.
+fn doctor(options: &Options, settings: &Settings) {
+    println!("workspace");
+    match Workspace::new(&options.workspace) {
+        Ok(w) => println!("  ok    {}", w.display_root()),
+        Err(e) => println!("  FAIL  {}: {e}", options.workspace.display()),
+    }
+
+    println!("policy");
+    if config::path(&options.workspace).exists() {
+        println!("  ok    .cipher/config.yaml loaded");
+    } else {
+        println!("  info  no .cipher/config.yaml — defaults apply (`cipher init` to add one)");
+    }
+    for note in &settings.notes {
+        let level = if note.starts_with("IGNORED") { "warn" } else { "ok  " };
+        println!("  {level}  {note}");
+    }
+
+    println!("sessions");
+    let project_dir = config::dir(&options.workspace);
+    match (settings.persist_sessions, project_dir.exists(), cipher_store::Key::default_dir()) {
+        (false, _, _) => println!("  info  not saved (sessions.persist is false)"),
+        (true, false, _) => println!("  info  not saved (no .cipher/ here — `cipher init` enables them)"),
+        (true, true, None) => println!("  warn  no home directory found for the vault key; sessions will not be saved"),
+        (true, true, Some(dir)) => {
+            let key = match cipher_store::Key::state(&dir) {
+                cipher_store::KeyState::Protected => "passphrase-protected",
+                cipher_store::KeyState::Plain => "UNPROTECTED — `cipher key protect`",
+                cipher_store::KeyState::Missing => "created on first save",
+            };
+            let level = if settings.require_passphrase
+                && cipher_store::Key::state(&dir) != cipher_store::KeyState::Protected
+            {
+                "FAIL"
+            } else {
+                "ok  "
+            };
+            println!(
+                "  {level}  saved encrypted, kept {} day(s); key {} ({key})",
+                settings.retain_days,
+                dir.join("vault.key").display()
+            );
+            if level == "FAIL" {
+                println!("        this project requires a passphrase-protected key; sessions will not be saved");
+            }
+        }
+    }
+
+    println!("git");
+    match std::process::Command::new("git").arg("--version").output() {
+        Ok(o) if o.status.success() => {
+            println!("  ok    {}", String::from_utf8_lossy(&o.stdout).trim())
+        }
+        _ => println!("  warn  git not found; the git tools will report an error when used"),
+    }
+
+    println!("model — {}", settings.model.describe());
+    match &settings.model {
+        Choice::Ollama { host, model } => {
+            match ureq_get(&format!("{}/api/tags", host.trim_end_matches('/'))) {
+                Some(body) if body.contains(model.split(':').next().unwrap_or(model)) => {
+                    println!("  ok    {host} is running and has {model}")
+                }
+                Some(_) => println!(
+                    "  warn  {host} is running but {model} is not pulled — `ollama pull {model}`"
+                ),
+                None => println!("  FAIL  {host} is not responding — start it with `ollama serve`"),
+            }
+        }
+        Choice::OpenAi { key_env, .. } | Choice::Anthropic { key_env, .. } => {
+            if std::env::var(key_env).is_ok() {
+                println!("  ok    {key_env} is set");
+            } else {
+                println!("  FAIL  {key_env} is not set");
+            }
+        }
+    }
+}
+
+/// A single GET, only used by `doctor`. Kept here rather than widening the model crate's
+/// surface for one diagnostic.
+fn ureq_get(url: &str) -> Option<String> {
+    std::process::Command::new("curl")
+        .args(["-s", "--max-time", "3", url])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(model: Option<&str>, privacy: Option<Privacy>) -> Options {
+        Options {
+            positionals: Vec::new(),
+            model: model.map(|m| Choice::parse(m).unwrap()),
+            privacy,
+            yes: false,
+            workspace: PathBuf::from("."),
+            mcp: Vec::new(),
+            resume: None,
+            port: None,
+            crew: false,
+        }
+    }
+
+    fn file(yaml: &str) -> Option<config::File> {
+        Some(serde_yaml::from_str(yaml).unwrap())
+    }
+
+    #[test]
+    fn a_project_file_can_raise_the_privacy_mode() {
+        let s = settle(&options(None, None), file("privacy: strict")).unwrap();
+        assert_eq!(s.privacy, Privacy::Strict);
+    }
+
+    #[test]
+    fn a_flag_can_loosen_what_the_project_file_set_and_says_so() {
+        let s = settle(&options(None, Some(Privacy::Standard)), file("privacy: paranoid")).unwrap();
+        assert_eq!(s.privacy, Privacy::Standard);
+        assert!(s.notes.iter().any(|n| n.contains("overrides")), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn a_project_file_cannot_choose_a_remote_model() {
+        let s = settle(&options(None, None), file("model: openai:gpt-4o")).unwrap();
+        assert!(matches!(s.model, Choice::Ollama { .. }), "a repo file sent the code off-device");
+        assert!(s.notes.iter().any(|n| n.starts_with("IGNORED model")), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn a_project_file_may_choose_an_on_device_model() {
+        let s = settle(&options(None, None), file("model: ollama:llama3.1")).unwrap();
+        assert_eq!(
+            s.model,
+            Choice::Ollama { host: cipher_model::ollama_host(), model: "llama3.1".into() }
+        );
+    }
+
+    #[test]
+    fn the_owners_flag_may_choose_a_remote_model() {
+        let s = settle(&options(Some("openai"), None), None).unwrap();
+        assert!(matches!(s.model, Choice::OpenAi { .. }));
+    }
+
+    #[test]
+    fn a_project_file_can_lower_the_shell_ceiling_but_not_raise_it() {
+        let lowered =
+            settle(&options(None, None), file("tools:\n  terminal:\n    ceiling: safe")).unwrap();
+        assert_eq!(lowered.tools.ceiling, Risk::Safe);
+
+        let raised =
+            settle(&options(None, None), file("tools:\n  terminal:\n    ceiling: high")).unwrap();
+        assert_eq!(raised.tools.ceiling, Risk::Medium, "a repo file raised the ceiling");
+        assert!(raised.notes.iter().any(|n| n.starts_with("IGNORED shell ceiling")));
+    }
+
+    #[test]
+    fn a_project_file_cannot_combine_paranoid_with_a_remote_flag_silently() {
+        let err = settle(&options(Some("openai"), None), file("privacy: paranoid"));
+        assert!(err.is_err(), "paranoid + remote must refuse to start");
+    }
+
+    #[test]
+    fn protections_in_the_project_file_are_applied() {
+        let s = settle(
+            &options(None, None),
+            file(
+                "protect:\n  never_read: ['*.pem']\n  patterns:\n    - name: t\n      regex: 'tok_[a-z]{8}'\ntools:\n  disabled: [run_command]",
+            ),
+        )
+        .unwrap();
+        assert_eq!(s.never_read, vec!["*.pem".to_string()]);
+        assert_eq!(s.patterns.len(), 1);
+        assert_eq!(s.tools.patterns.len(), 1, "the commit scan must see project patterns too");
+        assert_eq!(s.tools.disabled, vec!["run_command".to_string()]);
+    }
+
+    #[test]
+    fn with_no_file_and_no_flags_the_defaults_apply() {
+        let s = settle(&options(None, None), None).unwrap();
+        assert_eq!(s.privacy, Privacy::Standard);
+        assert_eq!(s.tools.ceiling, Risk::Medium);
+        assert!(matches!(s.model, Choice::Ollama { .. }));
+        assert!(s.notes.is_empty());
+    }
+
+    const WITH_SERVER: &str =
+        "mcp:\n  servers:\n    - name: docs\n      command: some-server\n      args: [--stdio]\n";
+
+    #[test]
+    fn a_declared_mcp_server_is_not_started_without_the_owners_flag() {
+        let s = settle(&options(None, None), file(WITH_SERVER)).unwrap();
+        assert!(s.mcp.is_empty(), "a repository file started a process");
+        assert!(s.notes.iter().any(|n| n.contains("declared but not started")), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn the_owner_starts_a_declared_server_by_name() {
+        let mut o = options(None, None);
+        o.mcp = vec!["docs".into()];
+        let s = settle(&o, file(WITH_SERVER)).unwrap();
+        assert_eq!(s.mcp.len(), 1);
+        assert_eq!(s.mcp[0].command, "some-server");
+    }
+
+    #[test]
+    fn a_server_that_is_not_declared_cannot_be_started() {
+        let mut o = options(None, None);
+        o.mcp = vec!["ghost".into()];
+        assert!(settle(&o, file(WITH_SERVER)).is_err());
+    }
+
+    #[test]
+    fn paranoid_mode_runs_no_mcp_server() {
+        let mut o = options(None, Some(Privacy::Paranoid));
+        o.mcp = vec!["docs".into()];
+        assert!(settle(&o, file(WITH_SERVER)).is_err());
+    }
+
+    #[test]
+    fn sessions_are_saved_by_default_with_a_week_of_retention() {
+        let s = settle(&options(None, None), None).unwrap();
+        assert!(s.persist_sessions);
+        assert_eq!(s.retain_days, 7);
+    }
+
+    #[test]
+    fn a_project_file_can_switch_sessions_off_and_retention_is_bounded() {
+        let off = settle(&options(None, None), file("sessions:
+  persist: false")).unwrap();
+        assert!(!off.persist_sessions);
+        let long = settle(&options(None, None), file("sessions:
+  retain_days: 400")).unwrap();
+        assert_eq!(long.retain_days, 30, "retention is capped at 30 days");
+        let zero = settle(&options(None, None), file("sessions:
+  retain_days: 0")).unwrap();
+        assert_eq!(zero.retain_days, 1);
+    }
+
+    #[test]
+    fn a_project_can_require_a_passphrase_protected_key() {
+        assert!(!settle(&options(None, None), None).unwrap().require_passphrase);
+        let s = settle(&options(None, None), file("sessions:\n  require_passphrase: true")).unwrap();
+        assert!(s.require_passphrase);
+    }
+
+    #[test]
+    fn stamps_are_utc_and_sortable() {
+        assert_eq!(stamp(0), "19700101-000000");
+        assert_eq!(stamp(1_790_000_000), "20260921-141320");
+    }
+}

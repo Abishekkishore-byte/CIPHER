@@ -1,0 +1,474 @@
+//! # cipher-api — the harness over HTTP, on this machine only
+//!
+//! ```text
+//! GET    /health                      no auth; says only that the server is up
+//! GET    /sessions                    viewer   list sessions (counts, never values)
+//! POST   /sessions                    operator create one, or {"resume": "latest"|ID}
+//! GET    /sessions/{id}               viewer   one session's counts
+//! DELETE /sessions/{id}               operator drop it from memory
+//! POST   /sessions/{id}/run           operator {"goal", "approve": [tools], "rehydrate", "crew"}
+//! POST   /sessions/{id}/tool          operator {"tool", "arguments", "approve", "rehydrate"}
+//! GET    /sessions/{id}/audit         viewer   the trail
+//! GET    /sessions/{id}/privacy       viewer   counters and a trace per reference
+//! ```
+//!
+//! An API is a new way in, so most of this module is about what it refuses:
+//!
+//! * **Loopback only.** The listener binds `127.0.0.1` and there is no option to bind anything
+//!   else: without TLS, a token on a network is a token in the clear.
+//! * **Not for browsers.** A request with an `Origin` header is refused, and `Host` must be
+//!   this server's loopback address. A web page cannot know the token, but refusing it at the
+//!   door also closes DNS-rebinding and any request-forgery variant not thought of yet. POST
+//!   bodies must be `application/json`, which a plain HTML form cannot send.
+//! * **Two scopes.** The operator token runs things; the viewer token only reads counts,
+//!   trails and traces. Both are compared in constant time.
+//! * **References by default.** A reply or tool result comes back with `CREDENTIAL_01` in it,
+//!   not the key: API clients are programs, and programs log. `"rehydrate": true` returns
+//!   real values, for the operator only.
+//! * **Unattended means deny.** No human is present to approve, so a tool that needs approval
+//!   is refused unless the request names it in `"approve"`.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cipher_core::agent::{self, Approver, Budget, Decision, Session};
+use cipher_core::audit::Event;
+use cipher_core::model::ModelProvider;
+use cipher_core::secrets::Custom;
+use cipher_core::tool::{Registry, ToolCall, ToolSpec};
+use cipher_store::Store;
+use serde_json::{json, Value};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+/// Request bodies larger than this are refused. A goal is a sentence; a tool call is a path
+/// and some text. A megabyte is generous and still bounded.
+pub const MAX_BODY: usize = 1024 * 1024;
+
+/// Everything a running server serves with.
+pub struct Harness {
+    pub provider: Box<dyn ModelProvider>,
+    pub registry: Registry,
+    pub patterns: Vec<Custom>,
+    pub store: Option<Store>,
+    pub workspace: PathBuf,
+}
+
+/// The two tokens. Generate them with [`new_token`].
+#[derive(Clone)]
+pub struct Tokens {
+    pub operator: String,
+    pub viewer: String,
+}
+
+/// 256 random bits, hex-encoded.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("the OS random source is available");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Viewer,
+    Operator,
+}
+
+/// Equal-length-aware comparison whose running time does not depend on where the inputs
+/// first differ, so a token cannot be recovered one byte at a time from response timings.
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    diff == 0
+}
+
+struct State {
+    harness: Harness,
+    tokens: Tokens,
+    hosts: Vec<String>,
+    sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+}
+
+/// A running server. Dropping it does not stop it; call [`Running::stop`].
+pub struct Running {
+    pub port: u16,
+    server: Arc<Server>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    pub fn stop(mut self) {
+        self.server.unblock();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+
+    /// Block until the server stops (for `cipher serve`).
+    pub fn wait(mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Start serving on `127.0.0.1:port` (0 picks a free port). Each request is handled on its
+/// own thread, so a long agent run does not block reads of other sessions.
+pub fn start(port: u16, tokens: Tokens, harness: Harness) -> Result<Running, String> {
+    let server = Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let port = server
+        .server_addr()
+        .to_ip()
+        .map(|a| a.port())
+        .ok_or("the listener has no IP address")?;
+    let state = Arc::new(State {
+        harness,
+        tokens,
+        hosts: vec![
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ],
+        sessions: Mutex::new(HashMap::new()),
+    });
+    let server = Arc::new(server);
+    let accept = server.clone();
+    let thread = std::thread::spawn(move || {
+        for request in accept.incoming_requests() {
+            let state = state.clone();
+            std::thread::spawn(move || respond(&state, request));
+        }
+    });
+    Ok(Running { port, server, thread: Some(thread) })
+}
+
+fn respond(state: &State, mut request: Request) {
+    let (status, body) = handle(state, &mut request);
+    let mut response = Response::from_string(body.to_string()).with_status_code(status);
+    for (k, v) in [
+        ("Content-Type", "application/json"),
+        // Nothing here should be cached anywhere, least of all a response with a value in it.
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+    ] {
+        if let Ok(h) = Header::from_bytes(k, v) {
+            response.add_header(h);
+        }
+    }
+    let _ = request.respond(response);
+}
+
+fn error(status: u16, message: impl Into<String>) -> (u16, Value) {
+    (status, json!({"error": message.into()}))
+}
+
+fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+    request
+        .headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str())
+}
+
+fn handle(state: &State, request: &mut Request) -> (u16, Value) {
+    // The door: only this machine's own programs, addressing this server by its real name.
+    match header(request, "Host") {
+        Some(host) if state.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) => {}
+        _ => return error(403, "requests must address this server as 127.0.0.1 or localhost"),
+    }
+    if header(request, "Origin").is_some() {
+        return error(403, "browser requests are not accepted by this API");
+    }
+
+    let path = request.url().split('?').next().unwrap_or("").trim_end_matches('/').to_string();
+    let method = request.method().clone();
+    if path == "/health" && method == Method::Get {
+        return (200, json!({"ok": true}));
+    }
+
+    let scope = match header(request, "Authorization").and_then(|v| v.strip_prefix("Bearer ")) {
+        Some(t) if same(t, &state.tokens.operator) => Scope::Operator,
+        Some(t) if same(t, &state.tokens.viewer) => Scope::Viewer,
+        _ => return error(401, "a valid bearer token is required"),
+    };
+    let need = |required: Scope| -> Option<(u16, Value)> {
+        (scope < required).then(|| error(403, "this token may only read"))
+    };
+
+    let body = if method == Method::Post {
+        match read_json(request) {
+            Ok(v) => v,
+            Err(e) => return e,
+        }
+    } else {
+        Value::Null
+    };
+
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match (&method, parts.as_slice()) {
+        (Method::Get, ["sessions"]) => list(state),
+        (Method::Post, ["sessions"]) => need(Scope::Operator).unwrap_or_else(|| create(state, &body)),
+        (Method::Get, ["sessions", id]) => with_session(state, id, |s| info(id, s)),
+        (Method::Delete, ["sessions", id]) => need(Scope::Operator).unwrap_or_else(|| {
+            match state.sessions.lock().unwrap().remove(*id) {
+                Some(_) => (200, json!({"removed": id})),
+                None => error(404, "no such session"),
+            }
+        }),
+        (Method::Post, ["sessions", id, "run"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| run(state, id, s, &body))),
+        (Method::Post, ["sessions", id, "tool"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| tool(state, s, &body))),
+        (Method::Get, ["sessions", id, "audit"]) => {
+            with_session(state, id, |s| (200, json!({"records": s.audit.records()})))
+        }
+        (Method::Get, ["sessions", id, "privacy"]) => with_session(state, id, privacy),
+        (_, ["sessions"] | ["sessions", _] | ["sessions", _, "run" | "tool" | "audit" | "privacy"]) => {
+            error(405, "method not allowed here")
+        }
+        _ => error(404, "no such endpoint"),
+    }
+}
+
+fn read_json(request: &mut Request) -> Result<Value, (u16, Value)> {
+    let json_type = header(request, "Content-Type")
+        .map(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .unwrap_or(false);
+    if !json_type {
+        return Err(error(415, "request bodies must be application/json"));
+    }
+    let mut buf = Vec::new();
+    let read = request
+        .as_reader()
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| error(400, e.to_string()))?;
+    if read > MAX_BODY {
+        return Err(error(413, format!("request bodies are limited to {MAX_BODY} bytes")));
+    }
+    if buf.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(&buf).map_err(|e| error(400, format!("invalid JSON: {e}")))
+}
+
+fn get(state: &State, id: &str) -> Option<Arc<Mutex<Session>>> {
+    state.sessions.lock().unwrap().get(id).cloned()
+}
+
+/// Read access waits for a running turn to finish; it never sees a half-updated session.
+fn with_session(state: &State, id: &str, f: impl FnOnce(&Session) -> (u16, Value)) -> (u16, Value) {
+    match get(state, id) {
+        Some(s) => f(&s.lock().unwrap()),
+        None => error(404, "no such session"),
+    }
+}
+
+/// Write access refuses rather than queues: two turns interleaved on one conversation would
+/// produce a transcript neither caller asked for.
+fn with_session_mut(
+    state: &State,
+    id: &str,
+    f: impl FnOnce(&mut Session) -> (u16, Value),
+) -> (u16, Value) {
+    let Some(s) = get(state, id) else { return error(404, "no such session") };
+    let result = match s.try_lock() {
+        Ok(mut session) => f(&mut session),
+        Err(_) => error(409, "this session is already running a turn"),
+    };
+    result
+}
+
+fn session_id() -> String {
+    let mut b = [0u8; 4];
+    let _ = getrandom::getrandom(&mut b);
+    let secs = cipher_core::capability::now();
+    format!("api-{secs}-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+}
+
+fn create(state: &State, body: &Value) -> (u16, Value) {
+    let mut session = Session::new();
+    let mut id = session_id();
+    if let Some(which) = body.get("resume").and_then(Value::as_str) {
+        let Some(store) = &state.harness.store else {
+            return error(409, "sessions are not saved on this server; nothing to resume");
+        };
+        let target = if which == "latest" {
+            match store.latest() {
+                Some(h) => h.id,
+                None => return error(404, "no saved sessions"),
+            }
+        } else {
+            which.to_string()
+        };
+        match store.load(&target) {
+            Ok(loaded) => {
+                session.vault = loaded.vault;
+                session.messages = loaded.messages;
+                id = target;
+            }
+            Err(e) => return error(409, e.to_string()),
+        }
+    }
+    session.patterns = state.harness.patterns.clone();
+    let info = info(&id, &session).1;
+    state.sessions.lock().unwrap().insert(id, Arc::new(Mutex::new(session)));
+    (201, info)
+}
+
+fn info(id: &str, session: &Session) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "id": id,
+            "messages": session.messages.len(),
+            "protected_values": session.vault.len(),
+            "privacy": session.audit.summary(),
+        }),
+    )
+}
+
+fn list(state: &State) -> (u16, Value) {
+    let sessions = state.sessions.lock().unwrap();
+    let mut out: Vec<Value> = sessions
+        .iter()
+        .map(|(id, s)| match s.try_lock() {
+            Ok(s) => info(id, &s).1,
+            Err(_) => json!({"id": id, "busy": true}),
+        })
+        .collect();
+    out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    (200, json!({"sessions": out}))
+}
+
+/// Approves exactly the tools the request named, and nothing else.
+struct Named(Vec<String>);
+impl Approver for Named {
+    fn approve(&self, _call: &ToolCall, spec: &ToolSpec) -> Decision {
+        if self.0.iter().any(|n| n == &spec.name) {
+            Decision::Once
+        } else {
+            Decision::Deny
+        }
+    }
+}
+
+fn approver(body: &Value) -> Named {
+    Named(
+        body.get("approve")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+    )
+}
+
+fn rehydrate(body: &Value) -> bool {
+    body.get("rehydrate").and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn step_json(step: &agent::Step, session: &Session, real: bool) -> Value {
+    let observed = if real {
+        cipher_core::output::rehydrate(&step.observed, &session.vault)
+    } else {
+        step.observed.clone()
+    };
+    json!({
+        "tool": step.tool,
+        "permitted": step.permitted,
+        "ok": step.ok,
+        "denial_reason": step.denial_reason,
+        "observed": observed,
+        "injection_signals": step.injection_signals,
+    })
+}
+
+fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
+    let Some(goal) = body.get("goal").and_then(Value::as_str).filter(|g| !g.trim().is_empty()) else {
+        return error(400, "a non-empty \"goal\" is required");
+    };
+    let crew = body.get("crew").and_then(Value::as_bool).unwrap_or(false);
+    let run = if crew { cipher_core::crew::run } else { agent::run };
+    let outcome = run(
+        goal,
+        &*state.harness.provider,
+        &state.harness.registry,
+        &approver(body),
+        session,
+        &state.harness.workspace,
+        Budget::default(),
+    );
+    if let Some(store) = &state.harness.store {
+        if let Err(e) = store.save(id, &state.harness.provider.name(), &session.messages, &session.vault) {
+            session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });
+        }
+    }
+    let real = rehydrate(body);
+    (
+        200,
+        json!({
+            "reply": if real { &outcome.reply } else { &outcome.reply_protected },
+            "rehydrated": real,
+            "stopped": outcome.stopped,
+            "steps": outcome.steps.iter().map(|s| step_json(s, session, real)).collect::<Vec<_>>(),
+            "privacy": session.audit.summary(),
+        }),
+    )
+}
+
+fn tool(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
+    let Some(name) = body.get("tool").and_then(Value::as_str) else {
+        return error(400, "\"tool\" is required");
+    };
+    let call = ToolCall::new(name, body.get("arguments").cloned().unwrap_or(json!({})));
+    let step = agent::call_tool(
+        &call,
+        &state.harness.registry,
+        &approver(body),
+        session,
+        &state.harness.workspace,
+    );
+    (200, step_json(&step, session, rehydrate(body)))
+}
+
+fn privacy(session: &Session) -> (u16, Value) {
+    let mut refs: Vec<String> = session
+        .audit
+        .records()
+        .iter()
+        .filter_map(|r| r.event.reference().map(|x| x.0.clone()))
+        .collect();
+    refs.sort();
+    refs.dedup();
+    let traces: serde_json::Map<String, Value> = refs
+        .iter()
+        .map(|r| {
+            let trace = session.audit.trace(&cipher_core::EntityRef(r.clone()));
+            (r.clone(), json!(trace))
+        })
+        .collect();
+    (200, json!({"summary": session.audit.summary(), "traces": traces}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_comparison_is_exact() {
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd"));
+        assert!(!same("abc", "abcd"));
+        assert!(!same("", "a"));
+    }
+
+    #[test]
+    fn tokens_are_long_and_distinct() {
+        let (a, b) = (new_token(), new_token());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+    }
+}
