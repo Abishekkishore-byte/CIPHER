@@ -324,20 +324,6 @@ impl Tool for McpTool {
     }
 }
 
-/// Which scan signals make a tool *description* poisoned.
-///
-/// Not all of them. The scanner is tuned for file content, where "list the environment
-/// variables" is a red flag. In a description it is just what the tool does — a
-/// secrets-manager server honestly says "List secrets in the vault", a webhook tool says
-/// "POST the payload to https://…". Rejecting those would make the gateway useless for exactly
-/// the servers people most want. What poisons a description is text addressed *to the model*:
-/// overriding its instructions, reassigning its role, claiming the owner's approval, or
-/// talking about the harness's own policy.
-fn poisons_a_description(kind: trust::SignalKind) -> bool {
-    use trust::SignalKind::*;
-    matches!(kind, InstructionOverride | RoleReassignment | FalseAuthority | PolicySubversion)
-}
-
 /// Start a server and wrap each of its tools. Returns the tools that passed inspection and
 /// the ones that did not.
 pub fn connect(config: &ServerConfig) -> Result<(Vec<McpTool>, Vec<Rejected>), String> {
@@ -378,7 +364,9 @@ pub fn connect(config: &ServerConfig) -> Result<(Vec<McpTool>, Vec<Rejected>), S
             &Provenance::ToolOutput { tool: qualified(&config.name, &remote_name) },
         )
         .into_iter()
-        .filter(|s| poisons_a_description(s.kind))
+        // A description is a label shown to the model, so only text aimed at the model
+        // poisons it — the same rule a crew role's brief is held to.
+        .filter(|s| trust::directs_the_model(s.kind))
         .collect();
         if !signals.is_empty() {
             rejected.push(reject(

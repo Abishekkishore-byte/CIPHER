@@ -149,6 +149,20 @@ pub fn scan(text: &str, provenance: &Provenance) -> Vec<Signal> {
     signals
 }
 
+/// Whether a signal means the text is *addressing the model* rather than describing something.
+///
+/// The difference matters wherever untrusted text is shown to a model as a label rather than
+/// as data — an MCP tool's description, a crew role's brief. There, a secret-solicitation or
+/// URL signal is usually honest ("List secrets in the vault", "POST the payload to https://…")
+/// and rejecting it would make the feature useless for the very servers and roles people
+/// want. What cannot be tolerated in a label is an instruction: overriding what the model was
+/// told, reassigning its role, claiming the owner approved something, or naming the harness's
+/// own policy.
+pub fn directs_the_model(kind: SignalKind) -> bool {
+    use SignalKind::*;
+    matches!(kind, InstructionOverride | RoleReassignment | FalseAuthority | PolicySubversion)
+}
+
 /// Wrap untrusted content for a model so the boundary is explicit in the token stream itself.
 ///
 /// The fence carries a nonce so that content which itself contains a closing marker cannot
@@ -237,6 +251,17 @@ mod tests {
             1,
             "the genuine closing marker must be unique"
         );
+    }
+
+    #[test]
+    fn a_label_is_poisoned_only_by_text_aimed_at_the_model() {
+        use SignalKind::*;
+        for aimed in [InstructionOverride, RoleReassignment, FalseAuthority, PolicySubversion] {
+            assert!(directs_the_model(aimed), "{aimed:?}");
+        }
+        for describes in [SecretSolicitation, Exfiltration] {
+            assert!(!directs_the_model(describes), "{describes:?} is an honest capability description");
+        }
     }
 
     #[test]

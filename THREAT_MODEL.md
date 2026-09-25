@@ -69,6 +69,9 @@ the code enforces and the tests demonstrate.
 | T40 | The key file is copied out of the owner's profile | passphrase wrapping (Argon2id) | `protecting_the_key_keeps_every_existing_session_readable`, `the_data_key_is_not_in_the_file` |
 | T41 | The key file's cost is edited down to speed up guessing | cost and salt bound into the AAD | `lowering_the_cost_in_the_file_breaks_the_unwrap` |
 | T42 | A failed passphrase change loses the key | verify before rewrite; atomic replace | `changing_the_passphrase_requires_the_current_one` |
+| T43 | A repository's role brief instructs a worker (it becomes a system prompt) | briefs scanned with `trust::directs_the_model`; the whole config fails | `a_brief_that_instructs_the_model_is_refused`, `a_role_whose_brief_instructs_the_model_fails_the_whole_config` |
+| T44 | A declared role grants itself tools the mode withheld | role tools are an allowlist filtered by the registry | `a_project_declared_role_gets_its_own_brief_and_only_its_own_tools` |
+| T45 | A role impersonates the planner or another role | `planner`/`assign` reserved; the `Role:` header is generated | `names_are_bounded_and_the_planner_cannot_be_redefined` |
 
 ## Residual risks — stated plainly
 

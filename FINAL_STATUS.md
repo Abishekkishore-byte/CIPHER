@@ -1,20 +1,20 @@
-# CIPHER — Status (2026-09-22, phase 9)
+# CIPHER — Status (2026-09-25, phase 10)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **281 passed, 0 failed.**
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **293 passed, 0 failed.**
 
 | suite | tests |
 |---|---|
-| cipher-core unit | 65 |
+| cipher-core unit | 72 |
 | core `agent_loop` (scripted model) | 11 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
 | cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
 | tools `end_to_end` (real files, real tools) | 10 |
-| tools `crew` (planner + scoped workers on a real project) | 3 |
+| tools `crew` (planner + scoped workers, built-in and project roles) | 4 |
 | cipher-model unit | 32 |
 | model `wire` (real HTTP to a local stand-in server) | 4 |
 | cipher-mcp unit | 3 |
@@ -23,7 +23,7 @@ What is real, what is not, and what was not verified.
 | store `resume` (a session across a simulated restart) | 1 |
 | cipher-api unit | 2 |
 | api `http` (a real listener, real client, raw TCP) | 13 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy) | 25 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles) | 29 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
 
@@ -99,6 +99,28 @@ misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing n
 and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
+
+## Project-declared crew roles (phase 10)
+
+`.cipher/config.yaml` can declare crew roles: a role replaces a built-in of the same name or
+adds a new one. `cipher roles` prints each role with the tools it can actually use *here*,
+after the privacy mode and `tools.disabled` have had their say.
+
+- **A role can only narrow.** Its tools are an allowlist filtered by the registry, so it never
+  reaches past the mode — in paranoid mode the built-in coder and tester simply lose their
+  writers and shell, and the listing shows that.
+- **A brief is scanned like an MCP tool description.** It becomes a worker's *system prompt*
+  and the config is repository content, so a brief that instructs the model (override, role
+  reassignment, false authority, policy talk) is refused by name and the whole config fails.
+  An honest "List the secret names this service reads" is still fine — that judgement now has
+  one definition, `trust::directs_the_model`, shared with the MCP gateway.
+- The `Role: {name}.` header is generated, not authored, so a brief cannot pass itself off as
+  another role. Names are bounded; `planner` and `assign` are reserved; at most 12 roles and
+  32 tasks per run.
+
+Verified live: built-ins listed, a project role added, `reviewer` narrowed to `read_file`,
+paranoid mode stripping tools from the listing, and a false-authority brief refused with
+`exit 1`.
 
 ## Passphrase-protected vault key (phase 9)
 
@@ -244,7 +266,7 @@ Listed so nobody mistakes them for features:
 - TypeScript/Python SDK (the HTTP API is the integration surface today)
 - TLS, or any non-loopback bind for the API; streaming responses from the API
 - MCP over HTTP/SSE transports (stdio only), MCP resources and prompts (tools only)
-- Configurable roles (the four built-in roles are fixed in code); parallel workers
+- Parallel workers (tasks run one at a time); per-role step budgets
 - A *live* dashboard (the report is regenerated on demand, not streamed during a session)
 - A larger, independently-written detection corpus (the current one is ~100 cases, same author)
 - Benchmarks beyond detection: agent task success, token overhead, model performance with protected context

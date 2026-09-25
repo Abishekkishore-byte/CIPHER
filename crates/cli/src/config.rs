@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use cipher_core::audit::Risk;
 use cipher_core::context_ir::EntityKind;
+use cipher_core::crew::Role;
 use cipher_core::secrets::Custom;
 use serde::Deserialize;
 
@@ -41,6 +42,46 @@ pub struct File {
     pub mcp: Mcp,
     #[serde(default)]
     pub sessions: SessionsConfig,
+    #[serde(default)]
+    pub crew: CrewConfig,
+}
+
+/// Roles for `--crew`. A project knows its own shape of work: which module a reviewer should
+/// look at, whether there is a "release" job worth having.
+///
+/// A role here can only narrow: its tools are an allowlist filtered by what the registry
+/// actually holds, so it cannot reach past the privacy mode or `tools.disabled`. Its brief is
+/// scanned like an MCP tool description, because a brief becomes a worker's system prompt and
+/// this file is repository content.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrewConfig {
+    pub max_tasks: Option<usize>,
+    #[serde(default)]
+    pub roles: Vec<RoleEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleEntry {
+    pub name: String,
+    pub brief: String,
+    pub tools: Vec<String>,
+}
+
+/// The most roles a project may declare. Every role's name and brief go into the planner's
+/// prompt; a hundred of them would be the prompt.
+pub const MAX_ROLES: usize = 12;
+
+/// Compile project roles, refusing the whole file if one is not a role.
+pub fn compile_roles(entries: &[RoleEntry]) -> Result<Vec<Role>, String> {
+    if entries.len() > MAX_ROLES {
+        return Err(format!("at most {MAX_ROLES} crew roles ({} declared)", entries.len()));
+    }
+    entries
+        .iter()
+        .map(|e| Role::new(&e.name, &e.brief, e.tools.clone()))
+        .collect()
 }
 
 /// Encrypted session storage, for `--resume`.
@@ -226,6 +267,18 @@ sessions:
   retain_days: 7
   # Save sessions only if the vault key is passphrase-protected (`cipher key protect`).
   require_passphrase: false
+
+crew:
+  # Roles for `cipher --crew`. A role here replaces a built-in of the same name (researcher,
+  # coder, tester, reviewer) or adds a new one. Tools are an allowlist: a role never gains a
+  # tool the registry does not have, so it cannot reach past the privacy mode. The brief
+  # describes a job — a brief that instructs the model is refused, because it ends up in that
+  # worker's system prompt and this file is part of the repository.
+  # max_tasks: 8
+  roles: []
+    # - name: payments-reviewer
+    #   brief: "Review changes under billing/ for correctness and security. Report findings."
+    #   tools: [read_file, search_code, git_diff]
 
 mcp:
   # MCP servers this project can use. Declaring one starts nothing — start it with

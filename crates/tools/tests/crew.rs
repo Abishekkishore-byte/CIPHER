@@ -178,3 +178,57 @@ fn a_role_never_gains_a_tool_the_registry_does_not_have() {
     assert!(session.audit.records().iter().any(|r| matches!(&r.event,
         Event::ToolDenied { tool, .. } if tool == "run_command")));
 }
+
+#[test]
+fn a_project_declared_role_gets_its_own_brief_and_only_its_own_tools() {
+    let (dir, ws) = project();
+    let registry = default_set(ws.clone(), Risk::Medium);
+    let roles = cipher_core::crew::merge_roles(
+        cipher_core::crew::default_roles(),
+        vec![cipher_core::crew::Role::new(
+            "payments-reviewer",
+            "Review changes under billing/ for correctness. Report findings; change nothing.",
+            vec!["read_file".into(), "search_code".into()],
+        )
+        .unwrap()],
+    );
+
+    let provider = Scripted::new(vec![
+        call("assign", json!({"role": "payments-reviewer", "task": "Check config.py."})),
+        call("read_file", json!({"path": "config.py"})),
+        // Outside its declared tools, even though the registry has it.
+        call("write_file", json!({"path": "config.py", "content": "TIMEOUT = 99\n"})),
+        reply("TIMEOUT is 3; I cannot change anything."),
+        reply("The reviewer reported back."),
+    ]);
+    let mut session = Session::new();
+    let outcome = cipher_core::crew::run_with_roles(
+        "review the config",
+        &provider,
+        &registry,
+        &AutoApprove,
+        &mut session,
+        ws.root(),
+        Budget::default(),
+        roles,
+        8,
+    );
+    assert_eq!(outcome.stopped, StopReason::Done);
+
+    let seen = provider.seen.lock().unwrap().clone();
+    let worker = requests_for(&seen, "payments-reviewer");
+    assert!(!worker.is_empty(), "the declared role never ran");
+    let tools = tools_of(worker[0]);
+    assert_eq!(tools, vec!["read_file".to_string(), "search_code".to_string()], "{tools:?}");
+    assert!(worker[0].system.contains("Review changes under billing/"));
+
+    // Its write was refused, and the file is untouched.
+    assert!(session.audit.records().iter().any(|r| matches!(&r.event,
+        Event::ToolDenied { reason, .. } if reason.contains("not one of the tools available"))));
+    assert!(std::fs::read_to_string(dir.path().join("config.py")).unwrap().contains("TIMEOUT = 3"));
+
+    // A built-in the project did not redefine is still there.
+    let planner = requests_for(&seen, "planner");
+    let enums = planner[0].tools[0].parameters["properties"]["role"]["enum"].to_string();
+    assert!(enums.contains("payments-reviewer") && enums.contains("coder"), "{enums}");
+}

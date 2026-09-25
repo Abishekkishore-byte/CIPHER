@@ -162,6 +162,14 @@ trace). The page embeds the data as escaped JSON and renders every string with
 
 ## Crews
 
+Roles are built in (researcher, coder, tester, reviewer) or declared by the project under
+`crew.roles`; `crew::merge_roles` replaces by name and adds by absence, and `crew::resolve`
+answers "what can this role do *here*" against the live registry. `Role::new` refuses a name
+that is reserved or malformed, an empty or over-long brief, and — because a brief becomes a
+worker's system prompt while the config is repository content — a brief carrying an
+instruction aimed at the model (`trust::directs_the_model`, the same rule MCP descriptions
+are held to).
+
 `crew::run` gives the planner session an empty tool allowlist, a brief listing the roles, and
 a `Delegator` whose one call, `assign`, runs a worker through the same `agent::run`:
 

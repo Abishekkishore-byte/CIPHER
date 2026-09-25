@@ -53,6 +53,9 @@ pub struct Harness {
     pub patterns: Vec<Custom>,
     pub store: Option<Store>,
     pub workspace: PathBuf,
+    /// Crew roles for `"crew": true`. Empty means the built-ins.
+    pub roles: Vec<cipher_core::crew::Role>,
+    pub max_tasks: usize,
 }
 
 /// The two tokens. Generate them with [`new_token`].
@@ -390,17 +393,29 @@ fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Va
     let Some(goal) = body.get("goal").and_then(Value::as_str).filter(|g| !g.trim().is_empty()) else {
         return error(400, "a non-empty \"goal\" is required");
     };
-    let crew = body.get("crew").and_then(Value::as_bool).unwrap_or(false);
-    let run = if crew { cipher_core::crew::run } else { agent::run };
-    let outcome = run(
-        goal,
-        &*state.harness.provider,
-        &state.harness.registry,
-        &approver(body),
-        session,
-        &state.harness.workspace,
-        Budget::default(),
-    );
+    let outcome = if body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
+        cipher_core::crew::run_with_roles(
+            goal,
+            &*state.harness.provider,
+            &state.harness.registry,
+            &approver(body),
+            session,
+            &state.harness.workspace,
+            Budget::default(),
+            state.harness.roles.clone(),
+            state.harness.max_tasks,
+        )
+    } else {
+        agent::run(
+            goal,
+            &*state.harness.provider,
+            &state.harness.registry,
+            &approver(body),
+            session,
+            &state.harness.workspace,
+            Budget::default(),
+        )
+    };
     if let Some(store) = &state.harness.store {
         if let Err(e) = store.save(id, &state.harness.provider.name(), &session.messages, &session.vault) {
             session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });

@@ -48,6 +48,8 @@ fn serve_with(provider: Box<dyn ModelProvider>) -> Api {
         patterns: vec![],
         store: None,
         workspace: ws.root().to_path_buf(),
+        roles: Vec::new(),
+        max_tasks: 8,
     };
     let running = start(0, tokens.clone(), harness).unwrap();
     Api { running: Some(running), tokens, _dir: dir }
