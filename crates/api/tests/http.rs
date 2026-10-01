@@ -349,3 +349,82 @@ fn a_crew_run_over_the_api_returns_the_planners_reports_without_values() {
     assert!(body["steps"][0]["observed"].as_str().unwrap().contains("researcher finished"));
     assert!(!body.to_string().contains(KEY), "{body}");
 }
+
+#[test]
+fn an_unattended_write_has_to_be_named_in_approve() {
+    // Found by writing a client: `approve: []` reads as an allowlist, but only the tools that
+    // set `requires_confirmation` ever consulted the approver, so a write went through unasked
+    // and truncated a real file. Over HTTP there is nobody watching the step go by.
+    let api = serve(vec![]);
+    let id = create(&api);
+    let target = api._dir.path().join("config.py");
+    let before = std::fs::read_to_string(&target).unwrap();
+
+    let (status, body) = send(
+        "POST",
+        &api.url(&format!("/sessions/{id}/tool")),
+        Some(&api.tokens.operator),
+        Some(json!({"tool": "write_file", "arguments": {"path": "config.py", "content": "x"}})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["permitted"], false, "{body}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), before, "the file was written anyway");
+
+    let (status, body) = send(
+        "POST",
+        &api.url(&format!("/sessions/{id}/tool")),
+        Some(&api.tokens.operator),
+        Some(json!({
+            "tool": "write_file",
+            "arguments": {"path": "config.py", "content": "x"},
+            "approve": ["write_file"],
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["permitted"], true, "{body}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "x", "naming it should let it run");
+}
+
+#[test]
+fn a_read_still_needs_no_approval() {
+    // The floor is about changing things. A harness that asked before every read would be
+    // unusable, and a read is where the privacy engine does its work anyway.
+    let api = serve(vec![]);
+    let id = create(&api);
+    let (status, body) = send(
+        "POST",
+        &api.url(&format!("/sessions/{id}/tool")),
+        Some(&api.tokens.operator),
+        Some(json!({"tool": "read_file", "arguments": {"path": "config.py"}})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["permitted"], true, "{body}");
+}
+
+#[test]
+fn asking_for_the_real_value_is_recorded_as_an_exposure() {
+    // Also found by writing a client: `rehydrate: true` handed the value back and the trail
+    // said nothing, so the one operation that takes a secret out of the vault and puts it on a
+    // socket was the one with no record of having happened.
+    let api = serve(vec![]);
+    let id = create(&api);
+    let body = json!({"tool": "read_file", "arguments": {"path": "config.py"}, "approve": ["read_file"]});
+
+    let (_, protected) = send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&api.tokens.operator), Some(body.clone()));
+    assert!(!protected["observed"].as_str().unwrap().contains(KEY));
+    let (_, trail) = send("GET", &api.url(&format!("/sessions/{id}/audit")), Some(&api.tokens.viewer), None);
+    let rehydrations = |t: &Value| {
+        t["records"].as_array().unwrap().iter().filter(|r| r["event"]["event"] == "rehydrated").count()
+    };
+    assert_eq!(rehydrations(&trail), 0, "nothing was exposed yet");
+
+    let mut asked = body;
+    asked["rehydrate"] = json!(true);
+    let (_, real) = send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&api.tokens.operator), Some(asked));
+    assert!(real["observed"].as_str().unwrap().contains(KEY), "rehydrate must return the value");
+
+    let (_, trail) = send("GET", &api.url(&format!("/sessions/{id}/audit")), Some(&api.tokens.viewer), None);
+    assert_eq!(rehydrations(&trail), 1, "{trail}");
+    let (_, privacy) = send("GET", &api.url(&format!("/sessions/{id}/privacy")), Some(&api.tokens.viewer), None);
+    assert_eq!(privacy["summary"]["rehydrations"], 1, "{privacy}");
+}

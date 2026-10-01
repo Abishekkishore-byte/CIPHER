@@ -14,6 +14,7 @@
 //!     policy as the inbound path, so the two directions can never disagree.
 
 
+use crate::audit::{Audit, Event};
 use crate::context_ir::EntityRef;
 use crate::engine;
 use crate::policy::{Action, Profile, Target};
@@ -33,6 +34,35 @@ pub fn rehydrate(text: &str, vault: &Vault) -> String {
                 .unwrap_or_else(|| caps[0].to_string())
         })
         .into_owned()
+}
+
+/// `rehydrate`, with the trail an exposure deserves: one record per distinct reference that
+/// actually resolved, naming where the value went.
+///
+/// `rehydrate` itself stays pure because it runs in places where nothing has been handed to
+/// anyone yet - the agent computes an owner-facing reply on every turn whether or not a caller
+/// ever asks for it, and recording there would log exposures that never happened. Use this one
+/// at the moment a value leaves: over a socket, onto a screen, into a file.
+pub fn rehydrate_for(text: &str, vault: &Vault, audit: &mut Audit, target: &str) -> String {
+    let mut seen: Vec<EntityRef> = Vec::new();
+    let out = RE_REF
+        .replace_all(text, |caps: &regex::Captures| {
+            let reference = EntityRef(caps[0].to_string());
+            match vault.resolve(&reference) {
+                Some(entry) => {
+                    if !seen.contains(&reference) {
+                        seen.push(reference);
+                    }
+                    entry.value.clone()
+                }
+                None => caps[0].to_string(),
+            }
+        })
+        .into_owned();
+    for reference in seen {
+        audit.record(Event::Rehydrated { reference, target: target.to_string() });
+    }
+    out
 }
 
 /// The result of guarding an outbound string: the sanitized text and how many elements were
@@ -177,6 +207,34 @@ mod tests {
         assert_eq!(protected.references.len(), 1);
         // And it round-trips: the owner, or a granted tool, gets the real thing back.
         assert_eq!(rehydrate(&protected.text, &vault), source);
+    }
+
+    #[test]
+    fn handing_a_value_out_records_it_once_per_reference() {
+        let mut vault = Vault::new();
+        let protected = protect(
+            "API_KEY = \"sk-live-4f8a2bd91c7e5506\"
+AGAIN = \"sk-live-4f8a2bd91c7e5506\"
+",
+            &mut vault,
+        );
+        let mut audit = Audit::new();
+        let out = rehydrate_for(&protected.text, &vault, &mut audit, "the owner");
+        assert!(out.contains("sk-live-4f8a2bd91c7e5506"));
+        // The same value stands behind both mentions, so it is one exposure, not two.
+        assert_eq!(audit.summary().rehydrations, 1, "{:?}", audit.records());
+        assert!(audit.records().iter().any(
+            |r| matches!(&r.event, Event::Rehydrated { target, .. } if target == "the owner")
+        ));
+    }
+
+    #[test]
+    fn a_reference_nobody_holds_is_left_alone_and_not_recorded() {
+        let vault = Vault::new();
+        let mut audit = Audit::new();
+        let out = rehydrate_for("see CREDENTIAL_07", &vault, &mut audit, "the owner");
+        assert_eq!(out, "see CREDENTIAL_07");
+        assert_eq!(audit.summary().rehydrations, 0);
     }
 
     #[test]

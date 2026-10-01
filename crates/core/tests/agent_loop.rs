@@ -429,3 +429,62 @@ fn the_owner_is_never_asked_to_approve_a_call_the_gate_will_refuse() {
         .count();
     assert_eq!(denials, 1, "one refusal, recorded once");
 }
+
+#[test]
+fn a_confirmation_floor_makes_an_unflagged_tool_ask() {
+    // A person at a terminal watches each step, so only the loudest tools stop to ask. An
+    // unattended caller sees nothing until the run is over, and sets a floor instead.
+    let write = || {
+        Canned::new(
+            ToolSpec::reader("write_file", "Write.", json!({})).risk(Risk::Medium).operation("write"),
+            "written",
+            Provenance::ToolOutput { tool: "write_file".into() },
+        )
+    };
+    let script = || {
+        Scripted::new(vec![
+            calls(ToolCall::new("write_file", json!({"path": "a.txt", "content": "x"}))),
+            reply("done"),
+        ])
+    };
+
+    let unflagged = write();
+    let registry = Registry::new().with(Box::new(unflagged.clone()));
+    let mut session = Session::new();
+    let outcome =
+        agent::run("write it", &script(), &registry, &DenyAll, &mut session, &workspace(), Budget::default());
+    assert!(outcome.steps[0].permitted, "without a floor a MEDIUM tool does not ask");
+    assert_eq!(unflagged.seen().len(), 1);
+
+    let floored = write();
+    let registry = Registry::new().with(Box::new(floored.clone()));
+    let mut session = Session::new();
+    session.confirm_from = Some(Risk::Medium);
+    let outcome =
+        agent::run("write it", &script(), &registry, &DenyAll, &mut session, &workspace(), Budget::default());
+    assert!(!outcome.steps[0].permitted, "with a floor at MEDIUM it must ask, and DenyAll says no");
+    assert!(floored.seen().is_empty(), "a declined tool must not execute");
+    assert!(session
+        .audit
+        .records()
+        .iter()
+        .any(|r| matches!(r.event, Event::ConfirmationRequested { ref tool, .. } if tool == "write_file")));
+}
+
+#[test]
+fn a_floor_leaves_tools_below_it_alone() {
+    let reader = Canned::new(
+        ToolSpec::reader("read_file", "Read.", json!({})).risk(Risk::Safe),
+        "contents",
+        Provenance::ToolOutput { tool: "read_file".into() },
+    );
+    let registry = Registry::new().with(Box::new(reader.clone()));
+    let provider =
+        Scripted::new(vec![calls(ToolCall::new("read_file", json!({"path": "a.txt"}))), reply("done")]);
+    let mut session = Session::new();
+    session.confirm_from = Some(Risk::Medium);
+    let outcome =
+        agent::run("read it", &provider, &registry, &DenyAll, &mut session, &workspace(), Budget::default());
+    assert!(outcome.steps[0].permitted, "a SAFE tool is below a MEDIUM floor");
+    assert_eq!(reader.seen().len(), 1);
+}

@@ -19,3 +19,8 @@ site/pkg/
 # Listed anyway: a stray copy here must not be committed.
 vault.key
 api.json
+
+# generated
+__pycache__/
+*.pyc
+crates/desktop/gen/

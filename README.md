@@ -35,6 +35,7 @@ cipher serve                 # the same harness as a local HTTP API
 - [ARCHITECTURE.md](ARCHITECTURE.md) — how it works, and why each part is where it is
 - [THREAT_MODEL.md](THREAT_MODEL.md) — what it defends against, and what it does not
 - [API.md](API.md) — the HTTP API
+- [clients/README.md](clients/README.md) — the Python and Node clients for it
 - [FINAL_STATUS.md](FINAL_STATUS.md) — what is built, what is measured, what is not done
 
 `FINAL_STATUS.md` is the honest ledger: it states plainly that no live model has driven the

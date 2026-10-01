@@ -1,15 +1,15 @@
-# CIPHER — Status (2026-09-25, phase 10)
+# CIPHER — Status (2026-10-01, phase 11)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **293 passed, 0 failed.**
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **300 passed, 0 failed.**
 
 | suite | tests |
 |---|---|
-| cipher-core unit | 72 |
-| core `agent_loop` (scripted model) | 11 |
+| cipher-core unit | 74 |
+| core `agent_loop` (scripted model) | 13 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
 | cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
@@ -22,7 +22,7 @@ What is real, what is not, and what was not verified.
 | cipher-store unit (sealing, tamper, expiry, removal, key wrapping) | 24 |
 | store `resume` (a session across a simulated restart) | 1 |
 | cipher-api unit | 2 |
-| api `http` (a real listener, real client, raw TCP) | 13 |
+| api `http` (a real listener, real client, raw TCP) | 16 |
 | cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles) | 29 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
@@ -99,6 +99,44 @@ misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing n
 and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
+
+## API clients, and the two defects they found (phase 11)
+
+`clients/python/cipher_client.py` and `clients/node/cipher.mjs`: dependency-free clients with the
+same surface, each with a live check that runs against a real `cipher serve` and, given
+`CIPHER_TEST_SECRET`, searches every response for that value.
+
+Two rules are the client's own, because once a request is on the wire it is too late for either:
+a token is never sent to a non-loopback URL (the API is unencrypted, so a stale `api.json` could
+otherwise walk an operator token off the machine), and scope is explicit - `operator` or `viewer`,
+no default. They also mirror the API's defaults instead of smoothing them over: empty `approve`,
+`rehydrate` off.
+
+Writing them found two real defects in the server, both fixed here, each now covered by a Rust
+test that fails without the fix:
+
+- **An unapproved write ran.** Only tools that set `requires_confirmation` (`run_command`,
+  `git_commit`, MCP) ever consulted the approver, so over the API a caller sending `approve: []`
+  still got `write_file` - it truncated the test project's `config.py`. API.md had already
+  promised "unattended means deny"; the code was narrower than the document. Sessions now carry
+  `confirm_from: Option<Risk>`, and the API sets it to `Medium`: anything that can change the
+  project or run a command must be named. The CLI leaves it `None`, where a person watches each
+  step and a harness that stopped before every edit would not be used.
+  (`an_unattended_write_has_to_be_named_in_approve`, `a_read_still_needs_no_approval`,
+  `a_confirmation_floor_makes_an_unflagged_tool_ask`, `a_floor_leaves_tools_below_it_alone`)
+- **An exposure went unrecorded.** `rehydrate: true` returned real values and the trail said
+  nothing - the one operation that takes a secret out of the vault and puts it on a socket was
+  the one with no record of having happened. `output::rehydrate_for` records one `Rehydrated`
+  event per distinct reference resolved; the API uses it for both `observed` and `reply`. Plain
+  `rehydrate` stays pure, because the agent computes an owner-facing reply every turn whether or
+  not anyone asks for it, and recording there would log exposures that never occurred.
+  (`asking_for_the_real_value_is_recorded_as_an_exposure`,
+  `handing_a_value_out_records_it_once_per_reference`,
+  `a_reference_nobody_holds_is_left_alone_and_not_recorded`)
+
+Verified live: both clients against a real `cipher serve` driven by a stand-in model, 24 checks
+each, including that the refused write left the file byte-identical and that the secret appears in
+no reply, step, audit record or privacy report. Both exit non-zero when a check fails.
 
 ## Project-declared crew roles (phase 10)
 
@@ -259,11 +297,12 @@ Listed so nobody mistakes them for features:
 - Per-target YAML policy rows (e.g. "remote_llm: location: pseudonymize") — the config sets
   modes, ceilings, paths and patterns, not the firewall's per-kind actions
 - OS keychain / DPAPI storage for the key (the passphrase is the stronger option that exists)
+- Streaming responses from a model provider (a turn is one request and one reply)
+- Published packages for the clients - no pip or npm entry, no versioning; each client is one
+  file you copy. No async Python client, and no TypeScript types beyond the JSDoc
 - Project / semantic memory beyond the existing `memory::evaluate` decision
 - Sandboxing beyond workspace cwd and the risk ceiling
-- Streaming responses
 - git branch/stash/checkout as dedicated tools (reachable only via `run_command`)
-- TypeScript/Python SDK (the HTTP API is the integration surface today)
 - TLS, or any non-loopback bind for the API; streaming responses from the API
 - MCP over HTTP/SSE transports (stdio only), MCP resources and prompts (tools only)
 - Parallel workers (tasks run one at a time); per-role step budgets

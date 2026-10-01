@@ -34,7 +34,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::audit::{Audit, Event, StopReason};
+use crate::audit::{Audit, Event, Risk, StopReason};
 use crate::capability::CapabilityStore;
 use crate::gate;
 use crate::model::{Message, ModelError, ModelProvider, ModelRequest};
@@ -108,6 +108,13 @@ pub struct Session {
     pub tools: Option<Vec<String>>,
     /// A role description added to the system prompt, for an agent with a narrower job.
     pub brief: Option<String>,
+    /// Ask the owner about anything at or above this risk, on top of the tools that always ask.
+    ///
+    /// `None` suits a person at a terminal: they see every step as it happens, and a coding
+    /// agent that stops before each edit is a coding agent nobody uses. An unattended caller
+    /// has no such view, so the API sets this to `Medium` - there, a tool that can change the
+    /// project or run a command must be named before it runs.
+    pub confirm_from: Option<Risk>,
     approved_for_session: Vec<String>,
 }
 
@@ -127,6 +134,7 @@ impl Session {
             patterns: Vec::new(),
             tools: None,
             brief: None,
+            confirm_from: None,
             approved_for_session: Vec::new(),
         }
     }
@@ -384,7 +392,8 @@ fn execute(
         return refused(call, denial.to_string(), session, converse);
     }
 
-    if spec.requires_confirmation && !session.approved_for_session.contains(&spec.name) {
+    let must_ask = spec.requires_confirmation || session.confirm_from.is_some_and(|f| spec.risk >= f);
+    if must_ask && !session.approved_for_session.contains(&spec.name) {
         session
             .audit
             .record(Event::ConfirmationRequested { tool: spec.name.clone(), risk: spec.risk });

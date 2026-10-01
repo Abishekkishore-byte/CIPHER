@@ -1,0 +1,123 @@
+"""Checks the Python client against a live `cipher serve`.
+
+    cd some-project && cipher serve &
+    CIPHER_TEST_SECRET=sk-live-... python clients/python/test_client.py
+
+It needs a real server because the interesting part is not the JSON shaping, it is that what
+comes back through this client is still references. `CIPHER_TEST_SECRET`, if set, is a secret
+that lives in the project: every response is searched for it, and finding it fails the run.
+
+The project needs a file with a secret in it; the checks below read `app/config.py`, so pass
+`--file` if yours is elsewhere. Nothing here writes to the project.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cipher_client import Cipher, CipherError  # noqa: E402
+
+SECRET = os.environ.get("CIPHER_TEST_SECRET")
+TARGET = "app/config.py"
+failures: list[str] = []
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    print(f"{'ok  ' if condition else 'FAIL'} {name}" + (f" — {detail}" if detail else ""))
+    if not condition:
+        failures.append(name)
+
+
+def no_secret(name: str, payload: object) -> None:
+    """The whole point: nothing this client hands back contains the value."""
+    if SECRET:
+        check(f"{name} carries no secret", SECRET not in json.dumps(payload, default=str))
+
+
+def main() -> int:
+    global TARGET
+    if "--file" in sys.argv:
+        TARGET = sys.argv[sys.argv.index("--file") + 1]
+
+    # A URL that is not loopback is refused before any request is made — no server needed.
+    try:
+        Cipher("http://cipher.example.com:8787", "token-that-must-not-travel")
+        check("a remote URL is refused", False, "it was accepted")
+    except CipherError as e:
+        check("a remote URL is refused", "loopback-only" in str(e), e)
+
+    try:
+        Cipher.from_token_file("admin")
+        check("an unknown scope is refused", False, "it was accepted")
+    except CipherError as e:
+        check("an unknown scope is refused", "operator" in str(e))
+
+    operator = Cipher.from_token_file("operator")
+    viewer = Cipher.from_token_file("viewer")
+    check("the token is not in repr", "Bearer" not in repr(operator) and "token" not in repr(operator), repr(operator))
+
+    health = operator.health()
+    check("health answers", health.get("ok") is True, health)
+
+    with operator.session() as s:
+        check("a session was created", bool(s.id), s.id)
+        check("it is listed", any(x.get("id") == s.id for x in operator.sessions()))
+
+        # A tool call, straight through the gate.
+        step = s.tool("read_file", {"path": TARGET}, approve=["read_file"])
+        check("read_file ran", step.permitted and step.ok, step.denial_reason or step.observed[:60])
+        check("the file came back as a reference", "CREDENTIAL_" in step.observed, step.observed[:80])
+        no_secret("the tool result", step.observed)
+
+        # References are the default, not the only option: asking for the value gets the
+        # value, and the trail says it happened. A check worth having, because "it is all
+        # references" is easy to achieve by accident with a client that simply cannot ask.
+        if SECRET:
+            real = s.tool("read_file", {"path": TARGET}, approve=["read_file"], rehydrate=True)
+            check("rehydrate returns the value", SECRET in real.observed, real.observed[:60])
+            check("the rehydration was recorded", s.privacy().get("summary", {}).get("rehydrations", 0) >= 1,
+                  s.privacy().get("summary"))
+
+        # Without approval the same call is refused, and says so rather than raising.
+        denied = s.tool("write_file", {"path": TARGET, "content": "x"})
+        check("an unapproved write is refused", not denied.permitted, denied.denial_reason)
+
+        # The agent's own loop.
+        result = s.run("what does config.py do?", approve=["read_file"])
+        check("the run finished", result.finished, result.stopped)
+        check("the model saw a reference", "CREDENTIAL_" in result.reply, result.reply[:90])
+        no_secret("the reply", result.reply)
+        check("a step was recorded", len(result.steps) >= 1, [x.tool for x in result.steps])
+
+        records = s.audit()
+        check("the audit has records", len(records) > 0, len(records))
+        no_secret("the audit", records)
+
+        privacy = s.privacy()
+        protected = privacy.get("summary", {}).get("protected", 0)
+        check("a value was protected", protected >= 1, privacy.get("summary"))
+        check("no raw value reached the model", privacy.get("summary", {}).get("raw_values_exposed") == 0,
+              privacy.get("summary"))
+        no_secret("the privacy report", privacy)
+
+        # The viewer token reads, and cannot act.
+        check("a viewer can read the audit", len(viewer.open(s.id).audit()) > 0)
+        try:
+            viewer.open(s.id).run("do something", approve=["read_file"])
+            check("a viewer cannot run", False, "it was allowed")
+        except CipherError as e:
+            check("a viewer cannot run", e.status == 403, e)
+
+    check("the session is gone after the block", not any(x.get("id") == s.id for x in operator.sessions()))
+
+    print()
+    if failures:
+        print(f"{len(failures)} failed: {', '.join(failures)}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

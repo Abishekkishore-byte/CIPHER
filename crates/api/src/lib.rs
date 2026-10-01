@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cipher_core::agent::{self, Approver, Budget, Decision, Session};
-use cipher_core::audit::Event;
+use cipher_core::audit::{Event, Risk};
 use cipher_core::model::ModelProvider;
 use cipher_core::secrets::Custom;
 use cipher_core::tool::{Registry, ToolCall, ToolSpec};
@@ -293,8 +293,15 @@ fn session_id() -> String {
     format!("api-{secs}-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
+/// Nothing on this side is watching a terminal, so the floor for asking is raised: any tool
+/// that can change the project or run a command has to be named in `approve` before the agent
+/// may use it. Without this, `approve: []` would still permit a file write, which is not what
+/// an empty list means to anyone who sends one.
+const UNATTENDED_FLOOR: Risk = Risk::Medium;
+
 fn create(state: &State, body: &Value) -> (u16, Value) {
     let mut session = Session::new();
+    session.confirm_from = Some(UNATTENDED_FLOOR);
     let mut id = session_id();
     if let Some(which) = body.get("resume").and_then(Value::as_str) {
         let Some(store) = &state.harness.store else {
@@ -373,9 +380,14 @@ fn rehydrate(body: &Value) -> bool {
     body.get("rehydrate").and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn step_json(step: &agent::Step, session: &Session, real: bool) -> Value {
+fn step_json(step: &agent::Step, session: &mut Session, real: bool) -> Value {
     let observed = if real {
-        cipher_core::output::rehydrate(&step.observed, &session.vault)
+        cipher_core::output::rehydrate_for(
+            &step.observed,
+            &session.vault,
+            &mut session.audit,
+            "API caller",
+        )
     } else {
         step.observed.clone()
     };
@@ -422,13 +434,24 @@ fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Va
         }
     }
     let real = rehydrate(body);
+    let steps: Vec<Value> = outcome.steps.iter().map(|s| step_json(s, session, real)).collect();
+    let reply = if real {
+        cipher_core::output::rehydrate_for(
+            &outcome.reply_protected,
+            &session.vault,
+            &mut session.audit,
+            "API caller",
+        )
+    } else {
+        outcome.reply_protected.clone()
+    };
     (
         200,
         json!({
-            "reply": if real { &outcome.reply } else { &outcome.reply_protected },
+            "reply": reply,
             "rehydrated": real,
             "stopped": outcome.stopped,
-            "steps": outcome.steps.iter().map(|s| step_json(s, session, real)).collect::<Vec<_>>(),
+            "steps": steps,
             "privacy": session.audit.summary(),
         }),
     )

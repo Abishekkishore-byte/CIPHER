@@ -39,9 +39,15 @@ A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
 ## Semantics worth knowing
 
 - **References by default.** `reply` and each step's `observed` contain `CREDENTIAL_01`, not the
-  value. `"rehydrate": true` returns real values; only the operator can send it.
-- **Unattended means deny.** A tool that needs approval (`run_command`, `git_commit`, MCP tools)
-  is refused unless named in `"approve"`. The gate still applies to approved tools.
+  value. `"rehydrate": true` returns real values; only the operator can send it, and each value
+  handed out that way is recorded in the trail as a `rehydrated` event - an exposure over a
+  socket is still an exposure.
+- **Unattended means deny.** `"approve"` is an allowlist, and an empty one means nothing that
+  could change the project or run a command will be used: every tool at `MEDIUM` risk or above
+  (`write_file`, `edit_file`, `git_add`, `git_commit`, `run_command`, MCP tools) is refused
+  unless named. This is stricter than the interactive CLI, where a person watches each step go
+  by and only the loudest tools stop to ask. Reads need no approval. The gate still applies to
+  approved tools.
 - **Direct tool calls** (`/tool`) go through the same approval, gate and output protection, but
   are not added to the conversation the model is shown later.
 - **One turn at a time per session.** A second `run`/`tool` on a busy session → `409`. Reads
@@ -50,6 +56,22 @@ A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
   session to `.cipher/sessions/`; `POST /sessions {"resume": ...}` reopens one. Grants are not
   restored, exactly as with `cipher --resume`.
 - Errors are `{"error": "..."}` with `400/401/403/404/405/409/413/415`.
+
+## Clients
+
+`clients/python/cipher_client.py` and `clients/node/cipher.mjs` are dependency-free clients with
+the same surface, each about 250 lines. They read `~/.cipher/api.json` (or `$CIPHER_HOME`), and
+they keep two rules of their own:
+
+- **A token goes nowhere but loopback.** The API is loopback-only and unencrypted, so a stale or
+  edited `api.json` naming another host would put an operator token on the wire in the clear.
+  Both clients refuse that URL before any request is made.
+- **Scope is explicit.** `from_token_file("operator")` or `("viewer")`; there is no default that
+  quietly hands a script the power to run tools.
+
+Each ships a live check - `clients/python/test_client.py`, `clients/node/test.mjs` - which runs
+against a real `cipher serve` and, given `CIPHER_TEST_SECRET`, searches every response for that
+value. Both found real defects on first run: see FINAL_STATUS.md, phase 11.
 
 ## Mapping to the original spec
 

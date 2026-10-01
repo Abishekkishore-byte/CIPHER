@@ -72,6 +72,9 @@ the code enforces and the tests demonstrate.
 | T43 | A repository's role brief instructs a worker (it becomes a system prompt) | briefs scanned with `trust::directs_the_model`; the whole config fails | `a_brief_that_instructs_the_model_is_refused`, `a_role_whose_brief_instructs_the_model_fails_the_whole_config` |
 | T44 | A declared role grants itself tools the mode withheld | role tools are an allowlist filtered by the registry | `a_project_declared_role_gets_its_own_brief_and_only_its_own_tools` |
 | T45 | A role impersonates the planner or another role | `planner`/`assign` reserved; the `Role:` header is generated | `names_are_bounded_and_the_planner_cannot_be_redefined` |
+| T46 | An unattended API caller gets a write it never approved | sessions carry `confirm_from`; the API sets it to `MEDIUM`, so anything that changes the project must be named in `approve` | `an_unattended_write_has_to_be_named_in_approve`, `a_confirmation_floor_makes_an_unflagged_tool_ask` |
+| T47 | A value is handed out over the API with no record of the exposure | `output::rehydrate_for` records one `Rehydrated` event per reference resolved; the API uses it for `observed` and `reply` | `asking_for_the_real_value_is_recorded_as_an_exposure`, `handing_a_value_out_records_it_once_per_reference` |
+| T48 | A stale or edited `api.json` sends an operator token to another host | both clients refuse a non-loopback URL before any request | `a remote URL is refused` (clients' live checks) |
 
 ## Residual risks — stated plainly
 
