@@ -488,3 +488,54 @@ fn a_floor_leaves_tools_below_it_alone() {
     assert!(outcome.steps[0].permitted, "a SAFE tool is below a MEDIUM floor");
     assert_eq!(reader.seen().len(), 1);
 }
+
+#[test]
+fn an_observer_sees_each_step_as_it_happens_and_only_references() {
+    let reader = Canned::new(
+        ToolSpec::reader("read_config", "Read config.", json!({})),
+        "API_KEY = \"sk-live-4f8a2bd91c7e5506\"\n",
+        Provenance::FileContent { path: "config.py".into() },
+    );
+    let registry = Registry::new().with(Box::new(reader));
+    let provider = Scripted::new(vec![
+        calls(ToolCall::new("read_config", json!({}))),
+        calls(ToolCall::new("read_config", json!({"again": true}))),
+        reply("done"),
+    ]);
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let sink = seen.clone();
+    let mut session = Session::new();
+    session.observer = Some(std::sync::Arc::new(move |step: &agent::Step| {
+        sink.lock().unwrap().push(step.observed.clone());
+    }));
+    let outcome = agent::run("read it", &provider, &registry, &AutoApprove, &mut session, &workspace(), Budget::default());
+    assert_eq!(outcome.stopped, StopReason::Done);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|o| o.contains("CREDENTIAL_01") && !o.contains("sk-live")));
+}
+
+#[test]
+fn a_cancelled_run_stops_at_the_next_step() {
+    let reader = Canned::new(
+        ToolSpec::reader("read_config", "Read config.", json!({})),
+        "TIMEOUT = 3\n",
+        Provenance::FileContent { path: "config.py".into() },
+    );
+    let registry = Registry::new().with(Box::new(reader));
+    let provider = Scripted::new(vec![
+        calls(ToolCall::new("read_config", json!({"n": 1}))),
+        calls(ToolCall::new("read_config", json!({"n": 2}))),
+        reply("done"),
+    ]);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    let mut session = Session::new();
+    session.cancel = Some(stop);
+    session.observer = Some(std::sync::Arc::new(move |_: &agent::Step| {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let outcome = agent::run("read", &provider, &registry, &AutoApprove, &mut session, &workspace(), Budget::default());
+    assert_eq!(outcome.stopped, StopReason::Cancelled);
+    assert_eq!(outcome.steps.len(), 1, "the second call never ran");
+}

@@ -42,6 +42,14 @@ fn serve_with(provider: Box<dyn ModelProvider>) -> Api {
 }
 
 fn serve_with_rights(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights) -> Api {
+    serve_full(provider, rights, false)
+}
+
+fn serve_full(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui: bool) -> Api {
+    serve_store(provider, rights, ui, false)
+}
+
+fn serve_store(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui: bool, stored: bool) -> Api {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n")).unwrap();
     let ws = cipher_tools::Workspace::new(dir.path()).unwrap();
@@ -50,11 +58,21 @@ fn serve_with_rights(provider: Box<dyn ModelProvider>, rights: &cipher_api::Righ
         provider,
         registry: cipher_tools::default_set(ws.clone(), Risk::Medium),
         patterns: vec![],
-        store: None,
+        store: stored.then(|| {
+            let home = dir.path().join("home");
+            cipher_store::Store::new(dir.path().join(".cipher").join("sessions"), cipher_store::Key::load_or_create(&home).unwrap(), 7)
+        }),
         workspace: ws.root().to_path_buf(),
         roles: Vec::new(),
         max_tasks: 8,
         rights: rights.clone(),
+        ui,
+        about: json!({"privacy": "STANDARD"}),
+        trails: ui.then(|| {
+            let d = dir.path().join(".cipher").join("audit");
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }),
     };
     let running = start(0, tokens.clone(), harness).unwrap();
     Api { running: Some(running), tokens, _dir: dir }
@@ -559,4 +577,245 @@ fn a_request_cannot_switch_off_a_servers_passport_requirement() {
     let (_, step) = post(&api, &format!("/sessions/{id}/tool"), json!({"tool": "write_file", "arguments": {"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\n"}, "approve": ["write_file"]}));
     assert_eq!(step["permitted"], false, "{step}");
     assert!(step["denial_reason"].as_str().unwrap().contains("no rights passport"), "{step}");
+}
+
+// ---- the web console (UI mode) -----------------------------------------------------------
+
+fn console(turns: Vec<ModelResponse>) -> Api {
+    serve_full(Box::new(Scripted::new(turns)), &cipher_api::Rights::default(), true)
+}
+
+/// Sign in the way the page does: trade a one-time code for the token.
+fn sign_in(api: &Api) -> String {
+    let link = api.running.as_ref().unwrap().login_link().unwrap();
+    let code = link.split("#code=").nth(1).unwrap();
+    let (status, body) = send("POST", &api.url("/ui/login"), None, Some(json!({"code": code})));
+    assert_eq!(status, 200, "{body}");
+    body["token"].as_str().unwrap().to_string()
+}
+
+fn header_of(url: &str, name: &str) -> Option<String> {
+    ureq::get(url).call().ok().and_then(|r| r.header(name).map(str::to_string))
+}
+
+/// Follow a live run until it waits for an approval or ends.
+fn follow(api: &Api, token: &str, id: &str) -> Value {
+    for _ in 0..400 {
+        let (_, v) = send("GET", &api.url(&format!("/sessions/{id}/live")), Some(token), None);
+        if !v["pending"].is_null() || v["running"] == false {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the live run neither asked nor finished");
+}
+
+fn new_session(api: &Api, token: &str) -> String {
+    let (_, created) = send("POST", &api.url("/sessions"), Some(token), Some(json!({})));
+    created["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_console_is_served_only_in_ui_mode_with_a_strict_policy() {
+    let plain = serve(vec![]);
+    assert_eq!(send("GET", &plain.url("/"), None, None).0, 401, "no console unless asked for");
+
+    let ui = console(vec![]);
+    let csp = header_of(&ui.url("/"), "Content-Security-Policy").unwrap();
+    assert!(csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert_eq!(header_of(&ui.url("/"), "X-Frame-Options").as_deref(), Some("DENY"));
+    assert!(ureq::get(&ui.url("/ui/app.js")).call().unwrap().into_string().unwrap().contains("textContent"));
+    // The page itself carries no token.
+    let page = ureq::get(&ui.url("/")).call().unwrap().into_string().unwrap();
+    assert!(!page.contains(&ui.tokens.operator) && !page.contains(&ui.tokens.viewer));
+    assert_eq!(send("GET", &ui.url("/ui/secret.txt"), None, None).0, 401, "only the listed assets are open");
+}
+
+#[test]
+fn a_sign_in_code_works_once() {
+    let api = console(vec![]);
+    let link = api.running.as_ref().unwrap().login_link().unwrap();
+    assert!(link.starts_with("http://127.0.0.1:") && link.contains("/#code="), "{link}");
+    let code = link.split("#code=").nth(1).unwrap();
+    let (status, body) = send("POST", &api.url("/ui/login"), None, Some(json!({"code": code})));
+    assert_eq!((status, body["token"].as_str()), (200, Some(api.tokens.operator.as_str())));
+    assert_eq!(send("POST", &api.url("/ui/login"), None, Some(json!({"code": code}))).0, 401, "used");
+    assert_eq!(send("POST", &api.url("/ui/login"), None, Some(json!({"code": "0".repeat(32)}))).0, 401);
+    // A plain API server has no sign-in at all.
+    let plain = serve(vec![]);
+    assert!(plain.running.as_ref().unwrap().login_link().is_none());
+}
+
+#[test]
+fn only_the_consoles_own_origin_is_let_in() {
+    let api = console(vec![]);
+    let token = sign_in(&api);
+    let own = format!("http://127.0.0.1:{}", api.port());
+    let with = |origin: &str, site: Option<&str>| {
+        let mut req = ureq::get(&api.url("/sessions"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Origin", origin);
+        if let Some(s) = site {
+            req = req.set("Sec-Fetch-Site", s);
+        }
+        match req.call() {
+            Ok(r) => r.status(),
+            Err(ureq::Error::Status(code, _)) => code,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(with(&own, Some("same-origin")), 200);
+    assert_eq!(with("http://evil.example", Some("cross-site")), 403);
+    assert_eq!(with(&format!("http://127.0.0.1:{}", api.port() + 1), None), 403, "another local port is another origin");
+    assert_eq!(with(&own, Some("cross-site")), 403, "the browser's own Sec-Fetch-Site still counts");
+}
+
+#[test]
+fn a_live_run_asks_the_person_at_the_console_and_waits() {
+    let api = console(vec![
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", json!({"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\nTIMEOUT = 30\n"})),
+        reply("Raised the timeout."),
+    ]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    let run = api.url(&format!("/sessions/{id}/run"));
+    let (status, _) = send("POST", &run, Some(&token), Some(json!({"goal": "raise the timeout", "interactive": true})));
+    assert_eq!(status, 202);
+
+    let waiting = follow(&api, &token, &id);
+    let pending = waiting["pending"].clone();
+    assert_eq!(pending["tool"], "write_file", "{waiting}");
+    assert!(pending["arguments"]["content"].as_str().unwrap().contains("CREDENTIAL_01"), "the approval shows references");
+    assert!(!waiting.to_string().contains(KEY), "nothing a live view returns holds the value");
+    assert_eq!(waiting["steps"].as_array().unwrap().len(), 1, "the read is already visible");
+    assert_eq!(send("POST", &run, Some(&token), Some(json!({"goal": "x", "interactive": true}))).0, 409);
+
+    let approve = api.url(&format!("/sessions/{id}/approve"));
+    assert_eq!(send("POST", &approve, Some(&token), Some(json!({"approval": pending["id"], "decision": "once"}))).0, 200);
+    let done = follow(&api, &token, &id);
+    assert_eq!(done["running"], false);
+    assert_eq!(done["result"]["stopped"], "done", "{done}");
+    let on_disk = std::fs::read_to_string(api._dir.path().join("config.py")).unwrap();
+    assert!(on_disk.contains("TIMEOUT = 30") && on_disk.contains(KEY), "{on_disk}");
+
+    // The conversation reads back as the model saw it.
+    let (_, m) = send("GET", &api.url(&format!("/sessions/{id}/messages")), Some(&token), None);
+    assert!(m.to_string().contains("CREDENTIAL_01") && !m.to_string().contains(KEY));
+    assert!(!m.to_string().contains("untrusted-data"), "the fence is not shown to the owner");
+}
+
+#[test]
+fn a_denied_or_cancelled_approval_does_not_run_the_tool() {
+    let api = console(vec![
+        call("write_file", json!({"path": "config.py", "content": "TIMEOUT = 30\n"})),
+        reply("It was refused."),
+    ]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/run")), Some(&token), Some(json!({"goal": "edit", "interactive": true})));
+    let waiting = follow(&api, &token, &id);
+    let approve = api.url(&format!("/sessions/{id}/approve"));
+    assert_eq!(send("POST", &approve, Some(&token), Some(json!({"approval": 999, "decision": "once"}))).0, 404, "only the approval that is waiting");
+    send("POST", &approve, Some(&token), Some(json!({"approval": waiting["pending"]["id"], "decision": "deny"})));
+    let done = follow(&api, &token, &id);
+    assert_eq!(done["result"]["steps"][0]["permitted"], false, "{done}");
+    assert!(std::fs::read_to_string(api._dir.path().join("config.py")).unwrap().contains("TIMEOUT = 3\n"));
+
+    // Stop while it waits: the call is refused and the run ends.
+    let api = console(vec![call("write_file", json!({"path": "config.py", "content": "x"})), reply("never")]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/run")), Some(&token), Some(json!({"goal": "edit", "interactive": true})));
+    follow(&api, &token, &id);
+    assert_eq!(send("POST", &api.url(&format!("/sessions/{id}/cancel")), Some(&token), Some(json!({}))).0, 200);
+    let done = follow(&api, &token, &id);
+    assert_eq!(done["running"], false);
+    assert_eq!(done["result"]["stopped"], "cancelled", "{done}");
+    assert!(std::fs::read_to_string(api._dir.path().join("config.py")).unwrap().contains("TIMEOUT = 3\n"));
+}
+
+#[test]
+fn revealing_a_value_shows_it_to_the_owner_and_records_the_exposure() {
+    let api = console(vec![]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&token), Some(json!({"tool": "read_file", "arguments": {"path": "config.py"}})));
+    let reveal = api.url(&format!("/sessions/{id}/reveal"));
+    let (status, shown) = send("POST", &reveal, Some(&token), Some(json!({"reference": "CREDENTIAL_01"})));
+    assert_eq!((status, shown["value"].as_str()), (200, Some(KEY)));
+    assert_eq!(send("POST", &reveal, Some(&api.tokens.viewer), Some(json!({"reference": "CREDENTIAL_01"}))).0, 403);
+    let (_, audit) = send("GET", &api.url(&format!("/sessions/{id}/audit")), Some(&token), None);
+    let records = audit["records"].as_array().unwrap();
+    assert!(records.iter().any(|r| r["event"]["event"] == "rehydrated" && r["event"]["target"] == "owner (console)"));
+    assert!(!audit.to_string().contains(KEY));
+}
+
+#[test]
+fn the_playground_shows_every_target_and_keeps_nothing() {
+    let api = console(vec![]);
+    let token = sign_in(&api);
+    let sentence = "Send ₹25,000 to Ravi's account ending 8832.";
+    let (status, r) = send("POST", &api.url("/inspect"), Some(&token), Some(json!({"text": sentence, "stage": "execute"})));
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["purpose"], "payment");
+    let target = |r: &Value, name: &str| {
+        r["exposures"].as_array().unwrap().iter().find(|e| e["target"] == name).unwrap()["exposed"].clone()
+    };
+    let remote = target(&r, "remote model");
+    assert_eq!(remote["permitted"], false, "a required account may not go to a remote model: {remote}");
+    assert!(!remote.to_string().contains("8832"));
+    assert!(target(&r, "payments tool").to_string().contains("8832"), "the payments tool is handed the account");
+
+    let (_, verify) = send("POST", &api.url("/inspect"), Some(&token), Some(json!({"text": sentence, "stage": "verify"})));
+    let local = target(&verify, "local model");
+    let minimized = local["minimized_away"].as_array().unwrap();
+    assert!(minimized.iter().any(|r| r.as_str().unwrap().starts_with("ACCOUNT_")), "verifying does not need the account: {local}");
+    assert_eq!(send("GET", &api.url("/sessions"), Some(&token), None).1["sessions"], json!([]), "nothing was created");
+    assert_eq!(send("POST", &api.url("/inspect"), Some(&api.tokens.viewer), Some(json!({"text": "x"}))).0, 403);
+}
+
+#[test]
+fn trails_are_saved_with_receipts_and_an_edit_shows() {
+    let api = console(vec![]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&token), Some(json!({"tool": "read_file", "arguments": {"path": "config.py"}})));
+    let (_, list) = send("GET", &api.url("/trails"), Some(&api.tokens.viewer), None);
+    let entry = list["trails"].as_array().unwrap().iter().find(|t| t["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(entry["receipts"]["status"], "intact", "{entry}");
+    assert_eq!(send("GET", &api.url("/trails/..%2Fsecrets"), Some(&token), None).0, 400);
+
+    let file = api._dir.path().join(".cipher").join("audit").join(format!("{id}.jsonl"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replacen("read_file", "list_directory", 1)).unwrap();
+    let (_, t) = send("GET", &api.url(&format!("/trails/{id}")), Some(&token), None);
+    assert_eq!(t["receipts"]["status"], "differs", "{}", t["receipts"]);
+
+    let (_, p) = send("GET", &api.url("/project"), Some(&api.tokens.viewer), None);
+    let tools = p["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "write_file" && t["may_resolve"] == json!(["CREDENTIAL"])));
+    assert_eq!(p["trails_saved"], true);
+}
+
+#[test]
+fn a_resumed_session_continues_its_trail_instead_of_replacing_it() {
+    let api = serve_store(Box::new(Scripted::new(vec![])), &cipher_api::Rights::default(), true, true);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    let read = json!({"tool": "read_file", "arguments": {"path": "config.py"}});
+    send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&token), Some(read.clone()));
+    let before = send("GET", &api.url(&format!("/trails/{id}")), Some(&token), None).1["records"].as_array().unwrap().len();
+
+    let (_, saved) = send("GET", &api.url("/saved"), Some(&api.tokens.viewer), None);
+    assert!(saved["sessions"].as_array().unwrap().iter().any(|s| s["id"] == id.as_str() && s["open"] == true), "{saved}");
+    assert_eq!(send("POST", &api.url("/sessions"), Some(&token), Some(json!({"resume": id}))).0, 409, "already open");
+
+    send("DELETE", &api.url(&format!("/sessions/{id}")), Some(&token), None);
+    let (status, resumed) = send("POST", &api.url("/sessions"), Some(&token), Some(json!({"resume": id})));
+    assert_eq!(status, 201, "{resumed}");
+    send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&token), Some(read));
+    let (_, t) = send("GET", &api.url(&format!("/trails/{id}")), Some(&token), None);
+    assert!(t["records"].as_array().unwrap().len() > before, "the trail was replaced, not continued");
+    assert_eq!(t["receipts"]["status"], "intact", "{}", t["receipts"]);
 }

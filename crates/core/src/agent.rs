@@ -131,8 +131,16 @@ pub struct Session {
     /// Refuse to act on any protected value that has no passport. Off by default, so sessions
     /// that only use capabilities behave exactly as before.
     pub require_passports: bool,
+    /// Called with every step as it finishes, for a UI that shows a run while it happens. It is
+    /// handed the step exactly as the model saw it: protected, references only.
+    pub observer: Option<Observer>,
+    /// Set from another thread to stop a run at the next step boundary.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     approved_for_session: Vec<String>,
 }
+
+/// See [`Session::observer`].
+pub type Observer = std::sync::Arc<dyn Fn(&Step) + Send + Sync>;
 
 impl Default for Session {
     fn default() -> Self {
@@ -155,6 +163,8 @@ impl Session {
             passports: PassportStore::new(),
             passport_policy: PassportPolicy::default(),
             require_passports: false,
+            observer: None,
+            cancel: None,
             approved_for_session: Vec::new(),
         }
     }
@@ -316,6 +326,9 @@ pub fn run_with(
     }
 
     for index in 0..budget.steps {
+        if cancelled(session) {
+            return finish(session, steps, StopReason::Cancelled, String::new());
+        }
         session.audit.record(Event::AgentStep { index, tool: None });
 
         let mut request = ModelRequest::new(system_prompt(workspace, session.brief.as_deref()), target.clone())
@@ -379,7 +392,13 @@ pub fn run_with(
                 None => execute(call, registry, approver, session, workspace, true),
             };
             let ok = step.ok;
+            if let Some(observe) = &session.observer {
+                observe(&step);
+            }
             steps.push(step);
+            if cancelled(session) {
+                return finish(session, steps, StopReason::Cancelled, String::new());
+            }
 
             if ok {
                 failures = 0;
@@ -393,6 +412,13 @@ pub fn run_with(
     }
 
     finish(session, steps, StopReason::StepBudget, String::new())
+}
+
+fn cancelled(session: &Session) -> bool {
+    session
+        .cancel
+        .as_ref()
+        .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Run one tool call on the owner's behalf, outside any model turn: the same approval, the
@@ -533,7 +559,10 @@ fn execute(
     }
 
     if converse {
-        let observed = trust::envelope(&protected.text, &result.provenance);
+        // A failure says so in the conversation, so the model (and anyone reading the
+        // transcript back) can tell an error from content.
+        let shown = if result.ok { protected.text.clone() } else { format!("ERROR: {}", protected.text) };
+        let observed = trust::envelope(&shown, &result.provenance);
         session.messages.push(Message::Tool {
             id: call.id.clone().unwrap_or_else(|| spec.name.clone()),
             tool: spec.name.clone(),

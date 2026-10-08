@@ -14,12 +14,14 @@
 //! messages. Each adapter owns its own translation.
 
 pub mod anthropic;
+pub mod demo;
 pub mod ollama;
 pub mod openai;
 
 use cipher_core::model::ModelProvider;
 
 pub use anthropic::Anthropic;
+pub use demo::Demo;
 pub use ollama::Ollama;
 pub use openai::OpenAiCompatible;
 
@@ -69,6 +71,9 @@ pub enum Choice {
     Ollama { host: String, model: String },
     OpenAi { base: String, model: String, key_env: String },
     Anthropic { model: String, key_env: String },
+    /// The scripted stand-in in [`demo`]: no model, no network, no key. For trying and testing
+    /// the harness; never mistaken for AI (every reply says what it is).
+    Demo,
 }
 
 impl Choice {
@@ -106,8 +111,9 @@ impl Choice {
                 model: named("claude-sonnet-4-5"),
                 key_env: "ANTHROPIC_API_KEY".into(),
             }),
+            "demo" => Ok(Choice::Demo),
             other => Err(format!(
-                "unknown model '{other}'. Try: ollama, openai, deepseek, anthropic \
+                "unknown model '{other}'. Try: ollama, openai, deepseek, anthropic, demo \
                  (optionally with a model name, e.g. ollama:llama3.1)"
             )),
         }
@@ -129,6 +135,16 @@ impl Choice {
                     .map_err(|_| format!("{key_env} is not set in the environment"))?;
                 Ok(Box::new(Anthropic::new(model.clone(), key)))
             }
+            Choice::Demo => Ok(Box::new(Demo)),
+        }
+    }
+
+    /// Whether anything leaves this machine when this provider is used.
+    pub fn stays_on_device(&self) -> bool {
+        match self {
+            Choice::Ollama { host, .. } => ollama::is_loopback(host),
+            Choice::Demo => true,
+            Choice::OpenAi { .. } | Choice::Anthropic { .. } => false,
         }
     }
 
@@ -140,6 +156,7 @@ impl Choice {
             Choice::Ollama { model, host } => format!("ollama/{model} at {host} (remote)"),
             Choice::OpenAi { model, .. } => format!("openai-compatible/{model} (remote)"),
             Choice::Anthropic { model, .. } => format!("anthropic/{model} (remote)"),
+            Choice::Demo => "demo — a scripted stand-in, no AI (held to the remote-model rules)".into(),
         }
     }
 }

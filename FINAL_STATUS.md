@@ -1,30 +1,30 @@
-# CIPHER — Status (2026-10-08, phase 13: rights in the CLI and the API)
+# CIPHER — Status (2026-10-08, phase 14: the product — console, demo, package)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **350 passed, 0 failed.**
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **377 passed, 0 failed.**
 
 | suite | tests |
 |---|---|
 | cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts) | 104 |
-| core `agent_loop` (scripted model) | 13 |
+| core `agent_loop` (scripted model; progress observer, cancel) | 15 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
 | core `rights` (blueprint §34 payment lifecycle through the agent loop) | 7 |
 | cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
 | tools `end_to_end` (real files, real tools) | 10 |
 | tools `crew` (planner + scoped workers, built-in and project roles, sealed intent) | 5 |
-| cipher-model unit | 32 |
+| cipher-model unit (incl. the demo model) | 39 |
 | model `wire` (real HTTP to a local stand-in server) | 4 |
 | cipher-mcp unit | 3 |
 | mcp `gateway` (a real MCP server process over stdio) | 11 |
-| cipher-store unit (sealing, tamper, expiry, removal, key wrapping) | 25 |
+| cipher-store unit (sealing, tamper, expiry, removal, key wrapping, trails + receipts) | 29 |
 | store `resume` (a session across a simulated restart; a revocation surviving one) | 2 |
-| cipher-api unit | 2 |
-| api `http` (a real listener, real client, raw TCP; intents, passports, revocation) | 21 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights) | 34 |
+| cipher-api unit | 4 |
+| api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, reveal, playground, trails, resume) | 30 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project) | 37 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
 
@@ -100,6 +100,61 @@ misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing n
 and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
+
+## The product: console, demo, package (phase 14)
+
+CIPHER as something a person can download, open and use — `cipher demo` to `cipher ui` to a zip.
+
+- **Web console** (`cipher ui`, `crates/api/ui`, served from the binary — no build step, no
+  dependencies). Sessions; a live conversation where every tool call appears as it happens and
+  risky tools wait for *Allow once / Allow for this session / Deny*, with *Stop*; **Values &
+  rights** (counters, the sealed intent, each value's passport, reveal — recorded — and revoke);
+  the audit trail with filters and JSONL download; the **privacy playground** (one sentence, every
+  target, by purpose and stage); **Saved trails** with receipt status; **Project & tools**;
+  resume a saved session. Light and dark; works at phone width.
+- **Console security** — one-time sign-in code in the URL fragment (works once, ten minutes,
+  Enter for a new one); the console's own origin is the only browser origin accepted;
+  `Sec-Fetch-Site` checked; strict CSP with no inline script or style; `textContent` only.
+  `cipher serve` is unchanged and still refuses browsers. THREAT_MODEL T49–T56.
+- **Live runs** in the core: `Session::observer` (each step as it finishes, protected) and
+  `Session::cancel`; the API runs a live turn on its own thread with approvals answered from the
+  page (`/live`, `/approve`, `/cancel`).
+- **Demo model** (`--model demo`, `cipher_model::demo`) — a scripted stand-in, labelled "no AI"
+  everywhere it appears and on every reply; held to the remote-model rules. Reads the file a goal
+  names, makes `set KEY to VALUE` edits, searches, lists, delegates as a crew planner, reports
+  refusals and failures.
+- **`cipher demo [DIR]`** — a sample project with freshly generated fake secrets (a key, a DB
+  password in a URL, a never-read `.env`, a note carrying a prompt injection), an intent, a
+  passport rule, and the console on it. Refuses to write into a folder that holds other things.
+- **Receipts on disk** — every trail (CLI and API) is saved with its SHA-256 chain
+  (`cipher_store::trail`); `cipher audit verify [ID|all]` (non-zero exit on an edit or a broken
+  chain); `cipher audit` shows receipt status; resuming warns about an edited trail.
+- **Package** — version 0.2.0; `scripts/package.ps1` builds `dist/cipher-0.2.0-windows-x86_64.zip`
+  (4 MB): one stripped `cipher.exe` that links only Windows system libraries, `QUICKSTART.md`,
+  the docs, the clients, and a double-clickable `Start CIPHER demo.cmd`. `cipher --version`.
+
+**Defects found while building this, fixed:**
+- Resuming over the API started the audit empty, so the next save **replaced the saved trail**
+  with a shorter one. It now continues the trail, and resuming a session that is already open is
+  refused (`a_resumed_session_continues_its_trail_instead_of_replacing_it`).
+- A tool error reached the model as plain text with no marker, indistinguishable from content;
+  failed results are now prefixed `ERROR:` in the conversation.
+- Console bugs caught in the browser: CSS `display` overriding `hidden`; a same-tab sign-in link
+  (fragment change only) not signing in; the injection flag lost when a transcript was reloaded.
+
+**Verified live, not just in tests:**
+- The console driven in a real browser (the desktop app's browser pane), every view.
+  Sign-in; a goal that read `config.py` (two secrets, shown only as references); an edit that
+  waited for approval, then landed on disk with the real key intact; the meeting-note injection
+  flagged; reveal; revoke, then a later edit touching the revoked value refused before any
+  prompt; resume after a server restart with the revocation intact; light theme; phone width
+  (no horizontal overflow); zero CSP violations.
+- The **packaged** binary, extracted from the zip and run with only `C:\Windows` on `PATH`:
+  `cipher demo`, sign-in, live run, approval, edit on disk, never-read `.env`, trail with intact
+  receipts (15/15 checks), `cipher audit verify all` (intact; exit 1 after an edit).
+
+Still true: no real model has driven CIPHER end to end — the demo model and stand-in servers
+have. The console is single-user by design (one machine, one owner).
 
 ## Rights in the CLI and the API (phase 13)
 

@@ -15,7 +15,16 @@
 //! POST   /sessions/{id}/passports     operator issue one value's passport, once
 //! POST   /sessions/{id}/revoke        operator {"reference"}: withdraw every right over it
 //! GET    /sessions/{id}/rights        viewer   the sealed intent, the rules, every passport
+//! GET    /project                     viewer   model, tools, policy (no data)
+//! GET    /trails, /trails/{id}        viewer   saved trails and their receipt check
+//! GET    /saved                       viewer   sessions sealed to disk (headers only)
+//! POST   /inspect                     operator the privacy playground: one sentence, every target
+//! GET    /sessions/{id}/messages      operator the conversation as the model saw it
+//! POST   /sessions/{id}/reveal        operator {"reference"}: what it stands for (recorded)
 //! ```
+//!
+//! With [`Harness::ui`] set (`cipher ui`), the same server also serves the web console at `/`,
+//! and a live run (`"interactive": true`) that asks before risky tools — see [`console`].
 //!
 //! An API is a new way in, so most of this module is about what it refuses:
 //!
@@ -42,6 +51,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+pub mod console;
 
 use cipher_core::agent::{self, Approver, Budget, Decision, Session};
 use cipher_core::audit::{Event, Risk};
@@ -72,6 +83,13 @@ pub struct Harness {
     pub max_tasks: usize,
     /// The rights every session starts under.
     pub rights: Rights,
+    /// Serve the web console at `/` and accept requests from its own page (see [`console`]).
+    pub ui: bool,
+    /// What `GET /project` reports about how the server was configured (privacy mode, policy
+    /// notes). Free-form; set by whoever starts the server.
+    pub about: Value,
+    /// Where each session's trail and receipts are saved (`.cipher/audit`), if anywhere.
+    pub trails: Option<PathBuf>,
 }
 
 /// The server's standing rights policy, usually the project's `intent:` and `rights:`.
@@ -104,7 +122,7 @@ enum Scope {
 
 /// Equal-length-aware comparison whose running time does not depend on where the inputs
 /// first differ, so a token cannot be recovered one byte at a time from response timings.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut diff = (a.len() ^ b.len()) as u8;
     for i in 0..a.len().max(b.len()) {
@@ -113,21 +131,37 @@ fn same(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-struct State {
-    harness: Harness,
-    tokens: Tokens,
+pub(crate) struct State {
+    pub(crate) harness: Harness,
+    pub(crate) tokens: Tokens,
     hosts: Vec<String>,
-    sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+    /// The console's own origin, the only browser origin ever accepted (UI mode only).
+    origins: Vec<String>,
+    pub(crate) sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+    pub(crate) live: Mutex<HashMap<String, Arc<console::Live>>>,
+    pub(crate) logins: Mutex<Vec<console::Login>>,
 }
 
 /// A running server. Dropping it does not stop it; call [`Running::stop`].
 pub struct Running {
     pub port: u16,
     server: Arc<Server>,
+    state: Arc<State>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
+    /// A one-time sign-in link for the web console: good for one browser tab, for ten minutes.
+    /// `None` unless the server was started with [`Harness::ui`].
+    pub fn login_link(&self) -> Option<String> {
+        console::mint_login(&self.state, self.port)
+    }
+
+    /// Something that can mint sign-in links from another thread while [`Running::wait`] blocks.
+    pub fn links(&self) -> Links {
+        Links { state: self.state.clone(), port: self.port }
+    }
+
     pub fn stop(mut self) {
         self.server.unblock();
         if let Some(t) = self.thread.take() {
@@ -143,6 +177,19 @@ impl Running {
     }
 }
 
+/// Mints console sign-in links; see [`Running::links`].
+#[derive(Clone)]
+pub struct Links {
+    state: Arc<State>,
+    port: u16,
+}
+
+impl Links {
+    pub fn link(&self) -> Option<String> {
+        console::mint_login(&self.state, self.port)
+    }
+}
+
 /// Start serving on `127.0.0.1:port` (0 picks a free port). Each request is handled on its
 /// own thread, so a long agent run does not block reads of other sessions.
 pub fn start(port: u16, tokens: Tokens, harness: Harness) -> Result<Running, String> {
@@ -152,29 +199,50 @@ pub fn start(port: u16, tokens: Tokens, harness: Harness) -> Result<Running, Str
         .to_ip()
         .map(|a| a.port())
         .ok_or("the listener has no IP address")?;
+    let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
     let state = Arc::new(State {
         harness,
         tokens,
-        hosts: vec![
-            format!("127.0.0.1:{port}"),
-            format!("localhost:{port}"),
-            format!("[::1]:{port}"),
-        ],
+        origins: hosts.iter().map(|h| format!("http://{h}")).collect(),
+        hosts,
         sessions: Mutex::new(HashMap::new()),
+        live: Mutex::new(HashMap::new()),
+        logins: Mutex::new(Vec::new()),
     });
     let server = Arc::new(server);
     let accept = server.clone();
+    let serving = state.clone();
     let thread = std::thread::spawn(move || {
         for request in accept.incoming_requests() {
-            let state = state.clone();
+            let state = serving.clone();
             std::thread::spawn(move || respond(&state, request));
         }
     });
-    Ok(Running { port, server, thread: Some(thread) })
+    Ok(Running { port, server, state, thread: Some(thread) })
 }
 
-fn respond(state: &State, mut request: Request) {
-    let (status, body) = handle(state, &mut request);
+fn respond(state: &Arc<State>, mut request: Request) {
+    if let Err(refused) = door(state, &request) {
+        return send_json(request, refused);
+    }
+    let path = request.url().split('?').next().unwrap_or("").to_string();
+    if state.harness.ui && *request.method() == Method::Get {
+        if let Some((body, kind)) = console::asset(&path) {
+            return send_asset(request, body, kind);
+        }
+    }
+    // Navigating to the console from anywhere is fine; the page holds nothing. Calling the API
+    // from anywhere but the console's own page is not.
+    if let Some(site) = header(&request, "Sec-Fetch-Site") {
+        if site != "same-origin" && site != "none" {
+            return send_json(request, error(403, "cross-site requests are refused"));
+        }
+    }
+    let reply = handle(state, &mut request);
+    send_json(request, reply)
+}
+
+fn send_json(request: Request, (status, body): (u16, Value)) {
     let mut response = Response::from_string(body.to_string()).with_status_code(status);
     for (k, v) in [
         ("Content-Type", "application/json"),
@@ -189,7 +257,40 @@ fn respond(state: &State, mut request: Request) {
     let _ = request.respond(response);
 }
 
-fn error(status: u16, message: impl Into<String>) -> (u16, Value) {
+fn send_asset(request: Request, body: &'static str, kind: &str) {
+    let mut response = Response::from_string(body).with_status_code(200);
+    for (k, v) in [
+        ("Content-Type", kind),
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", console::CSP),
+        ("X-Frame-Options", "DENY"),
+        ("Referrer-Policy", "no-referrer"),
+    ] {
+        if let Ok(h) = Header::from_bytes(k, v) {
+            response.add_header(h);
+        }
+    }
+    let _ = request.respond(response);
+}
+
+/// The door: only this machine's own programs (and, for the console, its own page),
+/// addressing this server by its real name.
+fn door(state: &State, request: &Request) -> Result<(), (u16, Value)> {
+    match header(request, "Host") {
+        Some(host) if state.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) => {}
+        _ => return Err(error(403, "requests must address this server as 127.0.0.1 or localhost")),
+    }
+    if let Some(origin) = header(request, "Origin") {
+        let own = state.harness.ui && state.origins.iter().any(|o| o.eq_ignore_ascii_case(origin));
+        if !own {
+            return Err(error(403, "browser requests are not accepted by this API"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn error(status: u16, message: impl Into<String>) -> (u16, Value) {
     (status, json!({"error": message.into()}))
 }
 
@@ -201,20 +302,18 @@ fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn handle(state: &State, request: &mut Request) -> (u16, Value) {
-    // The door: only this machine's own programs, addressing this server by its real name.
-    match header(request, "Host") {
-        Some(host) if state.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) => {}
-        _ => return error(403, "requests must address this server as 127.0.0.1 or localhost"),
-    }
-    if header(request, "Origin").is_some() {
-        return error(403, "browser requests are not accepted by this API");
-    }
-
+fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
     let path = request.url().split('?').next().unwrap_or("").trim_end_matches('/').to_string();
     let method = request.method().clone();
     if path == "/health" && method == Method::Get {
         return (200, json!({"ok": true}));
+    }
+    // The console's sign-in is the one call made before the page has a token.
+    if state.harness.ui && path == "/ui/login" && method == Method::Post {
+        return match read_json(request) {
+            Ok(body) => console::login(state, &body),
+            Err(e) => e,
+        };
     }
 
     let scope = match header(request, "Authorization").and_then(|v| v.strip_prefix("Bearer ")) {
@@ -246,10 +345,34 @@ fn handle(state: &State, request: &mut Request) -> (u16, Value) {
                 None => error(404, "no such session"),
             }
         }),
-        (Method::Post, ["sessions", id, "run"]) => need(Scope::Operator)
-            .unwrap_or_else(|| with_session_mut(state, id, |s| run(state, id, s, &body))),
+        (Method::Post, ["sessions", id, "run"]) => need(Scope::Operator).unwrap_or_else(|| {
+            if body.get("interactive").and_then(Value::as_bool).unwrap_or(false) {
+                console::start_live(state, id, &body)
+            } else {
+                with_session_mut(state, id, |s| run(state, id, s, &body))
+            }
+        }),
         (Method::Post, ["sessions", id, "tool"]) => need(Scope::Operator)
-            .unwrap_or_else(|| with_session_mut(state, id, |s| tool(state, s, &body))),
+            .unwrap_or_else(|| with_session_mut(state, id, |s| tool(state, id, s, &body))),
+        (Method::Get, ["sessions", id, "live"]) => {
+            need(Scope::Operator).unwrap_or_else(|| console::live_view(state, id))
+        }
+        (Method::Post, ["sessions", id, "approve"]) => {
+            need(Scope::Operator).unwrap_or_else(|| console::approve(state, id, &body))
+        }
+        (Method::Post, ["sessions", id, "cancel"]) => {
+            need(Scope::Operator).unwrap_or_else(|| console::cancel(state, id))
+        }
+        (Method::Post, ["sessions", id, "reveal"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| console::reveal(state, id, s, &body))),
+        (Method::Get, ["sessions", id, "messages"]) => {
+            need(Scope::Operator).unwrap_or_else(|| with_session(state, id, console::messages))
+        }
+        (Method::Get, ["project"]) => console::project(state),
+        (Method::Get, ["saved"]) => console::saved(state),
+        (Method::Get, ["trails"]) => console::trails(state),
+        (Method::Get, ["trails", id]) => console::trail(state, id),
+        (Method::Post, ["inspect"]) => need(Scope::Operator).unwrap_or_else(|| console::inspect(&body)),
         (Method::Get, ["sessions", id, "audit"]) => {
             with_session(state, id, |s| (200, json!({"records": s.audit.records()})))
         }
@@ -265,7 +388,10 @@ fn handle(state: &State, request: &mut Request) -> (u16, Value) {
             _,
             ["sessions"]
             | ["sessions", _]
-            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "rights"],
+            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "rights"]
+            | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
+            | ["project" | "trails" | "inspect" | "saved"]
+            | ["trails", _],
         ) => error(405, "method not allowed here"),
         _ => error(404, "no such endpoint"),
     }
@@ -293,7 +419,7 @@ fn read_json(request: &mut Request) -> Result<Value, (u16, Value)> {
     serde_json::from_slice(&buf).map_err(|e| error(400, format!("invalid JSON: {e}")))
 }
 
-fn get(state: &State, id: &str) -> Option<Arc<Mutex<Session>>> {
+pub(crate) fn get(state: &State, id: &str) -> Option<Arc<Mutex<Session>>> {
     state.sessions.lock().unwrap().get(id).cloned()
 }
 
@@ -349,11 +475,21 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
         } else {
             which.to_string()
         };
+        if state.sessions.lock().unwrap().contains_key(&target) {
+            return error(409, "that session is already open on this server");
+        }
         match store.load(&target) {
             Ok(loaded) => {
                 session.vault = loaded.vault;
                 session.messages = loaded.messages;
                 session.passports.restore_revoked(loaded.revoked);
+                // Continue the saved trail, or the next save would replace it with a shorter one.
+                if let Some(dir) = &state.harness.trails {
+                    let records = cipher_store::trail::load(dir, &target);
+                    if !records.is_empty() {
+                        session.audit = cipher_core::Audit::restore(records);
+                    }
+                }
                 id = target;
             }
             Err(e) => return error(409, e.to_string()),
@@ -397,10 +533,16 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
 }
 
 fn info(id: &str, session: &Session) -> (u16, Value) {
+    // The first thing asked, as the model saw it — references, never a value.
+    let title = session.messages.iter().find_map(|m| match m {
+        cipher_core::model::Message::User { content } => Some(content.chars().take(80).collect::<String>()),
+        _ => None,
+    });
     (
         200,
         json!({
             "id": id,
+            "title": title,
             "messages": session.messages.len(),
             "protected_values": session.vault.len(),
             "privacy": session.audit.summary(),
@@ -434,13 +576,15 @@ impl Approver for Named {
     }
 }
 
+pub(crate) fn approve_list(body: &Value) -> Vec<String> {
+    body.get("approve")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 fn approver(body: &Value) -> Named {
-    Named(
-        body.get("approve")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default(),
-    )
+    Named(approve_list(body))
 }
 
 fn rehydrate(body: &Value) -> bool {
@@ -460,6 +604,7 @@ fn step_json(step: &agent::Step, session: &mut Session, real: bool) -> Value {
     };
     json!({
         "tool": step.tool,
+        "arguments": step.arguments,
         "permitted": step.permitted,
         "ok": step.ok,
         "denial_reason": step.denial_reason,
@@ -468,16 +613,58 @@ fn step_json(step: &agent::Step, session: &mut Session, real: bool) -> Value {
     })
 }
 
+/// A step exactly as the model saw it, for a live view: no session, so no re-hydration.
+pub(crate) fn step_json_protected(step: &agent::Step) -> Value {
+    json!({
+        "tool": step.tool,
+        "arguments": step.arguments,
+        "permitted": step.permitted,
+        "ok": step.ok,
+        "denial_reason": step.denial_reason,
+        "observed": step.observed,
+        "injection_signals": step.injection_signals,
+    })
+}
+
+pub(crate) fn goal_of(body: &Value) -> Option<&str> {
+    body.get("goal").and_then(Value::as_str).filter(|g| !g.trim().is_empty())
+}
+
+/// Save what a session has become: sealed to the store, and its trail with receipts.
+pub(crate) fn persist(state: &State, id: &str, session: &mut Session) {
+    if let Some(store) = &state.harness.store {
+        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
+            session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });
+        }
+    }
+    if let Some(dir) = &state.harness.trails {
+        let _ = cipher_store::trail::save(dir, id, &session.audit);
+    }
+}
+
 fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
-    let Some(goal) = body.get("goal").and_then(Value::as_str).filter(|g| !g.trim().is_empty()) else {
+    let Some(goal) = goal_of(body) else {
         return error(400, "a non-empty \"goal\" is required");
     };
+    (200, run_turn(state, id, session, goal, body, &approver(body)))
+}
+
+/// One goal, start to finish, with whichever approver the caller brings: the request's named
+/// list for the API, the person at the console for a live run.
+pub(crate) fn run_turn(
+    state: &State,
+    id: &str,
+    session: &mut Session,
+    goal: &str,
+    body: &Value,
+    approver: &dyn Approver,
+) -> Value {
     let outcome = if body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
         cipher_core::crew::run_with_roles(
             goal,
             &*state.harness.provider,
             &state.harness.registry,
-            &approver(body),
+            approver,
             session,
             &state.harness.workspace,
             Budget::default(),
@@ -489,17 +676,13 @@ fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Va
             goal,
             &*state.harness.provider,
             &state.harness.registry,
-            &approver(body),
+            approver,
             session,
             &state.harness.workspace,
             Budget::default(),
         )
     };
-    if let Some(store) = &state.harness.store {
-        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
-            session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });
-        }
-    }
+    persist(state, id, session);
     let real = rehydrate(body);
     let steps: Vec<Value> = outcome.steps.iter().map(|s| step_json(s, session, real)).collect();
     let reply = if real {
@@ -512,19 +695,16 @@ fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Va
     } else {
         outcome.reply_protected.clone()
     };
-    (
-        200,
-        json!({
-            "reply": reply,
-            "rehydrated": real,
-            "stopped": outcome.stopped,
-            "steps": steps,
-            "privacy": session.audit.summary(),
-        }),
-    )
+    json!({
+        "reply": reply,
+        "rehydrated": real,
+        "stopped": outcome.stopped,
+        "steps": steps,
+        "privacy": session.audit.summary(),
+    })
 }
 
-fn tool(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
+fn tool(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
     let Some(name) = body.get("tool").and_then(Value::as_str) else {
         return error(400, "\"tool\" is required");
     };
@@ -536,7 +716,9 @@ fn tool(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
         session,
         &state.harness.workspace,
     );
-    (200, step_json(&step, session, rehydrate(body)))
+    let shown = step_json(&step, session, rehydrate(body));
+    persist(state, id, session);
+    (200, shown)
 }
 
 /// Every name must be a tool this server has. A program asking for rights over a tool that is
@@ -651,6 +833,9 @@ fn revoke(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16,
         if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
             return error(500, format!("revoked in memory, but could not save the session: {e}"));
         }
+    }
+    if let Some(dir) = &state.harness.trails {
+        let _ = cipher_store::trail::save(dir, id, &session.audit);
     }
     (200, json!({"reference": reference, "revoked_passports": live}))
 }

@@ -10,6 +10,8 @@ description = "Model providers for CIPHER: Ollama, OpenAI-compatible and Anthrop
 cipher-core = { path = "../core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+regex = { workspace = true }
+once_cell = { workspace = true }
 # `json` is not a default feature; without it there is no send_json/into_json. `tls` brings
 # rustls, which keeps this pure Rust — the toolchain here is mingw-w64 with no MSVC, so a
 # native OpenSSL dependency would not build.

@@ -37,6 +37,12 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
 | POST | `/sessions/{id}/passports` | operator | `{"reference", "purposes", "act", "ttl_secs"?, "acts"?}` | `201 {reference, passport}`; `409` if it has one or was revoked |
 | POST | `/sessions/{id}/revoke` | operator | `{"reference"}` | `{reference, revoked_passports}` |
 | GET | `/sessions/{id}/rights` | viewer | — | `{intent, require_passports, rules, revoked, passports: {REF: [passport]}}` |
+| GET | `/sessions/{id}/messages` | operator | — | the conversation as the model saw it (references only, fences removed) |
+| POST | `/sessions/{id}/reveal` | operator | `{"reference"}` | `{reference, value}` — recorded as an exposure |
+| GET | `/project` | viewer | — | version, model, tools (risk, what each may restore), policy |
+| GET | `/saved` | viewer | — | sessions sealed to disk (plaintext headers only) |
+| GET | `/trails`, `/trails/{id}` | viewer | — | saved trails with their receipt check (`intact`, `differs`, `broken`, `no_receipts`) |
+| POST | `/inspect` | operator | `{"text", "purpose"?, "stage"?}` | the playground: entities, and what each target would be handed; nothing kept |
 
 A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
 
@@ -60,6 +66,32 @@ A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
   session to `.cipher/sessions/`; `POST /sessions {"resume": ...}` reopens one. Grants are not
   restored, exactly as with `cipher --resume`.
 - Errors are `{"error": "..."}` with `400/401/403/404/405/409/413/415`.
+
+## The web console (`cipher ui`)
+
+`cipher ui` starts this same server with the console switched on (`Harness::ui`). Three things
+change, and nothing else:
+
+- `GET /`, `/ui/app.js`, `/ui/app.css`, `/ui/icon.svg` are served without a token (they hold no
+  data), with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self';
+  … frame-ancestors 'none'`.
+- A request with an `Origin` header is accepted if — and only if — that origin is this server's
+  own (`http://127.0.0.1:PORT` or `http://localhost:PORT`). `Sec-Fetch-Site`, when present, must be
+  `same-origin`. A plain `cipher serve` still refuses every browser request.
+- `POST /ui/login {"code"}` trades a one-time sign-in code (from the link `cipher ui` prints, in
+  its fragment) for the operator token. Each code works once, for ten minutes; Enter in the
+  terminal prints a new one. `cipher ui` writes no `api.json`.
+
+The console's runs are **live**: `POST /sessions/{id}/run` with `"interactive": true` returns
+`202` at once; the run happens on its own thread.
+
+| method | path | body | returns |
+|---|---|---|---|
+| GET | `/sessions/{id}/live` | — | `{running, steps, pending, result}` — steps so far (references only), the approval waiting, the final result |
+| POST | `/sessions/{id}/approve` | `{"approval": id, "decision": "once" \| "session" \| "deny"}` | `200`; `404` unless that approval is the one waiting |
+| POST | `/sessions/{id}/cancel` | `{}` | stops the run at the next step; a waiting approval resolves to deny |
+
+An approval nobody answers is refused after 15 minutes.
 
 ## Rights: intents and passports
 

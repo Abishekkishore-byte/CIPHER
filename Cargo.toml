@@ -12,7 +12,7 @@ members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/
 default-members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/store", "crates/api", "crates/cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "UNLICENSED"
 authors = ["Deep Pebble"]
@@ -31,3 +31,7 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# The shipped binary: one file, no debug symbols.
+[profile.release]
+strip = "symbols"

@@ -8,7 +8,11 @@ When the model writes that reference back, the real value is restored on the way
 only for a tool entitled to it, only under a live, scoped capability. The model plans, reads,
 edits, runs commands and uses git; it never holds the key.
 
+**Try it now, with no model and no key:** `cipher demo` — then see [QUICKSTART.md](QUICKSTART.md).
+
 ```bash
+cipher demo                  # a sample project and the console on it (scripted model, no AI)
+cipher ui                    # the web console for this project, in your browser
 cipher                       # an interactive session in the current directory
 cipher "fix the failing test"
 cipher --crew "..."          # a planner and scoped workers
@@ -26,12 +30,13 @@ cipher serve                 # the same harness as a local HTTP API
 | `cipher-model` | Ollama, OpenAI-compatible and Anthropic adapters |
 | `cipher-mcp` | MCP tool gateway — third-party tools behind the same gate |
 | `cipher-store` | sessions sealed at rest (XChaCha20-Poly1305, optional passphrase) |
-| `cipher-api` | the local HTTP API |
+| `cipher-api` | the local HTTP API, and the web console it serves (`crates/api/ui`) |
 | `cipher-cli` | the `cipher` command |
 | `cipher-wasm`, `cipher-desktop` | the transform in a browser tab and in a window |
 
 ## Documentation
 
+- [QUICKSTART.md](QUICKSTART.md) — from nothing to a working console in a minute
 - [BLUEPRINT.md](BLUEPRINT.md) — the CIPHER-H master architecture (AI Information Rights Runtime) the roadmap follows
 - [ARCHITECTURE.md](ARCHITECTURE.md) — how it works, and why each part is where it is
 - [THREAT_MODEL.md](THREAT_MODEL.md) — what it defends against, and what it does not
@@ -45,7 +50,9 @@ the secret detector's held-out score rather than the flattering one.
 
 ## Building
 
-Rust, no nightly. `cargo test` runs the default members; `cipher bench` scores the secret
+Rust, no nightly. `scripts/package.ps1` builds the release and assembles
+`dist/cipher-<version>-windows-x86_64.zip` (one self-contained `cipher.exe` plus the docs and
+clients). `cargo test` runs the default members; `cipher bench` scores the secret
 detector. The desktop app needs MSVC + WebView2, and the browser build needs the
 `wasm32-unknown-unknown` target; neither is a default member.
 

@@ -292,6 +292,9 @@ impl Delegator for Crew<'_> {
         worker.intent = session.intent.clone();
         worker.require_passports = session.require_passports;
         worker.passport_policy = session.passport_policy.clone();
+        // A watcher sees the workers' steps too, and a stop reaches them.
+        worker.observer = session.observer.clone();
+        worker.cancel = session.cancel.clone();
         worker.patterns = session.patterns.clone();
         worker.tools = Some(self.tools_for(role));
         worker.brief = Some(role.prompt());
