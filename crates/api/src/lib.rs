@@ -3,13 +3,18 @@
 //! ```text
 //! GET    /health                      no auth; says only that the server is up
 //! GET    /sessions                    viewer   list sessions (counts, never values)
-//! POST   /sessions                    operator create one, or {"resume": "latest"|ID}
+//! POST   /sessions                    operator create one: {"resume", "intent", "passports",
+//!                                              "require_passports"} (all optional)
 //! GET    /sessions/{id}               viewer   one session's counts
 //! DELETE /sessions/{id}               operator drop it from memory
 //! POST   /sessions/{id}/run           operator {"goal", "approve": [tools], "rehydrate", "crew"}
 //! POST   /sessions/{id}/tool          operator {"tool", "arguments", "approve", "rehydrate"}
 //! GET    /sessions/{id}/audit         viewer   the trail
 //! GET    /sessions/{id}/privacy       viewer   counters and a trace per reference
+//! POST   /sessions/{id}/intent        operator seal the session's intent, once
+//! POST   /sessions/{id}/passports     operator issue one value's passport, once
+//! POST   /sessions/{id}/revoke        operator {"reference"}: withdraw every right over it
+//! GET    /sessions/{id}/rights        viewer   the sealed intent, the rules, every passport
 //! ```
 //!
 //! An API is a new way in, so most of this module is about what it refuses:
@@ -27,6 +32,11 @@
 //!   real values, for the operator only.
 //! * **Unattended means deny.** No human is present to approve, so a tool that needs approval
 //!   is refused unless the request names it in `"approve"`.
+//! * **Rights only narrow.** The server's intent and passport rules (from the project) apply to
+//!   every session; a request's intent is combined with them so both hold, its passport rules
+//!   are consulted only for kinds the server's do not cover, and `require_passports` can be
+//!   switched on per session but not off. A value gets one root passport, and a revoked value
+//!   none, so no request can restore what was spent or revoked.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -38,6 +48,10 @@ use cipher_core::audit::{Event, Risk};
 use cipher_core::model::ModelProvider;
 use cipher_core::secrets::Custom;
 use cipher_core::tool::{Registry, ToolCall, ToolSpec};
+use cipher_core::{
+    EntityRef, IntentLock, IntentSpec, IssueRefused, PassportPolicy, PassportRule, Purpose, Right,
+};
+use serde::Deserialize;
 use cipher_store::Store;
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -56,6 +70,16 @@ pub struct Harness {
     /// Crew roles for `"crew": true`. Empty means the built-ins.
     pub roles: Vec<cipher_core::crew::Role>,
     pub max_tasks: usize,
+    /// The rights every session starts under.
+    pub rights: Rights,
+}
+
+/// The server's standing rights policy, usually the project's `intent:` and `rights:`.
+#[derive(Clone, Debug, Default)]
+pub struct Rights {
+    pub intent: Option<IntentSpec>,
+    pub passports: PassportPolicy,
+    pub require_passports: bool,
 }
 
 /// The two tokens. Generate them with [`new_token`].
@@ -230,9 +254,19 @@ fn handle(state: &State, request: &mut Request) -> (u16, Value) {
             with_session(state, id, |s| (200, json!({"records": s.audit.records()})))
         }
         (Method::Get, ["sessions", id, "privacy"]) => with_session(state, id, privacy),
-        (_, ["sessions"] | ["sessions", _] | ["sessions", _, "run" | "tool" | "audit" | "privacy"]) => {
-            error(405, "method not allowed here")
-        }
+        (Method::Post, ["sessions", id, "intent"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| seal_intent(state, s, &body))),
+        (Method::Post, ["sessions", id, "passports"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| issue(state, s, &body))),
+        (Method::Post, ["sessions", id, "revoke"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| revoke(state, id, s, &body))),
+        (Method::Get, ["sessions", id, "rights"]) => with_session(state, id, rights),
+        (
+            _,
+            ["sessions"]
+            | ["sessions", _]
+            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "rights"],
+        ) => error(405, "method not allowed here"),
         _ => error(404, "no such endpoint"),
     }
 }
@@ -319,12 +353,44 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
             Ok(loaded) => {
                 session.vault = loaded.vault;
                 session.messages = loaded.messages;
+                session.passports.restore_revoked(loaded.revoked);
                 id = target;
             }
             Err(e) => return error(409, e.to_string()),
         }
     }
     session.patterns = state.harness.patterns.clone();
+
+    // Rights: the server's first, the request's only where they add a restriction.
+    let template = &state.harness.rights;
+    session.passport_policy = template.passports.clone();
+    if let Some(rules) = body.get("passports") {
+        let rules: Vec<PassportRule> = match serde_json::from_value(rules.clone()) {
+            Ok(r) => r,
+            Err(e) => return error(400, format!("passports: {e}")),
+        };
+        if let Err(e) = check_tools(state, rules.iter().flat_map(|r| r.act.iter())) {
+            return error(400, format!("passports: {e}"));
+        }
+        if let Err(e) = session.passport_policy.extend(rules) {
+            return error(400, format!("passports: {e}"));
+        }
+    }
+    session.require_passports = template.require_passports
+        || body.get("require_passports").and_then(Value::as_bool).unwrap_or(false);
+    let requested = match body.get("intent").map(|v| serde_json::from_value::<IntentSpec>(v.clone())) {
+        None => None,
+        Some(Ok(spec)) => Some(spec),
+        Some(Err(e)) => return error(400, format!("intent: {e}")),
+    };
+    if template.intent.is_some() || requested.is_some() {
+        match seal(state, requested.unwrap_or_default()) {
+            Ok(lock) => {
+                let _ = session.lock_intent(lock);
+            }
+            Err(e) => return e,
+        }
+    }
     let info = info(&id, &session).1;
     state.sessions.lock().unwrap().insert(id, Arc::new(Mutex::new(session)));
     (201, info)
@@ -338,6 +404,7 @@ fn info(id: &str, session: &Session) -> (u16, Value) {
             "messages": session.messages.len(),
             "protected_values": session.vault.len(),
             "privacy": session.audit.summary(),
+            "intent": session.intent.as_ref().map(|l| json!({"purpose": l.purpose(), "fingerprint": l.fingerprint()})),
         }),
     )
 }
@@ -429,7 +496,7 @@ fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Va
         )
     };
     if let Some(store) = &state.harness.store {
-        if let Err(e) = store.save(id, &state.harness.provider.name(), &session.messages, &session.vault) {
+        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
             session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });
         }
     }
@@ -470,6 +537,169 @@ fn tool(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
         &state.harness.workspace,
     );
     (200, step_json(&step, session, rehydrate(body)))
+}
+
+/// Every name must be a tool this server has. A program asking for rights over a tool that is
+/// not there has a typo in it, and a typo in `forbid` is a protection that is silently absent.
+fn check_tools<'a>(state: &State, names: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let known = state.harness.registry.names();
+    let mut unknown: Vec<&str> = names.filter(|n| !known.contains(n)).map(String::as_str).collect();
+    unknown.sort();
+    unknown.dedup();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not tools on this server: {}", unknown.join(", ")))
+    }
+}
+
+/// Combine a request's intent with the server's and seal it. Unknown tool names are refused
+/// when the request introduced them; the server's own were reported when it started.
+fn seal(state: &State, requested: IntentSpec) -> Result<IntentLock, (u16, Value)> {
+    let names: Vec<String> = requested
+        .allow
+        .iter()
+        .flatten()
+        .chain(requested.forbid.iter())
+        .chain(requested.pin.iter().map(|p| &p.tool))
+        .cloned()
+        .collect();
+    check_tools(state, names.iter()).map_err(|e| error(400, format!("intent: {e}")))?;
+    let spec = state
+        .harness
+        .rights
+        .intent
+        .clone()
+        .unwrap_or_default()
+        .narrow(requested)
+        .map_err(|e| error(400, format!("intent: {e}")))?;
+    let (lock, _) = spec
+        .seal(&state.harness.registry.names())
+        .map_err(|e| error(400, format!("intent: {e}")))?;
+    Ok(lock)
+}
+
+fn seal_intent(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
+    if session.intent.is_some() {
+        return error(409, "this session's intent is already sealed");
+    }
+    let requested: IntentSpec = match serde_json::from_value(body.clone()) {
+        Ok(s) => s,
+        Err(e) => return error(400, format!("intent: {e}")),
+    };
+    match seal(state, requested) {
+        Ok(lock) => {
+            let shown = json!({"purpose": lock.purpose(), "fingerprint": lock.fingerprint()});
+            let _ = session.lock_intent(lock);
+            (201, shown)
+        }
+        Err(e) => e,
+    }
+}
+
+/// A passport for one value the session already holds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueBody {
+    reference: EntityRef,
+    purposes: Vec<Purpose>,
+    act: Vec<String>,
+    ttl_secs: Option<u64>,
+    acts: Option<u32>,
+}
+
+fn issue(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
+    let request: IssueBody = match serde_json::from_value(body.clone()) {
+        Ok(r) => r,
+        Err(e) => return error(400, e.to_string()),
+    };
+    let Some(kind) = session.vault.resolve(&request.reference).map(|v| v.kind.clone()) else {
+        return error(404, "no such value in this session");
+    };
+    if let Err(e) = check_tools(state, request.act.iter()) {
+        return error(400, e);
+    }
+    let rule = PassportRule {
+        kinds: vec![kind],
+        purposes: request.purposes,
+        act: request.act,
+        ttl_secs: request.ttl_secs.unwrap_or(cipher_core::capability::DEFAULT_TTL_SECS),
+        acts: request.acts.unwrap_or(1),
+    };
+    // Validated by the same rules a project file is.
+    if let Err(e) = PassportPolicy::new(vec![rule.clone()]) {
+        return error(400, e);
+    }
+    match session.issue_passport(request.reference.clone(), rule.spec()) {
+        Ok(id) => (201, json!({"reference": request.reference, "passport": id})),
+        Err(refused @ (IssueRefused::AlreadyIssued | IssueRefused::Revoked)) => {
+            error(409, refused.to_string())
+        }
+    }
+}
+
+fn revoke(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
+    let Some(reference) = body.get("reference").and_then(Value::as_str).map(|r| EntityRef(r.into())) else {
+        return error(400, "\"reference\" is required");
+    };
+    if session.vault.resolve(&reference).is_none() {
+        return error(404, "no such value in this session");
+    }
+    let live = session.revoke(&reference);
+    // Saved at once: a revocation that only lived in memory would be undone by a restart.
+    if let Some(store) = &state.harness.store {
+        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
+            return error(500, format!("revoked in memory, but could not save the session: {e}"));
+        }
+    }
+    (200, json!({"reference": reference, "revoked_passports": live}))
+}
+
+fn rights(session: &Session) -> (u16, Value) {
+    let intent = session.intent.as_ref().map(|l| {
+        json!({
+            "purpose": l.purpose(),
+            "fingerprint": l.fingerprint(),
+            // Forbidden beats allowed, so report what can actually run.
+            "allow": l.allowed().filter(|t| !l.forbidden().any(|f| f == *t)).collect::<Vec<_>>(),
+            "forbid": l.forbidden().collect::<Vec<_>>(),
+            "bound": l.bound().map(|b| b.collect::<Vec<_>>()),
+            "pinned": l.pins().map(|(tool, argument, r)| json!({"tool": tool, "argument": argument, "ref": r})).collect::<Vec<_>>(),
+        })
+    });
+    let mut passports = serde_json::Map::new();
+    for p in session.passports.iter() {
+        let act: Vec<&str> = p
+            .rights
+            .get(&Right::Act)
+            .map(|t| t.iter().map(|x| x.trim_start_matches("tool:")).collect())
+            .unwrap_or_default();
+        let entry = json!({
+            "id": p.id,
+            "parent": p.parent,
+            "status": session.passports.status(p.id),
+            "act": act,
+            "purposes": p.purposes,
+            "acts": p.acts,
+            "max_acts": p.max_acts,
+            "expires_at": p.expires_at,
+        });
+        passports
+            .entry(p.reference.0.clone())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .map(|a| a.push(entry));
+    }
+    (
+        200,
+        json!({
+            "intent": intent,
+            "require_passports": session.require_passports,
+            "rules": session.passport_policy.rules(),
+            "revoked": session.passports.revoked_references(),
+            "passports": passports,
+        }),
+    )
 }
 
 fn privacy(session: &Session) -> (u16, Value) {

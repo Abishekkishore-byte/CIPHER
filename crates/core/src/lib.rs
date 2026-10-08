@@ -49,11 +49,12 @@ pub use audit::{Audit, Event, Risk, StopReason, Summary};
 pub use capability::{Capability, CapabilityId, CapabilityStore, Denial};
 pub use context_ir::{ContextIR, Entity, EntityKind, EntityRef, Relevance, Sensitivity};
 pub use firewall::{expose, ExposedContext, ExposedEntity};
-pub use intent_lock::{IntentLock, IntentLockBuilder, IntentViolation};
+pub use intent_lock::{IntentLock, IntentLockBuilder, IntentSpec, IntentViolation, Pin};
 pub use necessity::Stage;
 pub use receipt::Receipt;
 pub use rights::{
-    Escalation, Passport, PassportId, PassportSpec, PassportStore, Purpose, Right, RightsDenial,
+    Escalation, IssueRefused, Passport, PassportId, PassportPolicy, PassportRule, PassportSpec,
+    PassportStatus, PassportStore, Purpose, Right, RightsDenial,
 };
 pub use memory::{evaluate as evaluate_memory, MemoryDecision, MemoryFact};
 pub use model::{Message, ModelError, ModelProvider, ModelRequest, ModelResponse};

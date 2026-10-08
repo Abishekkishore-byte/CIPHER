@@ -179,9 +179,17 @@ export class Cipher {
     return (await this.request("GET", "/sessions")).sessions ?? [];
   }
 
-  /** Create a session, or reopen a saved one ("latest" or an id). */
-  async session({ resume } = {}) {
-    const body = resume ? { resume } : {};
+  /**
+   * Create a session, or reopen a saved one ("latest" or an id). `intent` seals it to a purpose
+   * and a set of tools, combined with the server's own so that both apply; `passports` are rules
+   * for values as they are found; `requirePassports` refuses to act on a value without one.
+   */
+  async session({ resume, intent, passports, requirePassports = false } = {}) {
+    const body = {};
+    if (resume) body.resume = resume;
+    if (intent !== undefined) body.intent = intent;
+    if (passports !== undefined) body.passports = passports;
+    if (requirePassports) body.require_passports = true;
     const { id } = await this.request("POST", "/sessions", body);
     return new Session(this, id);
   }
@@ -231,6 +239,29 @@ export class Session {
   /** Counters, and a trace per reference: where each value came from and went. */
   privacy() {
     return this.cipher.request("GET", `/sessions/${this.id}/privacy`);
+  }
+
+  /** The sealed intent, the passport rules, every passport and every revoked value. */
+  rights() {
+    return this.cipher.request("GET", `/sessions/${this.id}/rights`);
+  }
+
+  /** Seal the intent, once. `terms` are `allow`, `forbid`, `bind`, `pin`. */
+  sealIntent(purpose, terms = {}) {
+    return this.cipher.request("POST", `/sessions/${this.id}/intent`, { purpose, ...terms });
+  }
+
+  /** Issue a value's passport. A value gets one: a second, or one for a revoked value, is a 409. */
+  issuePassport(reference, { purposes, act = [], ttlSecs, acts } = {}) {
+    const body = { reference, purposes: [...purposes], act: [...act] };
+    if (ttlSecs !== undefined) body.ttl_secs = ttlSecs;
+    if (acts !== undefined) body.acts = acts;
+    return this.cipher.request("POST", `/sessions/${this.id}/passports`, body);
+  }
+
+  /** Withdraw every right over a value, for good. Resolves to how many live passports died. */
+  async revoke(reference) {
+    return (await this.cipher.request("POST", `/sessions/${this.id}/revoke`, { reference })).revoked_passports;
   }
 
   /** Forget the session on the server. A sealed copy on disk, if any, is left alone. */

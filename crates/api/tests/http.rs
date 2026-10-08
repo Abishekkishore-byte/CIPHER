@@ -38,6 +38,10 @@ impl Drop for Api {
 }
 
 fn serve_with(provider: Box<dyn ModelProvider>) -> Api {
+    serve_with_rights(provider, &cipher_api::Rights::default())
+}
+
+fn serve_with_rights(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights) -> Api {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n")).unwrap();
     let ws = cipher_tools::Workspace::new(dir.path()).unwrap();
@@ -50,6 +54,7 @@ fn serve_with(provider: Box<dyn ModelProvider>) -> Api {
         workspace: ws.root().to_path_buf(),
         roles: Vec::new(),
         max_tasks: 8,
+        rights: rights.clone(),
     };
     let running = start(0, tokens.clone(), harness).unwrap();
     Api { running: Some(running), tokens, _dir: dir }
@@ -427,4 +432,131 @@ fn asking_for_the_real_value_is_recorded_as_an_exposure() {
     assert_eq!(rehydrations(&trail), 1, "{trail}");
     let (_, privacy) = send("GET", &api.url(&format!("/sessions/{id}/privacy")), Some(&api.tokens.viewer), None);
     assert_eq!(privacy["summary"]["rehydrations"], 1, "{privacy}");
+}
+
+// ---- rights: intent locks and passports over the API ------------------------------------
+
+fn rights_with(yaml_like: Value) -> cipher_api::Rights {
+    cipher_api::Rights {
+        intent: yaml_like.get("intent").map(|v| serde_json::from_value(v.clone()).unwrap()),
+        passports: cipher_core::PassportPolicy::new(
+            yaml_like.get("passports").map(|v| serde_json::from_value(v.clone()).unwrap()).unwrap_or_default(),
+        )
+        .unwrap(),
+        require_passports: yaml_like.get("require").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+fn post(api: &Api, path: &str, body: Value) -> (u16, Value) {
+    send("POST", &api.url(path), Some(&api.tokens.operator), Some(body))
+}
+
+fn get(api: &Api, path: &str) -> (u16, Value) {
+    send("GET", &api.url(path), Some(&api.tokens.viewer), None)
+}
+
+#[test]
+fn every_session_is_sealed_to_the_servers_intent_and_a_request_can_only_narrow_it() {
+    let rights = rights_with(json!({"intent": {"purpose": "coding", "forbid": ["run_command"]}}));
+    let api = serve_with_rights(Box::new(Scripted::new(vec![])), &rights);
+
+    let (status, created) = post(&api, "/sessions", json!({"intent": {"forbid": ["write_file"]}}));
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["intent"]["purpose"], "coding");
+    let id = created["id"].as_str().unwrap();
+    let (_, r) = get(&api, &format!("/sessions/{id}/rights"));
+    let forbid: Vec<&str> = r["intent"]["forbid"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(forbid, ["run_command", "write_file"]);
+
+    // A different purpose cannot also hold; a misspelt tool is a missing protection.
+    assert_eq!(post(&api, "/sessions", json!({"intent": {"purpose": "payment"}})).0, 400);
+    let (status, body) = post(&api, "/sessions", json!({"intent": {"forbid": ["wrte_file"]}}));
+    assert_eq!(status, 400);
+    assert!(body["error"].as_str().unwrap().contains("wrte_file"), "{body}");
+
+    // Sealed at creation, so it cannot be sealed again.
+    assert_eq!(post(&api, &format!("/sessions/{id}/intent"), json!({"purpose": "coding"})).0, 409);
+}
+
+#[test]
+fn a_tool_outside_the_intent_is_refused_even_when_the_request_approves_it() {
+    let api = serve(vec![
+        call("write_file", json!({"path": "config.py", "content": "TIMEOUT = 30\n"})),
+        reply("Could not."),
+    ]);
+    let (status, created) = post(&api, "/sessions", json!({"intent": {"purpose": "code_review", "allow": ["read_file", "search_code"]}}));
+    assert_eq!(status, 201, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (status, ran) = post(&api, &format!("/sessions/{id}/run"), json!({"goal": "raise the timeout", "approve": ["write_file"]}));
+    assert_eq!(status, 200, "{ran}");
+    assert_eq!(ran["steps"][0]["permitted"], false);
+    assert!(ran["steps"][0]["denial_reason"].as_str().unwrap().contains("not part of what the owner asked for"));
+    let (_, audit) = get(&api, &format!("/sessions/{id}/audit"));
+    assert!(audit["records"].as_array().unwrap().iter().any(|r| r["event"]["event"] == "intent_refused"));
+}
+
+#[test]
+fn the_intent_endpoint_seals_once_and_only_for_the_operator() {
+    let api = serve(vec![]);
+    let id = create(&api);
+    let path = format!("/sessions/{id}/intent");
+    assert_eq!(send("POST", &api.url(&path), Some(&api.tokens.viewer), Some(json!({"purpose": "coding"}))).0, 403);
+    assert_eq!(post(&api, &path, json!({"allow": ["read_file"]})).0, 400, "no purpose");
+    let (status, sealed) = post(&api, &path, json!({"purpose": "coding", "allow": ["read_file"]}));
+    assert_eq!(status, 201, "{sealed}");
+    assert_eq!(sealed["fingerprint"].as_str().unwrap().len(), 64);
+    assert_eq!(post(&api, &path, json!({"purpose": "coding"})).0, 409);
+}
+
+#[test]
+fn passports_are_issued_by_rule_once_and_revocation_is_final() {
+    let rights = rights_with(json!({"passports": [
+        {"kinds": ["credential"], "purposes": ["coding"], "act": ["write_file"], "acts": 2}
+    ]}));
+    let api = serve_with_rights(Box::new(Scripted::new(vec![])), &rights);
+    let id = create(&api);
+    let tool = |body: Value| post(&api, &format!("/sessions/{id}/tool"), body);
+
+    // Reading the file vaults the key, and the rule gives it a passport.
+    assert_eq!(tool(json!({"tool": "read_file", "arguments": {"path": "config.py"}})).0, 200);
+    let (_, r) = get(&api, &format!("/sessions/{id}/rights"));
+    let p = &r["passports"]["CREDENTIAL_01"][0];
+    assert_eq!((p["status"].as_str(), p["max_acts"].as_u64()), (Some("live"), Some(2)), "{r}");
+    assert_eq!(p["act"], json!(["write_file"]));
+    assert!(!r.to_string().contains(KEY), "the rights view must not carry a value");
+
+    // One root per value: a request cannot replace it with a more generous one.
+    let more = json!({"reference": "CREDENTIAL_01", "purposes": ["coding"], "act": ["write_file"], "acts": 50});
+    assert_eq!(post(&api, &format!("/sessions/{id}/passports"), more.clone()).0, 409);
+    assert_eq!(post(&api, &format!("/sessions/{id}/passports"), json!({"reference": "CREDENTIAL_09", "purposes": ["coding"], "act": []})).0, 404);
+
+    // Revoke, then try to use it.
+    let (status, revoked) = post(&api, &format!("/sessions/{id}/revoke"), json!({"reference": "CREDENTIAL_01"}));
+    assert_eq!((status, revoked["revoked_passports"].as_u64()), (200, Some(1)));
+    let write = json!({"tool": "write_file", "arguments": {"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\n"}, "approve": ["write_file"]});
+    let (_, step) = tool(write);
+    assert_eq!(step["permitted"], false, "{step}");
+    // Re-reading does not bring it back, and neither does asking for a new passport.
+    tool(json!({"tool": "read_file", "arguments": {"path": "config.py"}}));
+    assert_eq!(post(&api, &format!("/sessions/{id}/passports"), more).0, 409);
+    let (_, r) = get(&api, &format!("/sessions/{id}/rights"));
+    assert_eq!(r["revoked"], json!(["CREDENTIAL_01"]));
+    assert_eq!(r["passports"]["CREDENTIAL_01"].as_array().unwrap().len(), 1, "no new passport after the re-read");
+    assert_eq!(post(&api, &format!("/sessions/{id}/revoke"), json!({"reference": "PERSON_77"})).0, 404);
+}
+
+#[test]
+fn a_request_cannot_switch_off_a_servers_passport_requirement() {
+    let api = serve_with_rights(Box::new(Scripted::new(vec![])), &rights_with(json!({"require": true})));
+    let (status, created) = post(&api, "/sessions", json!({"require_passports": false}));
+    assert_eq!(status, 201, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (_, r) = get(&api, &format!("/sessions/{id}/rights"));
+    assert_eq!(r["require_passports"], true);
+
+    // With no rule covering credentials, a read key cannot be written back.
+    post(&api, &format!("/sessions/{id}/tool"), json!({"tool": "read_file", "arguments": {"path": "config.py"}}));
+    let (_, step) = post(&api, &format!("/sessions/{id}/tool"), json!({"tool": "write_file", "arguments": {"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\n"}, "approve": ["write_file"]}));
+    assert_eq!(step["permitted"], false, "{step}");
+    assert!(step["denial_reason"].as_str().unwrap().contains("no rights passport"), "{step}");
 }

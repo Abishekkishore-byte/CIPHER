@@ -72,6 +72,26 @@ impl IntentLock {
         &self.purpose
     }
 
+    pub fn allowed(&self) -> impl Iterator<Item = &str> {
+        self.allowed.iter().map(String::as_str)
+    }
+
+    pub fn forbidden(&self) -> impl Iterator<Item = &str> {
+        self.forbidden.iter().map(String::as_str)
+    }
+
+    /// The protected values the run is restricted to, if it is restricted.
+    pub fn bound(&self) -> Option<impl Iterator<Item = &EntityRef>> {
+        self.bound.as_ref().map(|b| b.iter())
+    }
+
+    /// `(action, argument, ref)` for every pinned argument.
+    pub fn pins(&self) -> impl Iterator<Item = (&str, &str, &EntityRef)> {
+        self.pinned
+            .iter()
+            .flat_map(|(a, args)| args.iter().map(move |(k, r)| (a.as_str(), k.as_str(), r)))
+    }
+
     /// SHA-256 over the canonical form of the lock. Recorded in the audit trail when the lock
     /// is installed, so a receipt can prove which intent every later decision was held to.
     pub fn fingerprint(&self) -> &str {
@@ -152,6 +172,122 @@ impl IntentLockBuilder {
         let canonical = serde_json::to_vec(&lock).unwrap_or_default();
         lock.fingerprint = hex(&Sha256::digest(&canonical));
         lock
+    }
+}
+
+/// An intent as a project file or an API request writes it, before it is sealed.
+///
+/// Two specs combine with [`IntentSpec::narrow`], and the result is always at least as strict
+/// as either: an intent is a restriction, so combining two means both apply. That is why a
+/// project's intent and the owner's `--allow` meet as an intersection rather than one
+/// replacing the other.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntentSpec {
+    pub purpose: Option<Purpose>,
+    /// The tools this intent covers. Absent means every tool available to the run — the lock
+    /// still binds purpose, forbidden tools, bound refs and pins.
+    #[serde(default)]
+    pub allow: Option<Vec<String>>,
+    #[serde(default)]
+    pub forbid: Vec<String>,
+    /// Restrict the run to acting on exactly these protected values.
+    #[serde(default)]
+    pub bind: Vec<EntityRef>,
+    #[serde(default)]
+    pub pin: Vec<Pin>,
+}
+
+/// `tool`'s `argument` must be exactly `reference`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub tool: String,
+    pub argument: String,
+    #[serde(rename = "ref")]
+    pub reference: EntityRef,
+}
+
+impl IntentSpec {
+    pub fn is_empty(&self) -> bool {
+        self == &IntentSpec::default()
+    }
+
+    /// Both intents apply. Fails only where they cannot both hold: two different purposes, or
+    /// one argument pinned to two different values.
+    pub fn narrow(self, other: IntentSpec) -> Result<IntentSpec, String> {
+        let purpose = match (self.purpose, other.purpose) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(format!("the intent is for '{a}'; it cannot also be for '{b}'"))
+            }
+            (a, b) => a.or(b),
+        };
+        let allow = match (self.allow, other.allow) {
+            (Some(a), Some(b)) => Some(a.into_iter().filter(|t| b.contains(t)).collect()),
+            (a, b) => a.or(b),
+        };
+        let mut forbid = self.forbid;
+        forbid.extend(other.forbid.into_iter().filter(|t| !forbid.contains(t)).collect::<Vec<_>>());
+        let bind = match (self.bind.is_empty(), other.bind.is_empty()) {
+            (false, false) => self.bind.into_iter().filter(|r| other.bind.contains(r)).collect(),
+            (false, true) => self.bind,
+            _ => other.bind,
+        };
+        let mut pin = self.pin;
+        for p in other.pin {
+            match pin.iter().find(|q| q.tool == p.tool && q.argument == p.argument) {
+                Some(q) if q.reference != p.reference => {
+                    return Err(format!(
+                        "{}.{} cannot be pinned to both {} and {}",
+                        p.tool, p.argument, q.reference, p.reference
+                    ))
+                }
+                Some(_) => {}
+                None => pin.push(p),
+            }
+        }
+        Ok(IntentSpec { purpose, allow, forbid, bind, pin })
+    }
+
+    /// Seal against the tools actually available. Returns the lock and the tool names it
+    /// mentions that are not available here, for the caller to report: a misspelt `forbid`
+    /// would otherwise be a protection that silently is not there.
+    pub fn seal(&self, available: &[String]) -> Result<(IntentLock, Vec<String>), String> {
+        let Some(purpose) = self.purpose.clone() else {
+            return Err("an intent needs a purpose".into());
+        };
+        for r in self.bind.iter().chain(self.pin.iter().map(|p| &p.reference)) {
+            let whole = crate::context_ir::REF_PATTERN
+                .find(&r.0)
+                .is_some_and(|m| m.start() == 0 && m.end() == r.0.len());
+            if !whole || r.0.len() > 64 {
+                return Err(format!("'{r}' is not a reference (KIND_NN)"));
+            }
+        }
+        let allow: Vec<&str> = match &self.allow {
+            Some(list) => list.iter().map(String::as_str).collect(),
+            None => available.iter().map(String::as_str).collect(),
+        };
+        let mut unknown: Vec<String> = allow
+            .iter()
+            .copied()
+            .chain(self.forbid.iter().map(String::as_str))
+            .chain(self.pin.iter().map(|p| p.tool.as_str()))
+            .filter(|t| !available.iter().any(|a| a == t))
+            .map(str::to_string)
+            .collect();
+        unknown.sort();
+        unknown.dedup();
+
+        let forbid: Vec<&str> = self.forbid.iter().map(String::as_str).collect();
+        let mut builder = IntentLock::builder(purpose).allow(&allow).forbid(&forbid);
+        if !self.bind.is_empty() {
+            builder = builder.bind(&self.bind);
+        }
+        for p in &self.pin {
+            builder = builder.pin(&p.tool, &p.argument, p.reference.clone());
+        }
+        Ok((builder.seal(), unknown))
     }
 }
 
@@ -261,5 +397,42 @@ mod tests {
             .pin("transfer", "to", r("ACCOUNT_01"))
             .seal();
         assert_ne!(transfer_lock().fingerprint(), looser.fingerprint());
+    }
+
+    fn spec(v: serde_json::Value) -> IntentSpec {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn tools() -> Vec<String> {
+        ["read_file", "write_file", "git_commit"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn two_intents_narrow_to_what_both_allow() {
+        let project = spec(json!({"purpose": "coding", "allow": ["read_file", "write_file"], "forbid": ["git_commit"]}));
+        let owner = spec(json!({"allow": ["write_file", "git_commit"], "forbid": ["run_command"]}));
+        let both = project.narrow(owner).unwrap();
+        assert_eq!(both.purpose, Some(Purpose::new("coding").unwrap()));
+        assert_eq!(both.allow, Some(vec!["write_file".to_string()]));
+        assert_eq!(both.forbid, vec!["git_commit".to_string(), "run_command".to_string()]);
+    }
+
+    #[test]
+    fn intents_that_cannot_both_hold_are_refused() {
+        let a = spec(json!({"purpose": "coding"}));
+        assert!(a.clone().narrow(spec(json!({"purpose": "payment"}))).is_err());
+        let p1 = spec(json!({"pin": [{"tool": "transfer", "argument": "amount", "ref": "AMOUNT_01"}]}));
+        let p2 = spec(json!({"pin": [{"tool": "transfer", "argument": "amount", "ref": "AMOUNT_02"}]}));
+        assert!(p1.narrow(p2).is_err());
+    }
+
+    #[test]
+    fn sealing_without_an_allow_list_covers_the_available_tools_and_reports_unknown_names() {
+        let (lock, unknown) = spec(json!({"purpose": "coding", "forbid": ["git_comit"]})).seal(&tools()).unwrap();
+        assert!(lock.check("read_file", &json!({}), &[]).is_ok());
+        assert_eq!(unknown, vec!["git_comit".to_string()], "a misspelt forbid must be reported");
+        assert!(spec(json!({"allow": ["read_file"]})).seal(&tools()).is_err(), "no purpose");
+        assert!(spec(json!({"purpose": "coding", "bind": ["not a ref"]})).seal(&tools()).is_err());
+        assert!(serde_json::from_value::<IntentSpec>(json!({"purpose": "coding", "alow": []})).is_err());
     }
 }

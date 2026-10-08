@@ -88,3 +88,48 @@ fn a_resumed_session_remembers_its_values_but_not_its_grants() {
     let on_disk = std::fs::read_to_string(project.path().join("config.py")).unwrap();
     assert!(on_disk.contains(KEY) && on_disk.contains("TIMEOUT = 30"), "{on_disk}");
 }
+
+#[test]
+fn a_revocation_survives_a_resume_and_a_reread() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n"))
+        .unwrap();
+    let ws = cipher_tools::Workspace::new(project.path()).unwrap();
+    let registry = cipher_tools::default_set(ws.clone(), Risk::Medium);
+    let store = || {
+        Store::new(
+            project.path().join(".cipher/sessions"),
+            Key::load_or_create(home.path()).unwrap(),
+            7,
+        )
+    };
+
+    let first = Scripted::new(vec![call("read_file", json!({"path": "config.py"})), reply("Read it.")]);
+    let mut session = Session::new();
+    agent::run("read config.py", &first, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    let key = cipher_core::EntityRef("CREDENTIAL_01".into());
+    session.revoke(&key);
+    store().save_session("s1", "scripted", &session).unwrap();
+    drop(session);
+
+    let loaded = store().load("s1").unwrap();
+    assert_eq!(loaded.revoked, vec![key.clone()]);
+    let mut session = Session::new();
+    session.vault = loaded.vault;
+    session.messages = loaded.messages;
+    session.passports.restore_revoked(loaded.revoked);
+
+    let rewrite = json!({"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\nTIMEOUT = 30\n"});
+    let second = Scripted::new(vec![
+        // Re-reading would re-grant a value that was merely forgotten; not one that was revoked.
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", rewrite),
+        reply("Could not."),
+    ]);
+    let outcome = agent::run("raise the timeout", &second, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    let write = outcome.steps.iter().find(|s| s.tool == "write_file").unwrap();
+    assert!(!write.permitted, "a revoked value was written back after a resume");
+    let on_disk = std::fs::read_to_string(project.path().join("config.py")).unwrap();
+    assert!(on_disk.contains("TIMEOUT = 3\n") && on_disk.contains(KEY));
+}

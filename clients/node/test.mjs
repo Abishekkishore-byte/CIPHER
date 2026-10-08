@@ -106,6 +106,43 @@ try {
 
 check("the session is gone after delete", !(await operator.sessions()).some((x) => x.id === s.id));
 
+// Rights: an intent the session is held to, a passport per value, revocation for good.
+const rule = { kinds: ["credential"], purposes: ["coding"], act: ["write_file"], acts: 1 };
+const r = await operator.session({ intent: { purpose: "coding", forbid: ["git_commit"] }, passports: [rule] });
+try {
+  const view = await r.rights();
+  check("the intent is sealed", view.intent?.purpose === "coding", JSON.stringify(view.intent));
+  const commit = await r.tool("git_commit", { message: "x" }, { approve: ["git_commit"] });
+  check("a forbidden tool is refused though approved", !commit.permitted, commit.denialReason);
+  await r.tool("read_file", { path: TARGET }, { approve: ["read_file"] });
+  const passports = (await r.rights()).passports ?? {};
+  const ref = Object.keys(passports)[0];
+  check("reading the file issued a passport", ref !== undefined && passports[ref][0].status === "live", JSON.stringify(passports));
+  noSecret("the rights view", await r.rights());
+  try {
+    await r.issuePassport(ref ?? "CREDENTIAL_01", { purposes: ["coding"], act: ["write_file"], acts: 9 });
+    check("a second passport is refused", false, "it was issued");
+  } catch (e) {
+    check("a second passport is refused", e.status === 409, e.message);
+  }
+  check("revocation kills the live passport", (await r.revoke(ref ?? "CREDENTIAL_01")) === 1);
+  check("the value is listed as revoked", ((await r.rights()).revoked ?? []).includes(ref));
+  try {
+    await r.sealIntent("payment");
+    check("an intent is sealed once", false, "it was sealed again");
+  } catch (e) {
+    check("an intent is sealed once", e.status === 409, e.message);
+  }
+  try {
+    await viewer.open(r.id).revoke(ref ?? "CREDENTIAL_01");
+    check("a viewer cannot revoke", false, "it was allowed");
+  } catch (e) {
+    check("a viewer cannot revoke", e.status === 403, e.message);
+  }
+} finally {
+  await r.delete();
+}
+
 console.log();
 if (failures.length) {
   console.log(`${failures.length} failed: ${failures.join(", ")}`);

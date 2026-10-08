@@ -107,8 +107,8 @@ fn the_payment_lifecycle_lets_through_exactly_what_the_owner_asked_for() {
     let (mut session, account, amount) = payment_session(&registry);
 
     session.lock_intent(transfer_lock(&account, &amount)).unwrap();
-    session.issue_passport(account.clone(), act_passport(payment()));
-    session.issue_passport(amount.clone(), act_passport(payment()));
+    session.issue_passport(account.clone(), act_passport(payment())).unwrap();
+    session.issue_passport(amount.clone(), act_passport(payment())).unwrap();
 
     let (outcome, transcript) = run(
         &mut session,
@@ -163,7 +163,7 @@ fn a_value_authorised_for_another_purpose_cannot_be_used_for_this_one() {
     let registry = Registry::new().with(Box::new(transfer.clone()));
     let (mut session, account, amount) = payment_session(&registry);
     session.lock_intent(transfer_lock(&account, &amount)).unwrap();
-    session.issue_passport(account, act_passport(Purpose::new("marketing").unwrap()));
+    session.issue_passport(account, act_passport(Purpose::new("marketing").unwrap())).unwrap();
 
     let (outcome, _) = run(
         &mut session,
@@ -184,7 +184,7 @@ fn revocation_closes_the_passport_and_the_capability_together() {
     let transfer = Bank::new("transfer");
     let registry = Registry::new().with(Box::new(transfer.clone()));
     let (mut session, account, amount) = payment_session(&registry);
-    session.issue_passport(account.clone(), act_passport(payment()));
+    session.issue_passport(account.clone(), act_passport(payment())).unwrap();
     assert_eq!(session.revoke(&account), 1);
 
     let (outcome, _) = run(

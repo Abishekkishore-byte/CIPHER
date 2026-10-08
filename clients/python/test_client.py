@@ -111,6 +111,36 @@ def main() -> int:
 
     check("the session is gone after the block", not any(x.get("id") == s.id for x in operator.sessions()))
 
+    # Rights: an intent the session is held to, a passport per value, revocation for good.
+    rule = {"kinds": ["credential"], "purposes": ["coding"], "act": ["write_file"], "acts": 1}
+    with operator.session(intent={"purpose": "coding", "forbid": ["git_commit"]}, passports=[rule]) as s:
+        r = s.rights()
+        check("the intent is sealed", r.get("intent", {}).get("purpose") == "coding", r.get("intent"))
+        commit = s.tool("git_commit", {"message": "x"}, approve=["git_commit"])
+        check("a forbidden tool is refused though approved", not commit.permitted, commit.denial_reason)
+        s.tool("read_file", {"path": TARGET}, approve=["read_file"])
+        passports = s.rights().get("passports", {})
+        ref = next(iter(passports), None)
+        check("reading the file issued a passport", ref is not None and passports[ref][0]["status"] == "live", passports)
+        no_secret("the rights view", s.rights())
+        try:
+            s.issue_passport(ref or "CREDENTIAL_01", purposes=["coding"], act=["write_file"], acts=9)
+            check("a second passport is refused", False, "it was issued")
+        except CipherError as e:
+            check("a second passport is refused", e.status == 409, e)
+        check("revocation kills the live passport", s.revoke(ref or "CREDENTIAL_01") == 1)
+        check("the value is listed as revoked", ref in s.rights().get("revoked", []))
+        try:
+            s.seal_intent("payment")
+            check("an intent is sealed once", False, "it was sealed again")
+        except CipherError as e:
+            check("an intent is sealed once", e.status == 409, e)
+        try:
+            viewer.open(s.id).revoke(ref or "CREDENTIAL_01")
+            check("a viewer cannot revoke", False, "it was allowed")
+        except CipherError as e:
+            check("a viewer cannot revoke", e.status == 403, e)
+
     print()
     if failures:
         print(f"{len(failures)} failed: {', '.join(failures)}")

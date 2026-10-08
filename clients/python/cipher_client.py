@@ -185,11 +185,30 @@ class Cipher:
     def sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/sessions").get("sessions", [])
 
-    def session(self, resume: str | None = None) -> "Session":
-        """Create a session, or reopen a saved one (`"latest"` or an id)."""
+    def session(
+        self,
+        resume: str | None = None,
+        *,
+        intent: dict[str, Any] | None = None,
+        passports: list[dict[str, Any]] | None = None,
+        require_passports: bool = False,
+    ) -> "Session":
+        """Create a session, or reopen a saved one (`"latest"` or an id).
+
+        `intent` seals the session to a purpose and a set of tools, e.g.
+        `{"purpose": "coding", "forbid": ["git_commit"]}`; it is combined with the server's own
+        intent so that both apply. `passports` are rules for values as they are found, e.g.
+        `[{"kinds": ["credential"], "purposes": ["coding"], "act": ["write_file"], "acts": 2}]`.
+        """
         body: dict[str, Any] = {}
         if resume:
             body["resume"] = resume
+        if intent is not None:
+            body["intent"] = intent
+        if passports is not None:
+            body["passports"] = passports
+        if require_passports:
+            body["require_passports"] = True
         return Session(self, self._request("POST", "/sessions", body)["id"])
 
     def open(self, session_id: str) -> "Session":
@@ -263,6 +282,40 @@ class Session:
     def privacy(self) -> dict[str, Any]:
         """Counters, and a trace per reference: where each value came from and went."""
         return self.cipher._request("GET", f"/sessions/{self.id}/privacy")
+
+    # ---- rights ------------------------------------------------------------------------
+    def rights(self) -> dict[str, Any]:
+        """The sealed intent, the passport rules, every passport and every revoked value.
+        Counts and references only, never a value."""
+        return self.cipher._request("GET", f"/sessions/{self.id}/rights")
+
+    def seal_intent(self, purpose: str, **terms: Any) -> dict[str, Any]:
+        """Seal the intent, once. `terms` are `allow`, `forbid`, `bind`, `pin`."""
+        return self.cipher._request("POST", f"/sessions/{self.id}/intent", {"purpose": purpose, **terms})
+
+    def issue_passport(
+        self,
+        reference: str,
+        *,
+        purposes: Iterable[str],
+        act: Iterable[str] = (),
+        ttl_secs: int | None = None,
+        acts: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue a value's passport. A value gets one: a second, or one for a revoked value,
+        is refused with 409."""
+        body: dict[str, Any] = {"reference": reference, "purposes": list(purposes), "act": list(act)}
+        if ttl_secs is not None:
+            body["ttl_secs"] = ttl_secs
+        if acts is not None:
+            body["acts"] = acts
+        return self.cipher._request("POST", f"/sessions/{self.id}/passports", body)
+
+    def revoke(self, reference: str) -> int:
+        """Withdraw every right over a value, for good. Returns how many live passports died."""
+        return self.cipher._request("POST", f"/sessions/{self.id}/revoke", {"reference": reference})[
+            "revoked_passports"
+        ]
 
     def delete(self) -> None:
         self.cipher._request("DELETE", f"/sessions/{self.id}")

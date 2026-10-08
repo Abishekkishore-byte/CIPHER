@@ -36,6 +36,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use cipher_core::model::Message;
 use cipher_core::vault::{Entry, Vault};
+use cipher_core::EntityRef;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -268,6 +269,10 @@ struct Sealed {
 struct Contents {
     messages: Vec<Message>,
     vault: Vec<Entry>,
+    /// Values whose rights were revoked. Saved so a revocation is not undone by a resume;
+    /// absent in files written before revocation existed, which simply had none.
+    #[serde(default)]
+    revoked: Vec<EntityRef>,
 }
 
 /// A session read back from disk.
@@ -275,6 +280,8 @@ pub struct Loaded {
     pub header: Header,
     pub messages: Vec<Message>,
     pub vault: Vault,
+    /// Feed to [`cipher_core::PassportStore::restore_revoked`].
+    pub revoked: Vec<EntityRef>,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -334,14 +341,42 @@ impl Store {
         Ok(XChaCha20Poly1305::new_from_slice(&key.0).expect("a 32-byte key"))
     }
 
-    /// Seal and write a session. `created` is kept from an existing file of the same id, so a
-    /// resumed session keeps its age.
+    /// Seal and write a live session, revocations included. This is what the CLI and the API
+    /// call; [`Store::save`] is the same without revocations.
+    pub fn save_session(
+        &self,
+        id: &str,
+        model: &str,
+        session: &cipher_core::agent::Session,
+    ) -> Result<Header, Error> {
+        self.save_with(
+            id,
+            model,
+            &session.messages,
+            &session.vault,
+            session.passports.revoked_references(),
+        )
+    }
+
+    /// Seal and write a session that has no revocations. `created` is kept from an existing
+    /// file of the same id, so a resumed session keeps its age.
     pub fn save(
         &self,
         id: &str,
         model: &str,
         messages: &[Message],
         vault: &Vault,
+    ) -> Result<Header, Error> {
+        self.save_with(id, model, messages, vault, Vec::new())
+    }
+
+    fn save_with(
+        &self,
+        id: &str,
+        model: &str,
+        messages: &[Message],
+        vault: &Vault,
+        revoked: Vec<EntityRef>,
     ) -> Result<Header, Error> {
         let path = self.path(id)?;
         fs::create_dir_all(&self.dir).map_err(io)?;
@@ -355,7 +390,7 @@ impl Store {
             model: model.to_string(),
         };
 
-        let contents = Contents { messages: messages.to_vec(), vault: vault.export() };
+        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked };
         let plaintext = Zeroizing::new(serde_json::to_vec(&contents).map_err(io)?);
         drop(contents);
 
@@ -426,6 +461,7 @@ impl Store {
             header: sealed.header,
             vault: Vault::import(&contents.vault),
             messages: contents.messages,
+            revoked: contents.revoked,
         })
     }
 
@@ -598,7 +634,7 @@ mod tests {
         sealed.header.created = sealed.header.updated;
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).unwrap();
-        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export() }).unwrap();
+        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new() }).unwrap();
         let ct = s
             .cipher()
             .unwrap()

@@ -10,7 +10,7 @@ project policy as the CLI — as an HTTP API on `127.0.0.1` (default port 4717).
 | loopback only | binds `127.0.0.1`; there is no option to bind anything else (there is no TLS) |
 | tokens | fresh on every start, written to `~/.cipher/api.json` (or `$CIPHER_HOME/api.json`), never printed |
 | operator token | everything |
-| viewer token | `GET` only: list, session info, audit, privacy |
+| viewer token | `GET` only: list, session info, audit, privacy, rights |
 | no browsers | a request with an `Origin` header → `403`; `Host` must be `127.0.0.1:PORT`, `localhost:PORT` or `[::1]:PORT` → otherwise `403` |
 | bodies | `POST` needs `Content-Type: application/json` (`415` otherwise), ≤ 1 MB (`413`), valid JSON (`400`) |
 
@@ -26,13 +26,17 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
 |---|---|---|---|---|
 | GET | `/health` | none | — | `{"ok": true}` |
 | GET | `/sessions` | viewer | — | `{"sessions": [{id, messages, protected_values, privacy}]}` |
-| POST | `/sessions` | operator | `{}` or `{"resume": "latest" \| ID}` | `201` session info |
-| GET | `/sessions/{id}` | viewer | — | `{id, messages, protected_values, privacy}` |
+| POST | `/sessions` | operator | `{}`, or any of `{"resume": "latest" \| ID, "intent", "passports", "require_passports"}` | `201` session info |
+| GET | `/sessions/{id}` | viewer | — | `{id, messages, protected_values, privacy, intent}` |
 | DELETE | `/sessions/{id}` | operator | — | `{"removed": id}` (from memory; the sealed copy stays) |
 | POST | `/sessions/{id}/run` | operator | `{"goal", "approve"?: [tool], "rehydrate"?: bool, "crew"?: bool}` | `{reply, rehydrated, stopped, steps, privacy}` |
 | POST | `/sessions/{id}/tool` | operator | `{"tool", "arguments", "approve"?, "rehydrate"?}` | one step |
 | GET | `/sessions/{id}/audit` | viewer | — | `{"records": [...]}` |
 | GET | `/sessions/{id}/privacy` | viewer | — | `{summary, traces: {REF: [records]}}` |
+| POST | `/sessions/{id}/intent` | operator | an intent (below) | `201 {purpose, fingerprint}`; `409` if already sealed |
+| POST | `/sessions/{id}/passports` | operator | `{"reference", "purposes", "act", "ttl_secs"?, "acts"?}` | `201 {reference, passport}`; `409` if it has one or was revoked |
+| POST | `/sessions/{id}/revoke` | operator | `{"reference"}` | `{reference, revoked_passports}` |
+| GET | `/sessions/{id}/rights` | viewer | — | `{intent, require_passports, rules, revoked, passports: {REF: [passport]}}` |
 
 A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
 
@@ -57,10 +61,54 @@ A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
   restored, exactly as with `cipher --resume`.
 - Errors are `{"error": "..."}` with `400/401/403/404/405/409/413/415`.
 
+## Rights: intents and passports
+
+The CIPHER-H rights layer (BLUEPRINT.md §11, §15, §22). Both checks run before the gate and
+before approval, so `"approve"` cannot get a call past them.
+
+**An intent** is `{"purpose", "allow"?, "forbid"?, "bind"?, "pin"?}`:
+
+```json
+{"purpose": "payment",
+ "allow": ["verify_beneficiary", "transfer"],
+ "forbid": ["export_account"],
+ "bind": ["PERSON_01", "ACCOUNT_01"],
+ "pin": [{"tool": "transfer", "argument": "amount", "ref": "AMOUNT_01"}]}
+```
+
+`allow` absent means every tool on the server. A tool outside `allow`, or in `forbid`, is
+refused; `bind` limits which protected values may be acted on; `pin` requires an argument to be
+exactly a reference. A session is sealed at most once, at creation (`"intent"` on
+`POST /sessions`) or later (`POST /sessions/{id}/intent`, useful once the refs to bind exist).
+The server's own intent (the project's `intent:`) is combined with the request's so that both
+hold: allow lists intersect, forbid lists add up, and two different purposes are a `400`. A
+tool name the server does not have is a `400`, because a misspelt `forbid` is a protection that
+is silently missing.
+
+**Passports** decide whether a protected value may be acted on — re-hydrated into a tool call —
+by which tools, for which purpose, how many times, until when. A rule is
+`{"kinds", "purposes", "act", "ttl_secs"?: 300, "acts"?: 1}`; a value of a covered kind gets a
+passport when it is first vaulted. Only ACT is configurable, because it is the right the harness
+enforces. `POST /sessions/{id}/passports` issues one for a value the session already holds.
+
+- **One root passport per value.** A second is a `409`: replacing it could restore spent acts or
+  undo a revocation. Re-reading a value never resets it; an *expired* passport is renewed on the
+  next read with only the acts it had left.
+- **Revocation is final** for the session: no new passport, no new gate grant, even after the
+  file is read again — and it is sealed into the saved session, so it survives a resume.
+- **A request only adds restrictions.** Server rules decide the kinds they cover; a request's
+  rules apply to the rest. `"require_passports": true` refuses any value with no passport; a
+  request can turn it on, not off.
+- Without an intent, passports still enforce tools, expiry, acts and revocation; purpose is
+  checked only against a sealed intent's purpose.
+
+The rights view carries references, rule terms and counts — never a value.
+
 ## Clients
 
 `clients/python/cipher_client.py` and `clients/node/cipher.mjs` are dependency-free clients with
-the same surface, each about 250 lines. They read `~/.cipher/api.json` (or `$CIPHER_HOME`), and
+the same surface, each about 300 lines, including `rights()`, `seal_intent`/`sealIntent`,
+`issue_passport`/`issuePassport` and `revoke`, and `intent=`/`passports=` on `session()`. They read `~/.cipher/api.json` (or `$CIPHER_HOME`), and
 they keep two rules of their own:
 
 - **A token goes nowhere but loopback.** The API is loopback-only and unencrypted, so a stale or

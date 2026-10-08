@@ -1,14 +1,14 @@
-# CIPHER — Status (2026-10-08, phase 12: CIPHER-H rights slice)
+# CIPHER — Status (2026-10-08, phase 13: rights in the CLI and the API)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **330 passed, 0 failed.**
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **350 passed, 0 failed.**
 
 | suite | tests |
 |---|---|
-| cipher-core unit (incl. rights, necessity, intent lock, receipts) | 96 |
+| cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts) | 104 |
 | core `agent_loop` (scripted model) | 13 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
@@ -20,11 +20,11 @@ What is real, what is not, and what was not verified.
 | model `wire` (real HTTP to a local stand-in server) | 4 |
 | cipher-mcp unit | 3 |
 | mcp `gateway` (a real MCP server process over stdio) | 11 |
-| cipher-store unit (sealing, tamper, expiry, removal, key wrapping) | 24 |
-| store `resume` (a session across a simulated restart) | 1 |
+| cipher-store unit (sealing, tamper, expiry, removal, key wrapping) | 25 |
+| store `resume` (a session across a simulated restart; a revocation surviving one) | 2 |
 | cipher-api unit | 2 |
-| api `http` (a real listener, real client, raw TCP) | 16 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles) | 29 |
+| api `http` (a real listener, real client, raw TCP; intents, passports, revocation) | 21 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights) | 34 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
 
@@ -101,6 +101,57 @@ and false-authority descriptions, an invalid name, a hang, an error, a leaked se
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
 
+## Rights in the CLI and the API (phase 13)
+
+The phase-12 rights layer, reachable from everything a person or program actually uses:
+
+- **Project file** — `intent:` (`purpose`, `allow`, `forbid`, `bind`, `pin`) and `rights:`
+  (`require`, `passports: [{kinds, purposes, act, ttl_secs, acts}]`), both `deny_unknown_fields`.
+  Both only restrict (a passport is checked *in addition to* the gate), so the tighten-only rule
+  lets the file set them freely.
+- **CLI** — `--purpose`, `--allow a,b`, `--forbid a,b`, `--require-passports`. The project's
+  intent and the flags combine so both apply (`IntentSpec::narrow`: allow lists intersect, forbid
+  lists add, two purposes are an error). The lock is sealed against the real registry at start; a
+  name that is not a tool (`git_comit`) is printed, because a misspelt forbid is a missing
+  protection. Banner line, and REPL `/intent`, `/rights REF`, `/revoke REF` (saves at once).
+- **API** — `POST /sessions` takes `intent`, `passports`, `require_passports`; new
+  `POST …/intent` (seal once), `POST …/passports` (one root per value), `POST …/revoke`,
+  `GET …/rights`. A request only narrows the server's rights: intents combine, request rules
+  apply only to kinds the server's do not cover, `require_passports` can be switched on, not
+  off. Unknown tool names in a request are a 400.
+- **Clients** — `rights()`, `seal_intent`/`sealIntent`, `issue_passport`/`issuePassport`,
+  `revoke`, and `intent`/`passports` on `session()`, in both the Python and Node clients.
+- **Core changes this needed:**
+  - `PassportRule`/`PassportPolicy`: passports minted as values are vaulted.
+  - A value gets **one root passport**: `issue` refuses a second (`AlreadyIssued`) or a revoked
+    value, because replacing a root could restore spent acts or undo a revocation.
+  - Re-reading a value never buys more acts. An *expired* root is renewed on the next read with
+    only the acts it had left; a spent or revoked one is not renewed.
+  - **Revocation is now final for the session.** The gate's capability re-grant on re-read is
+    skipped for a revoked value, which was a hole: before this, re-reading the file a revoked key
+    came from quietly re-granted it. Revocations are also sealed into the saved session
+    (`Contents.revoked`, `#[serde(default)]`, so older files still open) and restored on
+    `--resume` and API resume.
+  - `Store::save_session` saves revocations; `Store::save` keeps its old meaning.
+
+**Verified live:**
+- `cipher` REPL on a project with an intent and a passport rule: banner, `/intent` and
+  `/rights` output.
+- `cipher serve` driven with curl. Read a key, so a passport was issued. Wrote it back (one act
+  spent, real value on disk). Forbidden `git_commit` refused despite approval. Revoked the key,
+  re-read it, and the write was refused. No `sk-live` in any audit or rights response.
+- Both client live checks (`test_client.py`, `test.mjs`) against `cipher serve` and a stand-in
+  Ollama server (not a model): 35/35 checks each, including the eight new rights checks.
+
+**A defect found on the way (phase 9 code):** `keyfile::is_wrapped` judged a key file protected
+by its first byte being `{`. A plain key is 32 random bytes, so **1 in 256 newly created keys**
+was misread as passphrase-protected. Every save and resume then failed with "needs a
+passphrase" the owner had never set, and `cipher key status` called it protected. It surfaced as
+an intermittent test failure; running eight copies of the resume suite at once reproduced it
+(`NeedsPassphrase` from a fresh key). Fix: a plain key is exactly 32 bytes, the wrapped form is a
+JSON object, so the length decides first. Existing keys are unaffected, and an unlucky key opens
+again. Regression test added; 80 concurrent stress runs after the fix: 0 failures.
+
 ## CIPHER-H rights slice (phase 12)
 
 [BLUEPRINT.md](BLUEPRINT.md) is now the master architecture. This phase builds the parts of its
@@ -133,10 +184,9 @@ Phase 1–3 that are enforceable without a model, on top of the existing capabil
 - Six new audit events (`intent_locked`, `intent_refused`, `passport_issued`,
   `rights_exercised`, `rights_refused`, `passport_revoked`), shown by `cipher audit`/`report`.
 
-Not built in this slice: wiring passports/intent into the CLI, config and HTTP API (they are
-library-level today); `cipher audit --verify`; passports minted automatically by policy (they are
-issued explicitly); KNOW/USE/INFER/REMEMBER/SHARE are recorded and checkable but only ACT is
-enforced in the loop so far; semantic comparison of actions to intent (needs a model).
+Not built in this slice: CLI/config/API wiring and policy-minted passports (both done in phase
+13, below); `cipher audit --verify`; KNOW/USE/INFER/REMEMBER/SHARE are recorded and checkable but
+only ACT is enforced in the loop so far; semantic comparison of actions to intent (needs a model).
 
 ## API clients, and the two defects they found (phase 11)
 
@@ -332,6 +382,10 @@ and database password, and the model's transcript contains neither.
 
 Listed so nobody mistakes them for features:
 
+- Saving passports with a session: only revocations are saved, so after a resume passports are
+  issued afresh from policy on the next read (with a full act count), like capabilities
+- Rights other than ACT enforced in the loop; `cipher audit --verify` over saved receipts;
+  delegating narrower passports to crew workers (they share the planner's)
 - Per-target YAML policy rows (e.g. "remote_llm: location: pseudonymize") — the config sets
   modes, ceilings, paths and patterns, not the firewall's per-kind actions
 - OS keychain / DPAPI storage for the key (the passphrase is the stronger option that exists)

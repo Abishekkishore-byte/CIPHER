@@ -38,7 +38,9 @@ use crate::audit::{Audit, Event, Risk, StopReason};
 use crate::capability::CapabilityStore;
 use crate::context_ir::EntityRef;
 use crate::intent_lock::IntentLock;
-use crate::rights::{PassportId, PassportSpec, PassportStore, Right, RightsDenial};
+use crate::rights::{
+    IssueRefused, PassportId, PassportPolicy, PassportSpec, PassportStore, Right, RightsDenial,
+};
 use crate::gate;
 use crate::model::{Message, ModelError, ModelProvider, ModelRequest};
 use crate::output;
@@ -123,6 +125,9 @@ pub struct Session {
     pub intent: Option<IntentLock>,
     /// Rights passports over this session's protected values.
     pub passports: PassportStore,
+    /// What a value of each kind is issued as it enters the vault (see
+    /// [`PassportStore::issue_from_policy`]). Empty means passports are only issued explicitly.
+    pub passport_policy: PassportPolicy,
     /// Refuse to act on any protected value that has no passport. Off by default, so sessions
     /// that only use capabilities behave exactly as before.
     pub require_passports: bool,
@@ -148,6 +153,7 @@ impl Session {
             confirm_from: None,
             intent: None,
             passports: PassportStore::new(),
+            passport_policy: PassportPolicy::default(),
             require_passports: false,
             approved_for_session: Vec::new(),
         }
@@ -168,11 +174,12 @@ impl Session {
         Ok(())
     }
 
-    /// Issue the root passport for a protected value.
-    pub fn issue_passport(&mut self, reference: EntityRef, spec: PassportSpec) -> PassportId {
-        let id = self.passports.issue(reference.clone(), spec);
+    /// Issue the root passport for a protected value. Refused for a value that already has one
+    /// or whose rights were revoked (see [`IssueRefused`]).
+    pub fn issue_passport(&mut self, reference: EntityRef, spec: PassportSpec) -> Result<PassportId, IssueRefused> {
+        let id = self.passports.issue(reference.clone(), spec)?;
         self.audit.record(Event::PassportIssued { reference, id });
-        id
+        Ok(id)
     }
 
     /// Withdraw every right over a value, everywhere this session can reach: its passports and
@@ -628,6 +635,9 @@ fn check_rights(
     let purpose = session.intent.as_ref().map(|l| l.purpose());
     let mut spend = Vec::new();
     for reference in references {
+        if session.passports.is_revoked(reference) {
+            return Err((reference.clone(), RightsDenial::Revoked));
+        }
         match session.passports.root_for(reference) {
             Some(id) => {
                 session
@@ -663,6 +673,16 @@ fn mint_capabilities(
             reference: reference.clone(),
             kind: kind.clone(),
         });
+        // A revoked value stays revoked when it is seen again: no new grant, no new passport.
+        // Without this, re-reading the file a key came from would quietly undo the revocation.
+        if session.passports.is_revoked(reference) {
+            continue;
+        }
+        if let Some(spec) = session.passport_policy.spec_for(kind) {
+            if let Some(id) = session.passports.issue_from_policy(reference, spec) {
+                session.audit.record(Event::PassportIssued { reference: reference.clone(), id });
+            }
+        }
         gate::grant_to_capable_tools(
             reference,
             kind,

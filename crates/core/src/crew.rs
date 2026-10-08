@@ -291,6 +291,7 @@ impl Delegator for Crew<'_> {
         std::mem::swap(&mut worker.passports, &mut session.passports);
         worker.intent = session.intent.clone();
         worker.require_passports = session.require_passports;
+        worker.passport_policy = session.passport_policy.clone();
         worker.patterns = session.patterns.clone();
         worker.tools = Some(self.tools_for(role));
         worker.brief = Some(role.prompt());

@@ -20,6 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::context_ir::EntityKind;
+
 use serde::{Deserialize, Serialize};
 
 use crate::capability::now;
@@ -110,7 +112,7 @@ impl std::fmt::Display for Purpose {
 pub struct PassportId(pub u64);
 
 /// What a passport says about one value. Built with [`PassportSpec`], issued by a store.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Passport {
     pub id: PassportId,
     /// The passport this one was derived from. `None` for a root, issued by the owner.
@@ -124,6 +126,39 @@ pub struct Passport {
     pub max_acts: u32,
     pub acts: u32,
     revoked: bool,
+}
+
+/// Where a passport stands right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassportStatus {
+    Live,
+    /// Alive, but every act is spent: it can no longer be acted on.
+    Exhausted,
+    Expired,
+    Revoked,
+}
+
+/// Why a root passport was not issued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "refused")]
+pub enum IssueRefused {
+    /// The value already has a root passport. Replacing it could restore spent acts, extend a
+    /// lifetime or undo a revocation, so a root is issued once; narrower rights are delegated.
+    AlreadyIssued,
+    /// The value's rights were revoked, and revocation is final for the session.
+    Revoked,
+}
+
+impl std::fmt::Display for IssueRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IssueRefused::AlreadyIssued => {
+                f.write_str("that value already has a passport; delegate a narrower one instead")
+            }
+            IssueRefused::Revoked => f.write_str("the rights over that value were revoked"),
+        }
+    }
 }
 
 /// The terms of a passport before it is issued.
@@ -240,8 +275,11 @@ impl std::fmt::Display for Escalation {
 #[derive(Default)]
 pub struct PassportStore {
     passports: Vec<Passport>,
-    /// ref -> the root passport the owner issued for it. Delegated passports are reached by id.
+    /// ref -> the current root passport for it. Delegated passports are reached by id.
     roots: HashMap<String, PassportId>,
+    /// Values whose rights were revoked. Kept apart from the passports so a revocation outlives
+    /// them: it is saved with a session and still holds after a resume, when no passport is.
+    revoked: BTreeSet<EntityRef>,
 }
 
 impl PassportStore {
@@ -250,11 +288,59 @@ impl PassportStore {
     }
 
     /// Issue the root passport for a value. Only the owner (or policy acting for them) does
-    /// this; re-issuing for the same ref supersedes the old root, as the capability store does.
-    pub fn issue(&mut self, reference: EntityRef, spec: PassportSpec) -> PassportId {
+    /// this, once per value: see [`IssueRefused`].
+    pub fn issue(&mut self, reference: EntityRef, spec: PassportSpec) -> Result<PassportId, IssueRefused> {
+        if self.revoked.contains(&reference) {
+            return Err(IssueRefused::Revoked);
+        }
+        if self.roots.contains_key(&reference.0) {
+            return Err(IssueRefused::AlreadyIssued);
+        }
+        Ok(self.root(reference, spec))
+    }
+
+    fn root(&mut self, reference: EntityRef, spec: PassportSpec) -> PassportId {
         let id = self.mint(None, reference.clone(), spec, now());
         self.roots.insert(reference.0, id);
         id
+    }
+
+    /// Issue what policy says a newly seen value of this kind carries. Called every time a value
+    /// enters the vault, which for a file re-read is every read, so it must not be a way to
+    /// gain rights by looking again:
+    ///
+    /// * no passport yet: issue one from `spec`;
+    /// * a live one: keep it;
+    /// * an expired one: renew its lifetime, but with only the acts it had **left** — reading a
+    ///   value again never buys more actions on it;
+    /// * an exhausted or revoked one: nothing.
+    pub fn issue_from_policy(&mut self, reference: &EntityRef, spec: PassportSpec) -> Option<PassportId> {
+        if self.revoked.contains(reference) {
+            return None;
+        }
+        let Some(current) = self.root_for(reference).and_then(|id| self.get(id)) else {
+            return Some(self.root(reference.clone(), spec));
+        };
+        if self.chain_alive(current, now()) != Err(RightsDenial::Expired) {
+            return None;
+        }
+        let left = current.max_acts.saturating_sub(current.acts);
+        if left == 0 {
+            return None;
+        }
+        let acts = spec.max_acts.min(left);
+        Some(self.root(reference.clone(), spec.acts(acts)))
+    }
+
+    /// Where a passport stands, for display.
+    pub fn status(&self, id: PassportId) -> Option<PassportStatus> {
+        let p = self.get(id)?;
+        Some(match self.chain_alive(p, now()) {
+            Err(RightsDenial::Revoked) => PassportStatus::Revoked,
+            Err(_) => PassportStatus::Expired,
+            Ok(()) if p.acts >= p.max_acts => PassportStatus::Exhausted,
+            Ok(()) => PassportStatus::Live,
+        })
     }
 
     /// Derive a narrower passport from `parent` — the only way rights move between components.
@@ -384,8 +470,11 @@ impl PassportStore {
         affected.len()
     }
 
-    /// Revoke every passport over a value, wherever it was delegated.
+    /// Revoke every passport over a value, wherever it was delegated, and refuse it any new
+    /// one for the rest of the session — including after a resume, via
+    /// [`PassportStore::restore_revoked`].
     pub fn revoke_reference(&mut self, reference: &EntityRef) -> usize {
+        self.revoked.insert(reference.clone());
         let roots: Vec<PassportId> = self
             .passports
             .iter()
@@ -393,6 +482,23 @@ impl PassportStore {
             .map(|p| p.id)
             .collect();
         roots.into_iter().map(|id| self.revoke(id)).sum()
+    }
+
+    /// Whether a value's rights were revoked, whether or not it ever had a passport.
+    pub fn is_revoked(&self, reference: &EntityRef) -> bool {
+        self.revoked.contains(reference)
+    }
+
+    /// Every revoked value, for saving with the session.
+    pub fn revoked_references(&self) -> Vec<EntityRef> {
+        self.revoked.iter().cloned().collect()
+    }
+
+    /// Carry revocations over from a saved session. Passports themselves are not saved — like
+    /// capabilities, they start empty after a resume — but a revocation must not be undone by
+    /// restarting.
+    pub fn restore_revoked(&mut self, references: impl IntoIterator<Item = EntityRef>) {
+        self.revoked.extend(references);
     }
 
     fn descends_from(&self, passport: &Passport, ancestor: PassportId) -> bool {
@@ -404,6 +510,11 @@ impl PassportStore {
             cursor = p.parent.and_then(|id| self.get(id));
         }
         false
+    }
+
+    /// Every passport in the session, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &Passport> {
+        self.passports.iter()
     }
 
     /// Every passport ever issued over a value — the rights half of "where has this gone?".
@@ -421,6 +532,113 @@ impl PassportStore {
 
     pub fn is_empty(&self) -> bool {
         self.passports.is_empty()
+    }
+}
+
+/// One rule of a passport policy: values of these kinds get a passport that lets these tools
+/// act on them, for these purposes. This is the form a project file and an API request use.
+///
+/// Only `act` is configurable, because ACT is the right the harness enforces today (at
+/// re-hydration). Offering KNOW or REMEMBER here before anything enforces them would be a
+/// setting that looks like protection and is not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassportRule {
+    pub kinds: Vec<EntityKind>,
+    pub purposes: Vec<Purpose>,
+    /// Tool names that may have a value of these kinds re-hydrated into a call.
+    pub act: Vec<String>,
+    #[serde(default = "default_ttl")]
+    pub ttl_secs: u64,
+    #[serde(default = "one")]
+    pub acts: u32,
+}
+
+fn default_ttl() -> u64 {
+    crate::capability::DEFAULT_TTL_SECS
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// The longest a policy may let a passport live: a day. A rule that wants longer is a rule
+/// that wants the passport to outlive the work.
+pub const MAX_TTL_SECS: u64 = 86_400;
+pub const MAX_ACTS: u32 = 1_000;
+
+impl PassportRule {
+    fn check(&self) -> Result<(), String> {
+        if self.kinds.is_empty() {
+            return Err("a passport rule needs at least one kind".into());
+        }
+        if self.purposes.is_empty() {
+            return Err("a passport rule needs at least one purpose: rights are for something".into());
+        }
+        if !(1..=MAX_TTL_SECS).contains(&self.ttl_secs) {
+            return Err(format!("passport ttl_secs must be 1 to {MAX_TTL_SECS}"));
+        }
+        if !(1..=MAX_ACTS).contains(&self.acts) {
+            return Err(format!("passport acts must be 1 to {MAX_ACTS}"));
+        }
+        Ok(())
+    }
+
+    pub fn spec(&self) -> PassportSpec {
+        let targets: Vec<String> = self.act.iter().map(|t| format!("tool:{t}")).collect();
+        let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let mut spec = PassportSpec::new().grant(Right::Act, &targets).ttl(self.ttl_secs).acts(self.acts);
+        if self.act.is_empty() {
+            // A rule that lets nothing act still says "this kind has rights, and acting is not
+            // among them" — distinct from having no passport at all.
+            spec.rights.clear();
+        }
+        for purpose in &self.purposes {
+            spec = spec.purpose(purpose.clone());
+        }
+        spec
+    }
+}
+
+/// Rules applied as values enter the vault. The first rule naming a kind decides it, so rules
+/// added later (an API request's) can cover kinds the earlier ones (the project's) did not, but
+/// cannot replace them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassportPolicy {
+    rules: Vec<PassportRule>,
+}
+
+impl PassportPolicy {
+    pub fn new(rules: Vec<PassportRule>) -> Result<Self, String> {
+        let mut policy = Self::default();
+        policy.extend(rules)?;
+        Ok(policy)
+    }
+
+    /// Append rules after the existing ones. Validated whole: one bad rule refuses them all.
+    pub fn extend(&mut self, rules: Vec<PassportRule>) -> Result<(), String> {
+        for rule in &rules {
+            rule.check()?;
+        }
+        self.rules.extend(rules);
+        Ok(())
+    }
+
+    pub fn spec_for(&self, kind: &EntityKind) -> Option<PassportSpec> {
+        self.rules.iter().find(|r| r.kinds.contains(kind)).map(PassportRule::spec)
+    }
+
+    /// Whether some rule covers this kind.
+    pub fn covers(&self, kind: &EntityKind) -> bool {
+        self.rules.iter().any(|r| r.kinds.contains(kind))
+    }
+
+    pub fn rules(&self) -> &[PassportRule] {
+        &self.rules
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
     }
 }
 
@@ -445,6 +663,7 @@ mod tests {
                 .ttl(300)
                 .acts(1),
         )
+        .unwrap()
     }
 
     #[test]
@@ -585,5 +804,82 @@ mod tests {
             assert!(Purpose::new(bad).is_err(), "{bad:?} must be refused");
         }
         assert!(serde_json::from_str::<Purpose>("\"DROP TABLE\"").is_err());
+    }
+
+    #[test]
+    fn a_root_is_issued_once_so_reissuing_cannot_restore_what_was_spent() {
+        let mut store = PassportStore::new();
+        let id = account_passport(&mut store);
+        store.spend_act(id, "tool:payments", Some(&payment())).unwrap();
+        let again = store.issue(EntityRef("ACCOUNT_01".into()), PassportSpec::new().grant(Right::Act, &["tool:payments"]).acts(9));
+        assert_eq!(again, Err(IssueRefused::AlreadyIssued));
+        assert_eq!(store.status(id), Some(PassportStatus::Exhausted));
+    }
+
+    #[test]
+    fn revocation_is_final_even_for_a_value_that_never_had_a_passport() {
+        let mut store = PassportStore::new();
+        let r = EntityRef("CREDENTIAL_01".into());
+        assert_eq!(store.revoke_reference(&r), 0);
+        assert!(store.is_revoked(&r));
+        assert_eq!(store.issue(r.clone(), PassportSpec::new()), Err(IssueRefused::Revoked));
+        assert_eq!(store.issue_from_policy(&r, PassportSpec::new()), None);
+
+        // ...and survives a resume, where no passport does.
+        let mut resumed = PassportStore::new();
+        resumed.restore_revoked(store.revoked_references());
+        assert_eq!(resumed.issue(r, PassportSpec::new()), Err(IssueRefused::Revoked));
+    }
+
+    #[test]
+    fn looking_at_a_value_again_never_buys_more_actions_on_it() {
+        let mut store = PassportStore::new();
+        let r = EntityRef("CREDENTIAL_01".into());
+        let spec = || PassportSpec::new().purpose(payment()).grant(Right::Act, &["tool:write_file"]).acts(2);
+
+        let first = store.issue_from_policy(&r, spec()).unwrap();
+        // Seen again while live: the same passport stands.
+        assert_eq!(store.issue_from_policy(&r, spec()), None);
+        store.spend_act(first, "tool:write_file", None).unwrap();
+
+        // Expired with one act left: renewed, with that one act only.
+        store.get_mut(first).unwrap().expires_at = now().saturating_sub(1);
+        let renewed = store.issue_from_policy(&r, spec()).unwrap();
+        assert_eq!(store.get(renewed).unwrap().max_acts, 1);
+        store.spend_act(renewed, "tool:write_file", None).unwrap();
+
+        // Expired with nothing left: not renewed.
+        store.get_mut(renewed).unwrap().expires_at = now().saturating_sub(1);
+        assert_eq!(store.issue_from_policy(&r, spec()), None);
+        assert_eq!(store.lineage(&r).len(), 2);
+    }
+
+    #[test]
+    fn a_policy_rule_becomes_an_act_only_passport_for_its_tools() {
+        let rule: PassportRule = serde_json::from_value(serde_json::json!({
+            "kinds": ["credential"], "purposes": ["coding"], "act": ["write_file", "edit_file"], "acts": 4
+        }))
+        .unwrap();
+        let policy = PassportPolicy::new(vec![rule]).unwrap();
+        assert!(policy.covers(&EntityKind::Credential));
+        assert!(policy.spec_for(&EntityKind::BankAccount).is_none());
+
+        let mut store = PassportStore::new();
+        let id = store.issue(EntityRef("CREDENTIAL_01".into()), policy.spec_for(&EntityKind::Credential).unwrap()).unwrap();
+        let coding = Purpose::new("coding").unwrap();
+        assert!(store.permits(id, Right::Act, "tool:edit_file", Some(&coding)).is_ok());
+        assert!(store.permits(id, Right::Act, "tool:run_command", Some(&coding)).is_err());
+        assert!(store.permits(id, Right::Remember, "tool:write_file", None).is_err());
+        assert_eq!(store.get(id).unwrap().max_acts, 4);
+    }
+
+    #[test]
+    fn a_rule_must_name_what_and_why() {
+        let bad = |v: serde_json::Value| serde_json::from_value::<PassportRule>(v).map_err(|e| e.to_string()).and_then(|r| PassportPolicy::new(vec![r]).map(|_| ()));
+        assert!(bad(serde_json::json!({"kinds": [], "purposes": ["coding"], "act": []})).is_err());
+        assert!(bad(serde_json::json!({"kinds": ["credential"], "purposes": [], "act": []})).is_err());
+        assert!(bad(serde_json::json!({"kinds": ["credential"], "purposes": ["coding"], "act": [], "ttl_secs": 999999})).is_err());
+        assert!(bad(serde_json::json!({"kinds": ["credential"], "purposes": ["coding"], "act": [], "remember": ["x"]})).is_err(), "unenforced rights are not configurable");
+        assert!(bad(serde_json::json!({"kinds": ["credential"], "purposes": ["coding"], "act": []})).is_ok());
     }
 }

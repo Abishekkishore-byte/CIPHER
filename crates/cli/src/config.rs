@@ -15,6 +15,13 @@
 //! | `tools.terminal.ceiling` | lower it | `--privacy standard` (the ceiling it grants) |
 //! | `tools.disabled` | switch tools off | — |
 //! | `protect.never_read`, `protect.patterns` | add protection | — |
+//! | `intent` | seal an intent the session is held to | — (flags narrow it further) |
+//! | `rights` | issue passports, require them | — |
+//!
+//! `intent` and `rights` only ever restrict: a passport is checked *in addition to* the gate's
+//! capabilities, never instead of them, and an intent can only refuse calls. So the file may set
+//! them freely, and `--purpose`/`--allow`/`--forbid` combine with the file's intent so that both
+//! apply.
 //!
 //! A command-line flag is the owner speaking directly, so it wins in both directions. Anything
 //! the file tried to loosen is ignored and reported, not silently dropped.
@@ -25,6 +32,7 @@ use cipher_core::audit::Risk;
 use cipher_core::context_ir::EntityKind;
 use cipher_core::crew::Role;
 use cipher_core::secrets::Custom;
+use cipher_core::{IntentSpec, PassportRule};
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
@@ -44,6 +52,22 @@ pub struct File {
     pub sessions: SessionsConfig,
     #[serde(default)]
     pub crew: CrewConfig,
+    /// The intent every session in this project is sealed to (blueprint §15).
+    pub intent: Option<IntentSpec>,
+    #[serde(default)]
+    pub rights: RightsConfig,
+}
+
+/// Rights passports (blueprint §11): which values get one, and whether a value without one may
+/// be acted on at all.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightsConfig {
+    /// Refuse to act on any protected value no rule gave a passport.
+    #[serde(default)]
+    pub require: bool,
+    #[serde(default)]
+    pub passports: Vec<PassportRule>,
 }
 
 /// Roles for `--crew`. A project knows its own shape of work: which module a reviewer should
@@ -280,6 +304,27 @@ crew:
     #   brief: "Review changes under billing/ for correctness and security. Report findings."
     #   tools: [read_file, search_code, git_diff]
 
+# The intent every session here is sealed to. A call to a tool outside `allow` (or named in
+# `forbid`) is refused before the owner is asked, even if every other check would pass.
+# Leave `allow` out to cover every available tool. --purpose, --allow and --forbid narrow this
+# further; nothing on the command line widens it.
+# intent:
+#   purpose: coding
+#   allow: [read_file, list_files, search_code, search_files, write_file, edit_file, git_status, git_diff]
+#   forbid: [git_commit]
+
+rights:
+  # Refuse to act on a protected value that no rule below gave a passport.
+  require: false
+  # Passports issued as values are found. `act` lists the tools that may have such a value
+  # restored into a call; `acts` is how many times in total, however often it is re-read.
+  passports: []
+    # - kinds: [credential]
+    #   purposes: [coding]
+    #   act: [write_file, edit_file]
+    #   ttl_secs: 900
+    #   acts: 4
+
 mcp:
   # MCP servers this project can use. Declaring one starts nothing — start it with
   # `cipher --mcp NAME`, because a server is a command and a repository must not be able to
@@ -332,6 +377,25 @@ mod tests {
         assert_eq!(file.tools.terminal.timeout_secs, Some(120));
         assert!(file.protect.never_read.contains(&"*.pem".to_string()));
         assert!(file.audit.persist);
+    }
+
+    #[test]
+    fn intent_and_rights_parse_and_the_template_leaves_them_off() {
+        let file: File = serde_yaml::from_str(TEMPLATE).unwrap();
+        assert!(file.intent.is_none());
+        assert!(!file.rights.require && file.rights.passports.is_empty());
+
+        let file: File = serde_yaml::from_str(
+            "intent:\n  purpose: coding\n  forbid: [git_commit]\nrights:\n  require: true\n  passports:\n    - kinds: [credential]\n      purposes: [coding]\n      act: [write_file]\n      acts: 2\n",
+        )
+        .unwrap();
+        let intent = file.intent.unwrap();
+        assert_eq!(intent.purpose.unwrap().as_str(), "coding");
+        assert_eq!(intent.forbid, vec!["git_commit".to_string()]);
+        assert!(file.rights.require);
+        assert_eq!(file.rights.passports[0].acts, 2);
+        assert!(serde_yaml::from_str::<File>("rights:\n  passports:\n    - kinds: [credential]\n      purposes: [coding]\n      act: []\n      remember: [x]\n").is_err());
+        assert!(serde_yaml::from_str::<File>("intent:\n  purpose: Not A Purpose\n").is_err());
     }
 
     #[test]

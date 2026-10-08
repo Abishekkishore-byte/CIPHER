@@ -18,7 +18,8 @@
 //! ```
 //!
 //! Inside a session, `/audit` and `/trace REF` are the point of the whole thing: they show
-//! what was protected, what was granted, and where each value actually went.
+//! what was protected, what was granted, and where each value actually went. `/intent`,
+//! `/rights REF` and `/revoke REF` show and withdraw what each value may still be used for.
 
 mod config;
 mod report;
@@ -30,7 +31,7 @@ use cipher_core::agent::{self, Approver, Budget, Decision, Session};
 use cipher_core::audit::{Record, Risk};
 use cipher_core::secrets::Custom;
 use cipher_core::tool::{Tool, ToolCall, ToolSpec};
-use cipher_core::EntityRef;
+use cipher_core::{EntityRef, IntentSpec, PassportPolicy, PassportStatus, Purpose, Right};
 use cipher_model::Choice;
 use cipher_tools::{ToolConfig, Workspace};
 
@@ -89,6 +90,11 @@ struct Options {
     port: Option<u16>,
     /// Run each goal with a planner and scoped workers instead of one agent.
     crew: bool,
+    /// `--purpose`, `--allow`, `--forbid`: the owner's intent, combined with the project's.
+    purpose: Option<String>,
+    allow: Option<Vec<String>>,
+    forbid: Vec<String>,
+    require_passports: bool,
 }
 
 /// Everything the run will actually use, after the command line and the project file are
@@ -107,6 +113,10 @@ struct Settings {
     retain_days: u64,
     /// MCP servers to start: declared by the project, enabled by the owner.
     mcp: Vec<cipher_mcp::ServerConfig>,
+    /// The intent to seal into every session, once the registry is known.
+    intent: Option<IntentSpec>,
+    passports: PassportPolicy,
+    require_passports: bool,
     /// Where each setting came from, and anything the project file was not allowed to do.
     notes: Vec<String>,
 }
@@ -135,6 +145,11 @@ OPTIONS
   --resume[=ID]      continue the latest saved session, or the one named
   --crew             a planner splits the goal between scoped agents (researcher, coder,
                      tester, reviewer), each seeing only its task and its tools
+  --purpose <name>   seal the session to an intent for this purpose (e.g. coding)
+  --allow <tools>    only these tools (comma-separated); combined with the project's intent
+  --forbid <tools>   never these tools, whatever else allows them
+  --require-passports
+                     refuse to act on a protected value that has no rights passport
   --yes              approve tool calls without asking. Use only where the blast radius
                      is already bounded by --privacy and the registry.
 
@@ -145,6 +160,9 @@ IN A SESSION
   /audit             every privacy decision this session made
   /trace REF         where one protected value came from and went
   /vault             how many values are held (never what they are)
+  /intent            the intent this session is sealed to
+  /rights REF        a value's passports: who may act on it, for what, how often
+  /revoke REF        withdraw every right over a value, for good
   /tools             the registered tools
   /exit";
 
@@ -157,6 +175,13 @@ fn parse_args() -> Result<Options, String> {
     let mut resume = None;
     let mut port = None;
     let mut crew = false;
+    let mut purpose = None;
+    let mut allow: Option<Vec<String>> = None;
+    let mut forbid = Vec::new();
+    let mut require_passports = false;
+    let list = |s: String| -> Vec<String> {
+        s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+    };
     let mut workspace = std::env::current_dir().map_err(|e| e.to_string())?;
 
     let mut args = std::env::args().skip(1);
@@ -171,6 +196,12 @@ fn parse_args() -> Result<Options, String> {
             "--dir" | "-C" => workspace = PathBuf::from(args.next().ok_or("--dir needs a path")?),
             "--yes" | "-y" => yes = true,
             "--crew" => crew = true,
+            "--purpose" => purpose = Some(args.next().ok_or("--purpose needs a name")?),
+            "--allow" => allow
+                .get_or_insert_with(Vec::new)
+                .extend(list(args.next().ok_or("--allow needs tool names")?)),
+            "--forbid" => forbid.extend(list(args.next().ok_or("--forbid needs tool names")?)),
+            "--require-passports" => require_passports = true,
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
             "--port" => {
@@ -189,12 +220,26 @@ fn parse_args() -> Result<Options, String> {
             other => positionals.push(other.to_string()),
         }
     }
-    Ok(Options { positionals, model, privacy, yes, workspace, mcp, resume, port, crew })
+    Ok(Options {
+        positionals,
+        model,
+        privacy,
+        yes,
+        workspace,
+        mcp,
+        resume,
+        port,
+        crew,
+        purpose,
+        allow,
+        forbid,
+        require_passports,
+    })
 }
 
 /// Merge the command line over the project file under the tighten-only rule.
 fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, String> {
-    let file = file.unwrap_or_default();
+    let mut file = file.unwrap_or_default();
     let mut notes = Vec::new();
 
     // Privacy: every value a file can name is at least as strict as the default, so the file
@@ -288,6 +333,40 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
         }
     }
 
+    // Intent: the project's and the owner's both apply — an intent only ever refuses.
+    let flags = IntentSpec {
+        purpose: options.purpose.as_deref().map(Purpose::new).transpose()?,
+        allow: options.allow.clone(),
+        forbid: options.forbid.clone(),
+        ..IntentSpec::default()
+    };
+    let source = match (file.intent.is_some(), !flags.is_empty()) {
+        (true, true) => ".cipher/config.yaml and the command line",
+        (true, false) => ".cipher/config.yaml",
+        _ => "the command line",
+    };
+    let intent = file.intent.take().unwrap_or_default().narrow(flags)?;
+    let intent = if intent.is_empty() {
+        None
+    } else {
+        let Some(purpose) = &intent.purpose else {
+            return Err("an intent needs a purpose: set intent.purpose in .cipher/config.yaml \
+                        or pass --purpose"
+                .into());
+        };
+        notes.push(format!("intent for {purpose} from {source}"));
+        Some(intent)
+    };
+    let passports = PassportPolicy::new(std::mem::take(&mut file.rights.passports))
+        .map_err(|e| format!(".cipher/config.yaml rights.passports: {e}"))?;
+    if !passports.is_empty() {
+        notes.push(format!("{} passport rule(s) from .cipher/config.yaml", passports.rules().len()));
+    }
+    let require_passports = file.rights.require || options.require_passports;
+    if require_passports {
+        notes.push("passports required: a protected value without one cannot be acted on".into());
+    }
+
     let timeout_secs = file.tools.terminal.timeout_secs.unwrap_or(120).clamp(1, 3600);
     let patterns = config::compile_patterns(&file.protect.patterns)?;
     if !file.protect.never_read.is_empty() {
@@ -327,6 +406,9 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
         max_tasks: file.crew.max_tasks.unwrap_or(8).clamp(1, 32),
         retain_days: file.sessions.retain_days.clamp(1, 30),
         mcp,
+        intent,
+        passports,
+        require_passports,
         notes,
     })
 }
@@ -420,6 +502,7 @@ fn main() {
         Some(which) => resume(&project_dir, store.as_ref(), which, &settings),
     };
     session.patterns = settings.patterns.clone();
+    let intent_lines = apply_rights(&mut session, &settings, &registry);
     // A tool refused for a poisoned description is recorded like any other injection attempt.
     for r in &rejected {
         if !r.signals.is_empty() {
@@ -449,6 +532,9 @@ fn main() {
         (Some(note), _) => println!("  session   {id} — {note}"),
         (None, Some(_)) => println!("  session   {id} — saved encrypted to .cipher/sessions/"),
         (None, None) => {}
+    }
+    for line in &intent_lines {
+        println!("  intent    {line}");
     }
     for note in mcp_notes.drain(..) {
         println!("  mcp       {note}");
@@ -494,7 +580,7 @@ impl Saver {
     fn save(&self, session: &Session) {
         persist(self.trail.as_deref(), session);
         if let Some(store) = &self.store {
-            if let Err(e) = store.save(&self.id, &self.model, &session.messages, &session.vault) {
+            if let Err(e) = store.save_session(&self.id, &self.model, session) {
                 eprintln!("  (could not save the session: {e})");
             }
         }
@@ -642,6 +728,7 @@ fn resume(
     let mut session = Session::new();
     session.vault = loaded.vault;
     session.messages = loaded.messages;
+    session.passports.restore_revoked(loaded.revoked);
     // Continue the same trail, so the saved audit is the whole history of the session.
     let trail = project_dir.join("audit").join(format!("{id}.jsonl"));
     if trail.exists() {
@@ -661,6 +748,10 @@ fn resume(
 /// screen shares or CI logs.
 fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
     let (registry, _rejected, notes) = build_registry(workspace, settings);
+    // Seal once now, so a bad intent stops the server at start rather than failing every
+    // session it is asked to create.
+    let mut probe = Session::new();
+    let intent_lines = apply_rights(&mut probe, settings, &registry);
     let provider = settings.model.build().unwrap_or_else(|e| fail(e));
     let model = provider.name();
     let store = open_store(&config::dir(workspace.root()), settings);
@@ -677,6 +768,11 @@ fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
         workspace: workspace.root().to_path_buf(),
         roles: settings.roles.clone(),
         max_tasks: settings.max_tasks,
+        rights: cipher_api::Rights {
+            intent: settings.intent.clone(),
+            passports: settings.passports.clone(),
+            require_passports: settings.require_passports,
+        },
     };
     let running = cipher_api::start(options.port.unwrap_or(4717), tokens.clone(), harness)
         .unwrap_or_else(|e| fail(format!("could not listen: {e}")));
@@ -712,6 +808,9 @@ fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
     println!("  model     {model}");
     println!("  privacy   {}", settings.privacy.label());
     println!("  sessions  {}", if persisted { "saved encrypted" } else { "in memory only" });
+    for line in intent_lines {
+        println!("  intent    {line}");
+    }
     for note in notes {
         println!("  mcp       {note}");
     }
@@ -1060,15 +1159,147 @@ fn repl(
                 println!();
                 continue;
             }
+            "/intent" => {
+                print_intent(session);
+                continue;
+            }
+            "/rights" | "/revoke" => {
+                println!("  usage: {input} REF   (a reference such as CREDENTIAL_01)\n");
+                continue;
+            }
             _ => {}
         }
         if let Some(reference) = input.strip_prefix("/trace ") {
             print_trace(session, reference.trim());
             continue;
         }
+        if let Some(reference) = input.strip_prefix("/rights ") {
+            print_rights(session, reference.trim());
+            continue;
+        }
+        if let Some(reference) = input.strip_prefix("/revoke ") {
+            revoke(session, reference.trim(), saver);
+            continue;
+        }
         turn(input, provider, registry, approver, session, workspace, saver);
         println!();
     }
+}
+
+/// Hand the session its passport policy and seal the settled intent against the tools this run
+/// actually has. Returns lines for the banner.
+fn apply_rights(session: &mut Session, settings: &Settings, registry: &cipher_core::Registry) -> Vec<String> {
+    session.passport_policy = settings.passports.clone();
+    session.require_passports = settings.require_passports;
+    let Some(spec) = &settings.intent else { return Vec::new() };
+    let (lock, unknown) = spec.seal(&registry.names()).unwrap_or_else(|e| fail(e));
+    let mut lines: Vec<String> = unknown
+        .into_iter()
+        .map(|name| format!("'{name}' in the intent is not a tool here (misspelt, disabled, or an MCP server not started?)"))
+        .collect();
+    let usable = lock.allowed().filter(|t| !lock.forbidden().any(|f| f == *t)).count();
+    lines.insert(
+        0,
+        format!(
+            "sealed for {} (lock {}) — {usable} tool(s) usable, {} forbidden",
+            lock.purpose(),
+            &lock.fingerprint()[..12],
+            lock.forbidden().count()
+        ),
+    );
+    // A session reaches here fresh or resumed; neither has a lock yet.
+    let _ = session.lock_intent(lock);
+    lines
+}
+
+fn print_intent(session: &Session) {
+    let Some(lock) = &session.intent else {
+        println!("  no intent is sealed for this session (intent: in .cipher/config.yaml, or --purpose)\n");
+        return;
+    };
+    let join = |it: &mut dyn Iterator<Item = &str>| {
+        let v: Vec<&str> = it.collect();
+        if v.is_empty() { "—".to_string() } else { v.join(", ") }
+    };
+    println!("  purpose  {}", lock.purpose());
+    println!("  lock     {}", lock.fingerprint());
+    // Forbidden beats allowed, so show what can actually run.
+    println!("  allow    {}", join(&mut lock.allowed().filter(|t| !lock.forbidden().any(|f| f == *t))));
+    println!("  forbid   {}", join(&mut lock.forbidden()));
+    if let Some(bound) = lock.bound() {
+        let refs: Vec<&str> = bound.map(|r| r.0.as_str()).collect();
+        println!("  bound    {}", refs.join(", "));
+    }
+    for (tool, argument, reference) in lock.pins() {
+        println!("  pinned   {tool}.{argument} = {reference}");
+    }
+    println!();
+}
+
+/// A value's passports, newest last. Shows rights and counts, never the value.
+fn print_rights(session: &Session, reference: &str) {
+    let reference = EntityRef(reference.to_string());
+    if session.vault.resolve(&reference).is_none() {
+        println!("  {reference} is not a value in this session\n");
+        return;
+    }
+    let revoked = session.passports.is_revoked(&reference);
+    println!("  {reference}{}", if revoked { "  REVOKED — it cannot be acted on again" } else { "" });
+    let lineage = session.passports.lineage(&reference);
+    if lineage.is_empty() && !revoked {
+        if session.require_passports {
+            println!("    no passport, and this session requires one: it cannot be acted on");
+        } else {
+            println!("    no passport: only the gate's grants govern it");
+        }
+    }
+    let now = cipher_core::capability::now();
+    for p in lineage {
+        let status = session.passports.status(p.id);
+        let label = match status {
+            Some(PassportStatus::Live) => "live",
+            Some(PassportStatus::Exhausted) => "spent",
+            Some(PassportStatus::Expired) => "expired",
+            Some(PassportStatus::Revoked) | None => "revoked",
+        };
+        let act: Vec<&str> = p
+            .rights
+            .get(&Right::Act)
+            .map(|t| t.iter().map(|x| x.trim_start_matches("tool:")).collect())
+            .unwrap_or_default();
+        let purposes: Vec<&str> = p.purposes.iter().map(Purpose::as_str).collect();
+        let left = if status == Some(PassportStatus::Live) {
+            let s = p.expires_at.saturating_sub(now);
+            format!("  {}m{:02}s left", s / 60, s % 60)
+        } else {
+            String::new()
+        };
+        println!(
+            "    passport {:<3} {label:<8} act: {}  for {}  {}/{} acts{left}",
+            p.id.0,
+            if act.is_empty() { "nothing".to_string() } else { act.join(", ") },
+            purposes.join(", "),
+            p.acts,
+            p.max_acts,
+        );
+    }
+    println!();
+}
+
+/// Withdraw every right over a value and save at once, so the revocation is on disk before the
+/// next goal runs.
+fn revoke(session: &mut Session, reference: &str, saver: &Saver) {
+    let reference = EntityRef(reference.to_string());
+    if session.vault.resolve(&reference).is_none() {
+        println!("  {reference} is not a value in this session\n");
+        return;
+    }
+    let live = session.revoke(&reference);
+    saver.save(session);
+    println!(
+        "  revoked {reference}: {live} live passport(s) and every grant withdrawn. It cannot be \
+         acted on again in this session, including after --resume.\n"
+    );
 }
 
 fn print_audit(session: &Session) {
@@ -1345,7 +1576,67 @@ mod tests {
             resume: None,
             port: None,
             crew: false,
+            purpose: None,
+            allow: None,
+            forbid: Vec::new(),
+            require_passports: false,
         }
+    }
+
+    #[test]
+    fn the_projects_intent_and_the_owners_flags_both_apply() {
+        let mut o = options(None, None);
+        o.allow = Some(vec!["read_file".into(), "git_commit".into()]);
+        o.forbid = vec!["run_command".into()];
+        let s = settle(&o, file("intent:\n  purpose: coding\n  allow: [read_file, write_file]\n  forbid: [git_commit]\n")).unwrap();
+        let intent = s.intent.unwrap();
+        assert_eq!(intent.allow, Some(vec!["read_file".to_string()]));
+        assert_eq!(intent.forbid, vec!["git_commit".to_string(), "run_command".to_string()]);
+
+        let mut other = options(None, None);
+        other.purpose = Some("payment".into());
+        assert!(settle(&other, file("intent:\n  purpose: coding\n")).is_err(), "two purposes cannot both hold");
+    }
+
+    #[test]
+    fn an_intent_without_a_purpose_is_refused_and_no_intent_means_none() {
+        let mut o = options(None, None);
+        o.forbid = vec!["git_commit".into()];
+        assert!(settle(&o, None).is_err());
+        o.purpose = Some("coding".into());
+        assert!(settle(&o, None).unwrap().intent.is_some());
+        assert!(settle(&options(None, None), None).unwrap().intent.is_none());
+    }
+
+    #[test]
+    fn passports_come_from_the_project_and_either_side_may_require_them() {
+        let yaml = "rights:\n  passports:\n    - kinds: [credential]\n      purposes: [coding]\n      act: [write_file]\n";
+        let s = settle(&options(None, None), file(yaml)).unwrap();
+        assert!(s.passports.covers(&cipher_core::EntityKind::Credential));
+        assert!(!s.require_passports);
+        let mut o = options(None, None);
+        o.require_passports = true;
+        assert!(settle(&o, file(yaml)).unwrap().require_passports);
+        assert!(settle(&options(None, None), file("rights:\n  require: true\n")).unwrap().require_passports);
+        assert!(settle(&options(None, None), file("rights:\n  passports:\n    - kinds: [credential]\n      purposes: []\n      act: []\n")).is_err());
+    }
+
+    #[test]
+    fn the_sealed_lock_covers_the_registry_and_names_what_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let registry = cipher_tools::default_set(ws, Risk::Medium);
+        let mut o = options(None, None);
+        o.purpose = Some("coding".into());
+        o.forbid = vec!["git_commit".into(), "git_comit".into()];
+        let settings = settle(&o, None).unwrap();
+        let mut session = Session::new();
+        let lines = apply_rights(&mut session, &settings, &registry);
+        assert!(lines.iter().any(|l| l.contains("git_comit")), "{lines:?}");
+        let lock = session.intent.as_ref().unwrap();
+        assert!(lock.check("read_file", &serde_json::json!({}), &[]).is_ok());
+        assert!(lock.check("git_commit", &serde_json::json!({}), &[]).is_err());
+        assert!(session.audit.records().iter().any(|r| matches!(r.event, cipher_core::Event::IntentLocked { .. })));
     }
 
     fn file(yaml: &str) -> Option<config::File> {
