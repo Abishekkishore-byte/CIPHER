@@ -57,8 +57,13 @@ fn kek(passphrase: &str, salt: &[u8], cost: Cost) -> Result<Zeroizing<[u8; 32]>,
 }
 
 /// Whether the bytes of a key file are the protected form.
+///
+/// The length decides first. A plain key is exactly 32 random bytes, and one in every 256 of
+/// those starts with `{`; judging by the first byte alone called such a key protected, so it
+/// demanded a passphrase nobody had ever set and its sessions could not be opened. The wrapped
+/// form is a JSON object, never 32 bytes long.
 pub fn is_wrapped(bytes: &[u8]) -> bool {
-    bytes.first() == Some(&b'{')
+    bytes.len() != 32 && bytes.first() == Some(&b'{')
 }
 
 /// Encrypt the data key under `passphrase`. A fresh salt and nonce every time.
@@ -123,6 +128,15 @@ pub(crate) const TEST_COST: Cost = Cost { m_kib: 64, t: 1, p: 1 };
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_key_that_happens_to_start_with_a_brace_is_still_plain() {
+        let mut key = [7u8; 32];
+        key[0] = b'{';
+        assert!(!is_wrapped(&key));
+        let wrapped = wrap(&[7u8; 32], "correct horse battery", TEST_COST).unwrap();
+        assert!(is_wrapped(&wrapped));
+    }
 
     #[test]
     fn a_wrapped_key_unwraps_to_the_same_bytes() {
