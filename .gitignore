@@ -24,3 +24,6 @@ api.json
 __pycache__/
 *.pyc
 crates/desktop/gen/
+
+# local Claude Code preview config
+.claude/
