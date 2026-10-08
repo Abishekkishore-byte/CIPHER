@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{CapabilityId, Denial};
 use crate::context_ir::{EntityKind, EntityRef, Sensitivity};
+use crate::intent_lock::IntentViolation;
 use crate::policy::{Action, Target};
+use crate::rights::{PassportId, Purpose, Right, RightsDenial};
 
 /// A stable, machine-readable name for each event, matching the observability list in the
 /// spec so a consumer can filter without parsing prose.
@@ -73,6 +75,17 @@ pub enum Event {
     /// That agent finished (or was stopped) after `steps` tool calls.
     Returned { role: String, steps: usize, reason: StopReason },
     AgentCompleted { steps: usize, reason: StopReason },
+    /// The owner's intent was sealed. Every later decision in the trail was held to the lock
+    /// with this fingerprint.
+    IntentLocked { purpose: Purpose, fingerprint: String },
+    /// A proposed action did not match the sealed intent.
+    IntentRefused { tool: String, violation: IntentViolation },
+    PassportIssued { reference: EntityRef, id: PassportId },
+    /// A right over a value was exercised: today, always `Act`, at re-hydration.
+    RightsExercised { reference: EntityRef, right: Right, target: String },
+    RightsRefused { reference: EntityRef, target: String, denial: RightsDenial },
+    /// Every passport over a value was revoked; `revoked` counts the ones that were live.
+    PassportRevoked { reference: EntityRef, revoked: usize },
 }
 
 /// How much damage an action could do if it were the wrong one.
@@ -230,7 +243,15 @@ impl Event {
             | Event::CapabilityIssued { reference, .. }
             | Event::CapabilityRedeemed { reference, .. }
             | Event::CapabilityRefused { reference, .. }
-            | Event::Rehydrated { reference, .. } => Some(reference),
+            | Event::Rehydrated { reference, .. }
+            | Event::PassportIssued { reference, .. }
+            | Event::RightsExercised { reference, .. }
+            | Event::RightsRefused { reference, .. }
+            | Event::PassportRevoked { reference, .. } => Some(reference),
+            Event::IntentRefused {
+                violation: IntentViolation::UnboundReference { reference, .. },
+                ..
+            } => Some(reference),
             _ => None,
         }
     }

@@ -25,11 +25,15 @@ pub mod crew;
 pub mod engine;
 pub mod firewall;
 pub mod gate;
+pub mod intent_lock;
 pub mod memory;
+pub mod necessity;
 pub mod model;
 pub mod output;
 pub mod policy;
+pub mod receipt;
 pub mod render;
+pub mod rights;
 pub mod secrets;
 pub mod semantic;
 pub mod tool;
@@ -45,6 +49,12 @@ pub use audit::{Audit, Event, Risk, StopReason, Summary};
 pub use capability::{Capability, CapabilityId, CapabilityStore, Denial};
 pub use context_ir::{ContextIR, Entity, EntityKind, EntityRef, Relevance, Sensitivity};
 pub use firewall::{expose, ExposedContext, ExposedEntity};
+pub use intent_lock::{IntentLock, IntentLockBuilder, IntentViolation};
+pub use necessity::Stage;
+pub use receipt::Receipt;
+pub use rights::{
+    Escalation, Passport, PassportId, PassportSpec, PassportStore, Purpose, Right, RightsDenial,
+};
 pub use memory::{evaluate as evaluate_memory, MemoryDecision, MemoryFact};
 pub use model::{Message, ModelError, ModelProvider, ModelRequest, ModelResponse};
 pub use output::{guard, protect, protect_with, rehydrate, Guarded, Protected};
@@ -57,6 +67,23 @@ pub use vault::{RawValue, Vault};
 /// across calls so refs stay stable within a session.
 pub fn govern(input: &str, target: Target, vault: &mut Vault) -> (ContextIR, ExposedContext) {
     let ir = engine::analyze(input, vault);
+    let profile = Profile::for_target(target);
+    let exposed = firewall::expose(&ir, &profile, vault);
+    (ir, exposed)
+}
+
+/// [`govern`], with the Necessity Engine applied first: `purpose` at `stage` re-assesses what
+/// each element is for, prohibiting what the purpose forbids and making necessity depend on
+/// where the workflow is (an account is not exposed while a beneficiary is being verified).
+pub fn govern_for(
+    input: &str,
+    target: Target,
+    purpose: &Purpose,
+    stage: Stage,
+    vault: &mut Vault,
+) -> (ContextIR, ExposedContext) {
+    let mut ir = engine::analyze(input, vault);
+    necessity::apply(&mut ir, purpose, stage);
     let profile = Profile::for_target(target);
     let exposed = firewall::expose(&ir, &profile, vault);
     (ir, exposed)

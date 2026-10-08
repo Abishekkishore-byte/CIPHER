@@ -285,6 +285,12 @@ impl Delegator for Crew<'_> {
         let mut worker = Session::new();
         std::mem::swap(&mut worker.vault, &mut session.vault);
         std::mem::swap(&mut worker.audit, &mut session.audit);
+        // Rights travel with the work and are never broadened by it: the worker spends the
+        // same passports (so revocation and spent acts are shared, not copied), is held to the
+        // same sealed intent, and inherits the same strictness.
+        std::mem::swap(&mut worker.passports, &mut session.passports);
+        worker.intent = session.intent.clone();
+        worker.require_passports = session.require_passports;
         worker.patterns = session.patterns.clone();
         worker.tools = Some(self.tools_for(role));
         worker.brief = Some(role.prompt());
@@ -301,6 +307,7 @@ impl Delegator for Crew<'_> {
 
         std::mem::swap(&mut worker.vault, &mut session.vault);
         std::mem::swap(&mut worker.audit, &mut session.audit);
+        std::mem::swap(&mut worker.passports, &mut session.passports);
         session.audit.record(Event::Returned {
             role: role.name.clone(),
             steps: outcome.steps.len(),

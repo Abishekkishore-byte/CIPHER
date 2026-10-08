@@ -1,20 +1,21 @@
-# CIPHER — Status (2026-10-01, phase 11)
+# CIPHER — Status (2026-10-08, phase 12: CIPHER-H rights slice)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **300 passed, 0 failed.**
+`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **330 passed, 0 failed.**
 
 | suite | tests |
 |---|---|
-| cipher-core unit | 74 |
+| cipher-core unit (incl. rights, necessity, intent lock, receipts) | 96 |
 | core `agent_loop` (scripted model) | 13 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
+| core `rights` (blueprint §34 payment lifecycle through the agent loop) | 7 |
 | cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
 | tools `end_to_end` (real files, real tools) | 10 |
-| tools `crew` (planner + scoped workers, built-in and project roles) | 4 |
+| tools `crew` (planner + scoped workers, built-in and project roles, sealed intent) | 5 |
 | cipher-model unit | 32 |
 | model `wire` (real HTTP to a local stand-in server) | 4 |
 | cipher-mcp unit | 3 |
@@ -99,6 +100,43 @@ misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing n
 and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
+
+## CIPHER-H rights slice (phase 12)
+
+[BLUEPRINT.md](BLUEPRINT.md) is now the master architecture. This phase builds the parts of its
+Phase 1–3 that are enforceable without a model, on top of the existing capability gate:
+
+- **Rights Engine** (`core/src/rights.rs`, §11/§21/§22) — a Rights Passport per ref: the six
+  rights (KNOW, USE, INFER, REMEMBER, SHARE, ACT), each scoped to named targets; purposes;
+  expiry; a count of acts. `PassportStore::delegate` refuses any child broader than its parent
+  (extra right, target, purpose, lifetime or acts) — the §2 design law, as a type-level path:
+  there is no method that widens a passport. Revocation cascades to every descendant.
+- **Purpose** (§9) — a validated policy key (`[a-z][a-z0-9_]{0,31}`), safe to audit. A value
+  authorised for `payment` is refused for `marketing`.
+- **Necessity Engine** (`core/src/necessity.rs`, §8) — `Relevance::Prohibited`, withheld from
+  every AI target including the local model (the owner still sees their own data), and
+  stage-conditional necessity: the account is `Unnecessary` at `Stage::Verify` and `Required` at
+  `Stage::Execute`. `govern_for(input, target, purpose, stage, vault)`.
+- **Intent Lock** (`core/src/intent_lock.rs`, §15/§16) — sealed once per session
+  (`Session::lock_intent`; a second lock is refused), SHA-256 fingerprinted into the trail.
+  Allowed actions (default-deny), forbidden actions (beat allowed), bound refs, and pinned
+  arguments ("amount must be exactly AMOUNT_01"). Checked before the gate and before the owner
+  is asked; crew workers inherit it.
+- **Rights at the execution boundary** (§17) — a call naming a ref with a passport needs
+  `Act` for `tool:<name>` and the locked purpose; one act is spent per re-hydration.
+  `Session::require_passports` makes a passport mandatory. `Session::revoke` closes passports
+  and capabilities together. Crew workers share the planner's passports, so spent acts and
+  revocations are shared, never copied.
+- **CIPHER Receipts** (`core/src/receipt.rs`, §24) — the audit trail as a SHA-256 hash chain;
+  `verify` names the first altered, dropped, inserted or reordered record; `head` is the value
+  to anchor externally (a chain alone is tamper-evident, not tamper-proof).
+- Six new audit events (`intent_locked`, `intent_refused`, `passport_issued`,
+  `rights_exercised`, `rights_refused`, `passport_revoked`), shown by `cipher audit`/`report`.
+
+Not built in this slice: wiring passports/intent into the CLI, config and HTTP API (they are
+library-level today); `cipher audit --verify`; passports minted automatically by policy (they are
+issued explicitly); KNOW/USE/INFER/REMEMBER/SHARE are recorded and checkable but only ACT is
+enforced in the loop so far; semantic comparison of actions to intent (needs a model).
 
 ## API clients, and the two defects they found (phase 11)
 

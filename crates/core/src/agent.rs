@@ -36,6 +36,9 @@ use serde::Serialize;
 
 use crate::audit::{Audit, Event, Risk, StopReason};
 use crate::capability::CapabilityStore;
+use crate::context_ir::EntityRef;
+use crate::intent_lock::IntentLock;
+use crate::rights::{PassportId, PassportSpec, PassportStore, Right, RightsDenial};
 use crate::gate;
 use crate::model::{Message, ModelError, ModelProvider, ModelRequest};
 use crate::output;
@@ -115,6 +118,14 @@ pub struct Session {
     /// has no such view, so the API sets this to `Medium` - there, a tool that can change the
     /// project or run a command must be named before it runs.
     pub confirm_from: Option<Risk>,
+    /// The owner's sealed intent. When set, every tool call must match it before the gate is
+    /// even consulted. Install with [`Session::lock_intent`] so the lock is recorded.
+    pub intent: Option<IntentLock>,
+    /// Rights passports over this session's protected values.
+    pub passports: PassportStore,
+    /// Refuse to act on any protected value that has no passport. Off by default, so sessions
+    /// that only use capabilities behave exactly as before.
+    pub require_passports: bool,
     approved_for_session: Vec<String>,
 }
 
@@ -135,8 +146,42 @@ impl Session {
             tools: None,
             brief: None,
             confirm_from: None,
+            intent: None,
+            passports: PassportStore::new(),
+            require_passports: false,
             approved_for_session: Vec::new(),
         }
+    }
+
+    /// Seal the owner's intent into this session. A lock is set once: replacing it would let
+    /// whoever holds the session rewrite what the owner asked for, so a second call is refused
+    /// and the rejected lock handed back.
+    pub fn lock_intent(&mut self, lock: IntentLock) -> Result<(), IntentLock> {
+        if self.intent.is_some() {
+            return Err(lock);
+        }
+        self.audit.record(Event::IntentLocked {
+            purpose: lock.purpose().clone(),
+            fingerprint: lock.fingerprint().to_string(),
+        });
+        self.intent = Some(lock);
+        Ok(())
+    }
+
+    /// Issue the root passport for a protected value.
+    pub fn issue_passport(&mut self, reference: EntityRef, spec: PassportSpec) -> PassportId {
+        let id = self.passports.issue(reference.clone(), spec);
+        self.audit.record(Event::PassportIssued { reference, id });
+        id
+    }
+
+    /// Withdraw every right over a value, everywhere this session can reach: its passports and
+    /// their delegations, and every capability the gate would otherwise honour.
+    pub fn revoke(&mut self, reference: &EntityRef) -> usize {
+        let revoked = self.passports.revoke_reference(reference);
+        self.capabilities.revoke_all(reference);
+        self.audit.record(Event::PassportRevoked { reference: reference.clone(), revoked });
+        revoked
     }
 }
 
@@ -386,6 +431,27 @@ fn execute(
         risk: spec.risk,
     });
 
+    // Intent and rights come before the gate and before the owner is asked. A valid capability
+    // is authentication; this is authorisation: whether the action is what the owner asked
+    // for, and whether the value's rights cover acting on it here (blueprint sections 16, 17).
+    let references = vault_references(&call.arguments, &session.vault);
+    if let Some(lock) = &session.intent {
+        if let Err(violation) = lock.check(&spec.name, &call.arguments, &references) {
+            let reason = violation.to_string();
+            session.audit.record(Event::IntentRefused { tool: spec.name.clone(), violation });
+            return refused(call, reason, session, converse);
+        }
+    }
+    let rights_target = format!("tool:{}", spec.name);
+    let passports = match check_rights(session, &references, &rights_target) {
+        Ok(p) => p,
+        Err((reference, denial)) => {
+            let reason = denial.to_string();
+            session.audit.record(Event::RightsRefused { reference, target: rights_target, denial });
+            return refused(call, reason, session, converse);
+        }
+    };
+
     // Refuse before asking. A call the gate will certainly reject must not reach the owner as
     // an approval prompt.
     if let Err(denial) = gate::check(call, &spec, &session.vault, &session.capabilities) {
@@ -422,6 +488,25 @@ fn execute(
         Ok(a) => a,
         Err(denial) => return refused(call, denial.to_string(), session, converse),
     };
+
+    // The gate let the values through; each one spends an act from its passport.
+    let purpose = session.intent.as_ref().map(|l| l.purpose().clone());
+    for (reference, id) in passports {
+        if let Err(denial) = session.passports.spend_act(id, &rights_target, purpose.as_ref()) {
+            let reason = denial.to_string();
+            session.audit.record(Event::RightsRefused {
+                reference,
+                target: rights_target.clone(),
+                denial,
+            });
+            return refused(call, reason, session, converse);
+        }
+        session.audit.record(Event::RightsExercised {
+            reference,
+            right: Right::Act,
+            target: rights_target.clone(),
+        });
+    }
 
     let mut cx = ToolCx { workspace };
     let result = tool.call(&arguments, &mut cx);
@@ -516,6 +601,48 @@ fn refused(call: &ToolCall, reason: String, session: &mut Session, converse: boo
         observed: String::new(),
         injection_signals: Vec::new(),
     }
+}
+
+/// The protected values a call names: ref-shaped tokens anywhere in its arguments that the vault
+/// actually minted. Shape alone is not a ref (`SHA_256` is not a secret), as at the gate.
+fn vault_references(arguments: &serde_json::Value, vault: &Vault) -> Vec<EntityRef> {
+    let text = arguments.to_string();
+    let mut found: Vec<EntityRef> = Vec::new();
+    for m in crate::context_ir::REF_PATTERN.find_iter(&text) {
+        let reference = EntityRef(m.as_str().to_string());
+        if vault.resolve(&reference).is_some() && !found.contains(&reference) {
+            found.push(reference);
+        }
+    }
+    found
+}
+
+/// Does every value in the call carry the right to be acted on by this tool, for the locked
+/// purpose? Returns the passports to spend if the call goes ahead. A value without a passport
+/// passes unless the session requires passports; capabilities still govern it at the gate.
+fn check_rights(
+    session: &Session,
+    references: &[EntityRef],
+    target: &str,
+) -> Result<Vec<(EntityRef, PassportId)>, (EntityRef, RightsDenial)> {
+    let purpose = session.intent.as_ref().map(|l| l.purpose());
+    let mut spend = Vec::new();
+    for reference in references {
+        match session.passports.root_for(reference) {
+            Some(id) => {
+                session
+                    .passports
+                    .permits(id, Right::Act, target, purpose)
+                    .map_err(|d| (reference.clone(), d))?;
+                spend.push((reference.clone(), id));
+            }
+            None if session.require_passports => {
+                return Err((reference.clone(), RightsDenial::NoPassport))
+            }
+            None => {}
+        }
+    }
+    Ok(spend)
 }
 
 /// Grant every tool that declared this kind a scoped capability over the new refs.

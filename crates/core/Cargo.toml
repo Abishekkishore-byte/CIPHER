@@ -12,3 +12,4 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 once_cell = { workspace = true }
 zeroize = "1"
+sha2 = "0.10"

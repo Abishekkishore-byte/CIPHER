@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// An opaque handle to a value that lives in the vault, never in the IR itself. Shaped as
 /// `KIND_NN` so it is human-readable in logs and model prompts without revealing anything.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EntityRef(pub String);
 
 /// The shape of a minted ref, `KIND_NN`, where KIND may itself contain underscores
@@ -110,12 +110,16 @@ pub enum Sensitivity {
 /// then drops what the task does not need, which is a different and stronger lever than
 /// redacting what is sensitive. A phone number can be low-sensitivity for the task at hand
 /// and still be dropped simply because scheduling a meeting does not require it.
+///
+/// `Prohibited` is stronger than `Unnecessary`: the purpose forbids using the element at all,
+/// so it is withheld from every AI target, the local model included (see [`crate::necessity`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Relevance {
     Required,
     Helpful,
     Unnecessary,
+    Prohibited,
 }
 
 /// Byte offsets into the original input. Provenance for audit — where a decision came from —

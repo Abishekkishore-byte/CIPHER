@@ -28,6 +28,9 @@ fn group(event: &Event) -> &'static str {
         ToolRequest { .. } | ToolCompleted { .. } => "tool",
         ConfirmationRequested { .. } | ConfirmationResolved { .. } => "owner",
         AgentStep { .. } | AgentCompleted { .. } | Delegated { .. } | Returned { .. } => "agent",
+        IntentLocked { .. } => "owner",
+        PassportIssued { .. } | RightsExercised { .. } => "grant",
+        IntentRefused { .. } | RightsRefused { .. } | PassportRevoked { .. } => "refuse",
     }
 }
 
@@ -43,6 +46,11 @@ fn stage(event: &Event) -> Option<&'static str> {
         CapabilityRedeemed { .. } => "grant spent",
         Rehydrated { .. } => "resolved for a tool",
         CapabilityRefused { .. } => "refused",
+        PassportIssued { .. } => "passport issued",
+        RightsExercised { .. } => "right exercised",
+        RightsRefused { .. } => "rights refused",
+        IntentRefused { .. } => "refused by the owner's intent",
+        PassportRevoked { .. } => "revoked",
         _ => return None,
     })
 }

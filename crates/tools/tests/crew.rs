@@ -232,3 +232,44 @@ fn a_project_declared_role_gets_its_own_brief_and_only_its_own_tools() {
     let enums = planner[0].tools[0].parameters["properties"]["role"]["enum"].to_string();
     assert!(enums.contains("payments-reviewer") && enums.contains("coder"), "{enums}");
 }
+
+#[test]
+fn a_worker_is_held_to_the_planners_sealed_intent() {
+    let (dir, ws) = project();
+    let registry = default_set(ws.clone(), Risk::Medium);
+    let provider = Scripted::new(vec![
+        call("assign", json!({"role": "coder", "task": "Set TIMEOUT = 30 in config.py."})),
+        // The owner asked for a review, not an edit. The coder holds write_file anyway.
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", json!({"path": "config.py", "content": "TIMEOUT = 30\n"})),
+        reply("Could not write."),
+        reply("Reviewed; no change made."),
+    ]);
+
+    let mut session = Session::new();
+    let lock = cipher_core::IntentLock::builder(cipher_core::Purpose::new("code_review").unwrap())
+        .allow(&["read_file", "list_files", "search_code"])
+        .forbid(&["write_file", "edit_file"])
+        .seal();
+    session.lock_intent(lock).unwrap();
+    let outcome = crew::run(
+        "Review config.py",
+        &provider,
+        &registry,
+        &AutoApprove,
+        &mut session,
+        ws.root(),
+        Budget::default(),
+    );
+    assert_eq!(outcome.stopped, StopReason::Done, "{}", outcome.reply);
+
+    let on_disk = std::fs::read_to_string(dir.path().join("config.py")).unwrap();
+    assert!(on_disk.contains("TIMEOUT = 3\n"), "the worker edited despite the lock: {on_disk}");
+    let refused = session
+        .audit
+        .records()
+        .iter()
+        .filter(|r| matches!(&r.event, Event::IntentRefused { tool, .. } if tool == "write_file"))
+        .count();
+    assert_eq!(refused, 1, "the refusal is in the shared trail");
+}

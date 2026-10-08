@@ -1144,6 +1144,20 @@ fn summarize(event: &cipher_core::Event) -> String {
         Delegated { role, task } => format!("planner assigned task {} to the {role}", task + 1),
         Returned { role, steps, reason } => format!("{role} returned after {steps} tool call(s): {reason}"),
         AgentCompleted { steps, reason } => format!("finished after {steps} step(s): {reason}"),
+        IntentLocked { purpose, fingerprint } => {
+            format!("sealed the owner's intent ({purpose}, lock {})", &fingerprint[..fingerprint.len().min(12)])
+        }
+        IntentRefused { tool, violation } => format!("held {tool} to the owner's intent: {violation}"),
+        PassportIssued { reference, .. } => format!("issued a rights passport for {reference}"),
+        RightsExercised { reference, right, target } => {
+            format!("{target} exercised {right:?} over {reference}")
+        }
+        RightsRefused { reference, target, denial } => {
+            format!("refused {target} rights over {reference}: {denial}")
+        }
+        PassportRevoked { reference, revoked } => {
+            format!("revoked every right over {reference} ({revoked} live passport(s))")
+        }
     }
 }
 

@@ -15,7 +15,7 @@
 //! exposure to that target is denied rather than quietly proceeding without it.
 
 use crate::context_ir::{ContextIR, EntityKind, EntityRef, Relevance, Sensitivity};
-use crate::policy::{Action, Profile};
+use crate::policy::{Action, Profile, Target};
 use crate::vault::Vault;
 
 /// One element as a target is permitted to see it.
@@ -41,6 +41,8 @@ pub struct ExposedContext {
     pub minimized_away: Vec<EntityRef>,
     /// Refs the policy blocked outright.
     pub blocked: Vec<EntityRef>,
+    /// Refs the task's purpose forbids using at all ([`Relevance::Prohibited`]).
+    pub prohibited: Vec<EntityRef>,
     /// False when a required element was blocked: the request must not proceed to this target.
     pub permitted: bool,
     pub denial_reason: Option<String>,
@@ -51,10 +53,18 @@ pub fn expose(ir: &ContextIR, profile: &Profile, vault: &Vault) -> ExposedContex
     let mut entities = Vec::new();
     let mut minimized_away = Vec::new();
     let mut blocked = Vec::new();
+    let mut prohibited = Vec::new();
     let mut permitted = true;
     let mut denial_reason = None;
 
     for entity in &ir.entities {
+        // 0. Purpose prohibition — for every AI target, the trusted local model included. Only
+        //    the owner, reading their own data on their own screen, is exempt.
+        if entity.relevance == Relevance::Prohibited && profile.target() != &Target::User {
+            prohibited.push(entity.id.clone());
+            continue;
+        }
+
         // 1. Minimization — independent of sensitivity.
         if entity.relevance == Relevance::Unnecessary {
             minimized_away.push(entity.id.clone());
@@ -105,6 +115,7 @@ pub fn expose(ir: &ContextIR, profile: &Profile, vault: &Vault) -> ExposedContex
         temporal: ir.temporal.iter().map(|t| t.expression.clone()).collect(),
         minimized_away,
         blocked,
+        prohibited,
         permitted,
         denial_reason,
     }
