@@ -32,6 +32,7 @@ cipher serve                 # the same harness as a local HTTP API
 
 ## Documentation
 
+- [BLUEPRINT.md](BLUEPRINT.md) — the CIPHER-H master architecture (AI Information Rights Runtime) the roadmap follows
 - [ARCHITECTURE.md](ARCHITECTURE.md) — how it works, and why each part is where it is
 - [THREAT_MODEL.md](THREAT_MODEL.md) — what it defends against, and what it does not
 - [API.md](API.md) — the HTTP API
