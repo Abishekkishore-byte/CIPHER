@@ -61,7 +61,8 @@ Compress-Archive -Path $out -DestinationPath $zip
 Write-Host ""
 foreach ($f in @((Join-Path $dist "CIPHER_${version}_x64-setup.exe"), $zip)) {
   $hash = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
-  "$hash  $(Split-Path -Leaf $f)" | Set-Content -Encoding ascii "$f.sha256"
+  # LF, not CRLF: `sha256sum -c` on any system reads a trailing CR as part of the file name.
+  [System.IO.File]::WriteAllText("$f.sha256", "$hash  $(Split-Path -Leaf $f)`n")
   Write-Host ("  {0}  ({1} MB)" -f $f, [math]::Round((Get-Item $f).Length / 1MB, 1))
   Write-Host "    sha256 $hash"
 }
