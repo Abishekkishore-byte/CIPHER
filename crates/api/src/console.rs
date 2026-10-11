@@ -28,9 +28,8 @@ use std::time::{Duration, Instant};
 use cipher_core::agent::{self, Approver, Decision, Session};
 use cipher_core::audit::{Audit, Event};
 use cipher_core::model::Message;
-use cipher_core::policy::{Profile, Target};
 use cipher_core::tool::{ToolCall, ToolSpec};
-use cipher_core::{EntityRef, Purpose, Stage, Vault};
+use cipher_core::EntityRef;
 use serde_json::{json, Value};
 
 use crate::{error, same, State};
@@ -336,76 +335,21 @@ pub(crate) fn unwrap_envelope(text: &str) -> &str {
 
 // ---- the playground ---------------------------------------------------------------------
 
-/// The longest sentence the playground will analyse. It is a microscope, not a pipeline.
-pub const INSPECT_MAX: usize = 4000;
+/// The longest sentence the playground will analyse.
+pub const INSPECT_MAX: usize = cipher_core::playground::MAX;
 
-/// Run the context engine and the firewall over one sentence and show what each target would
-/// be handed. Nothing is recorded and nothing persists: the vault is thrown away.
+/// The playground over HTTP: [`cipher_core::playground::inspect`], which the public demo page
+/// also runs, compiled to WebAssembly.
 pub(crate) fn inspect(body: &Value) -> (u16, Value) {
-    let Some(text) = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) else {
-        return error(400, "a non-empty \"text\" is required");
-    };
-    if text.len() > INSPECT_MAX {
-        return error(413, format!("the playground takes at most {INSPECT_MAX} bytes"));
+    use cipher_core::playground::Refused;
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("");
+    let purpose = body.get("purpose").and_then(Value::as_str);
+    let stage = body.get("stage").and_then(Value::as_str).unwrap_or("execute");
+    match cipher_core::playground::inspect(text, purpose, stage) {
+        Ok(result) => (200, result),
+        Err(refused @ Refused::TooLong) => error(413, refused.to_string()),
+        Err(refused) => error(400, refused.to_string()),
     }
-    let stage = match body.get("stage").and_then(Value::as_str).unwrap_or("execute") {
-        "plan" => Stage::Plan,
-        "verify" => Stage::Verify,
-        "execute" => Stage::Execute,
-        other => return error(400, format!("unknown stage '{other}' (plan, verify, execute)")),
-    };
-    let mut vault = Vault::new();
-    let mut ir = cipher_core::engine::analyze(text, &mut vault);
-    let purpose = match body.get("purpose").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-        Some(p) => match Purpose::new(p) {
-            Ok(p) => Some(p),
-            Err(e) => return error(400, e),
-        },
-        None => Purpose::for_intent(&ir.intent.name),
-    };
-    if let Some(p) = &purpose {
-        cipher_core::necessity::apply(&mut ir, p, stage);
-    }
-    let entities: Vec<Value> = ir
-        .entities
-        .iter()
-        .map(|e| {
-            json!({
-                "ref": e.id,
-                "kind": e.kind.tag(),
-                "sensitivity": e.sensitivity,
-                "relevance": e.relevance,
-                "confidence": e.confidence,
-                // The owner's own sentence, shown back to the owner. Not recorded anywhere.
-                "value": vault.resolve(&e.id).map(|v| v.value.clone()),
-            })
-        })
-        .collect();
-    let targets = [
-        ("remote model", Target::RemoteModel),
-        ("local model", Target::LocalModel),
-        ("payments tool", Target::Tool("payments".into())),
-        ("messaging tool", Target::Tool("messaging".into())),
-        ("calendar tool", Target::Tool("calendar".into())),
-    ];
-    let exposures: Vec<Value> = targets
-        .iter()
-        .map(|(name, target)| {
-            let exposed = cipher_core::firewall::expose(&ir, &Profile::for_target(target.clone()), &vault);
-            json!({"target": name, "exposed": exposed})
-        })
-        .collect();
-    (
-        200,
-        json!({
-            "intent": ir.intent,
-            "purpose": purpose,
-            "stage": body.get("stage").and_then(Value::as_str).unwrap_or("execute"),
-            "entities": entities,
-            "relationships": ir.relationships,
-            "exposures": exposures,
-        }),
-    )
 }
 
 // ---- the project and its saved trails ---------------------------------------------------

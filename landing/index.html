@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CIPHER — an AI agent that never sees your secrets</title>
+<meta name="description" content="CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model only as references, and become real again only on the way to disk, for a tool you approved. A desktop app for Windows.">
+<meta name="theme-color" content="#0b0d12">
+<meta property="og:type" content="website">
+<meta property="og:title" content="CIPHER — an AI agent that never sees your secrets">
+<meta property="og:description" content="Secrets reach the model as references like CREDENTIAL_01, and become real again only on the way to disk, for a tool you approved.">
+<meta property="og:image" content="/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="CIPHER home">
+      <img src="/img/icon.svg" alt="" width="26" height="26">
+      <span>CIPHER</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#demo">Live demo</a>
+      <a href="#features">Features</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="btn btn-primary btn-sm" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="main">
+  <!-- Hero ---------------------------------------------------------------------------- -->
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="pill">v0.3.0</span> A desktop app for Windows · runs on your machine</p>
+        <h1>An AI agent that <span class="grad">never sees your secrets.</span></h1>
+        <p class="lede">CIPHER sits between your files and any model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code> — and become real again only on the way to disk, for a tool you approved.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary btn-lg" href="/downloads/CIPHER_0.3.0_x64-setup.exe" download>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10.5 4.4v7H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21V12.5h-9.5zm0-15.6v7.3H21V3z"/></svg>
+            Download for Windows
+          </a>
+          <a class="btn btn-ghost btn-lg" href="#demo">Try it in your browser</a>
+        </div>
+        <p class="fine">Free · 5.7 MB · installs for you only, no admin rights · the built-in demo needs no AI and no API key</p>
+      </div>
+      <figure class="hero-shot">
+        <img src="/img/approval.webp" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093">
+      </figure>
+    </div>
+  </section>
+
+  <!-- Two views ------------------------------------------------------------------------ -->
+  <section class="views" aria-labelledby="views-title">
+    <div class="wrap">
+      <h2 id="views-title" class="center">One file, two views</h2>
+      <p class="center sub">The agent asked to raise a timeout. Here is what it worked with, and what the harness wrote.</p>
+      <div class="view-grid">
+        <div class="code-card">
+          <div class="code-head"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span>config.py — what the model sees</span></div>
+<pre><code><span class="c"># Settings for the orders service.</span>
+API_KEY = <span class="s">"</span><span class="ref">CREDENTIAL_01</span><span class="s">"</span>
+DATABASE_URL = <span class="s">"postgres://orders:</span><span class="ref">CREDENTIAL_02</span><span class="s">@db.internal/orders"</span>
+TIMEOUT = <span class="n">60</span>
+</code></pre>
+        </div>
+        <div class="arrow" aria-hidden="true">
+          <span>restored at the<br>execution boundary</span>
+          <svg viewBox="0 0 48 24" width="48" height="24"><path d="M2 12h40m-8-8 8 8-8 8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="code-card disk">
+          <div class="code-head"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span>config.py — what lands on disk</span></div>
+<pre><code><span class="c"># Settings for the orders service.</span>
+API_KEY = <span class="s">"sk-live-64b5ff45e7cc…"</span>
+DATABASE_URL = <span class="s">"postgres://orders:5efc85…@db.internal/orders"</span>
+TIMEOUT = <span class="n">60</span>
+</code></pre>
+        </div>
+      </div>
+      <p class="center note">The model planned and wrote the edit. It never held the key — and it could not have sent it anywhere.</p>
+    </div>
+  </section>
+
+  <!-- How it works ----------------------------------------------------------------------- -->
+  <section class="how" id="how" aria-labelledby="how-title">
+    <div class="wrap">
+      <p class="kicker">How it works</p>
+      <h2 id="how-title">Understand first. Minimize second.<br>Authorize third. Expose last.</h2>
+      <ol class="steps">
+        <li>
+          <span class="step-n">1</span>
+          <h3>Understand</h3>
+          <p>Before anything reaches a model, CIPHER's context engine finds what is sensitive in it: keys, passwords in URLs, account numbers, ID numbers, people, addresses.</p>
+        </li>
+        <li>
+          <span class="step-n">2</span>
+          <h3>Minimize</h3>
+          <p>Each value moves into a local vault and the model gets a reference instead. What the task does not need is dropped altogether; what its purpose forbids is never used.</p>
+        </li>
+        <li>
+          <span class="step-n">3</span>
+          <h3>Authorize</h3>
+          <p>Every action is checked against the intent you sealed, the value's rights passport and — for anything that changes your project — you.</p>
+        </li>
+        <li>
+          <span class="step-n">4</span>
+          <h3>Expose last</h3>
+          <p>The real value is restored only at the execution boundary, for the one tool entitled to it. Every decision lands in an audit trail sealed with receipts.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- Live demo -------------------------------------------------------------------------- -->
+  <section class="demo" id="demo" aria-labelledby="demo-title">
+    <div class="wrap">
+      <p class="kicker">Live demo</p>
+      <h2 id="demo-title">See what each part of an AI system would be handed</h2>
+      <p class="sub">This is CIPHER's real engine, compiled to WebAssembly and running in this tab. <strong>Nothing you type leaves your browser.</strong></p>
+
+      <div class="demo-box">
+        <label for="demo-text" class="label">A request, as you might give it to an assistant</label>
+        <textarea id="demo-text" rows="2" spellcheck="false">Send ₹25,000 to Ravi's account ending 8832.</textarea>
+        <div class="examples" role="group" aria-label="Examples">
+          <button type="button" data-text="Send ₹25,000 to Ravi's account ending 8832.">A payment</button>
+          <button type="button" data-text="My Aadhaar is 2345 6789 0123; remind Priya tomorrow at 5pm to call +91 98765 43210.">An ID and a phone number</button>
+          <button type="button" data-text="Email anita@example.com the contract for 14 Park Street, Kolkata.">An email and an address</button>
+          <button type="button" data-text="Book a meeting with Arjun Mehta at Infosys next Monday at 10am.">A meeting</button>
+        </div>
+        <div class="demo-controls">
+          <label>Purpose
+            <select id="demo-purpose">
+              <option value="">from the request</option>
+              <option value="payment">payment</option>
+              <option value="scheduling">scheduling</option>
+              <option value="communication">communication</option>
+            </select>
+          </label>
+          <label>Workflow stage
+            <select id="demo-stage">
+              <option value="plan">plan</option>
+              <option value="verify">verify</option>
+              <option value="execute" selected>execute</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-primary" id="demo-run">Analyse</button>
+        </div>
+        <p class="demo-status" id="demo-status" role="status">Loading the engine…</p>
+        <div id="demo-out" class="demo-out" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Product ---------------------------------------------------------------------------- -->
+  <section class="product" aria-labelledby="product-title">
+    <div class="wrap">
+      <p class="kicker">The app</p>
+      <h2 id="product-title">A desktop app, not a terminal</h2>
+      <div class="shots">
+        <figure>
+          <img src="/img/welcome-small.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 900px) 100vw, 560px" alt="The CIPHER welcome screen: Try the demo, Open a project folder with a model choice, and recent projects." width="825" height="546" loading="lazy">
+          <figcaption><b>Start in a minute.</b> Try the demo with no model and no key, or open any project folder and pick the model: on your machine with Ollama, or OpenAI or Anthropic.</figcaption>
+        </figure>
+        <figure>
+          <img src="/img/rights-small.webp" srcset="/img/rights-small.webp 825w, /img/rights.webp 1650w" sizes="(max-width: 900px) 100vw, 560px" alt="Values and rights: zero raw values sent to a model, the sealed intent with git_commit forbidden, and each protected value with its rights passport." width="825" height="546" loading="lazy">
+          <figcaption><b>See every value's rights.</b> Zero raw values sent to a model, the intent the session is held to, and who may act on each value, for what, and how many times.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features --------------------------------------------------------------------------- -->
+  <section class="features" id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <p class="kicker">Features</p>
+      <h2 id="features-title">Rights for every piece of information</h2>
+      <div class="feature-grid">
+        <article><h3>Rights passports</h3><p>Each protected value carries its rights: which tools may act on it, for which purpose, how many times, until when.</p></article>
+        <article><h3>Sealed intent</h3><p>Seal a session to what you asked for. A tool outside it is refused before the gate — even if someone approves it.</p></article>
+        <article><h3>Asks before acting</h3><p>Anything that changes your project waits for <em>Allow once</em>, <em>Allow for this session</em> or <em>Deny</em>, showing exactly what the model wrote.</p></article>
+        <article><h3>Never-read files</h3><p>Mark <code>.env</code>, keys and folders as never read: off-limits to every route — reading, search, the shell, git.</p></article>
+        <article><h3>Prompt-injection fencing</h3><p>Content from files and tools is fenced as data. Text that tries to give the agent orders is flagged, not obeyed.</p></article>
+        <article><h3>Revocation that sticks</h3><p>Revoke a value and nothing can restore it — not re-reading the file, not a restart.</p></article>
+        <article><h3>Tamper-evident receipts</h3><p>Every decision is chained with SHA-256. Edit a saved trail and CIPHER shows exactly where.</p></article>
+        <article><h3>Encrypted sessions</h3><p>Conversations are sealed at rest with XChaCha20-Poly1305 under a key outside the project, with an optional passphrase.</p></article>
+        <article><h3>Any model</h3><p>Ollama on your machine, OpenAI or Anthropic. A remote model only ever receives references — CIPHER refuses to send anything else.</p></article>
+        <article><h3>Tools, MCP and an API</h3><p>Files, search, git and a shell confined to the project; third-party MCP tools behind the same gate; a local API with Python and Node clients.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Download --------------------------------------------------------------------------- -->
+  <section class="download" id="download" aria-labelledby="download-title">
+    <div class="wrap">
+      <div class="dl-card">
+        <div>
+          <p class="kicker">Download</p>
+          <h2 id="download-title">CIPHER 0.3.0 for Windows</h2>
+          <p class="sub">Windows 10 or 11, 64-bit. Installs for you only — no administrator rights — and puts <b>CIPHER</b> in the Start menu. Remove it any time from <i>Settings → Apps</i>.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary btn-lg" href="/downloads/CIPHER_0.3.0_x64-setup.exe" download>Download the installer <span class="size">5.7 MB</span></a>
+            <a class="btn btn-ghost btn-lg" href="/downloads/cipher-0.3.0-windows-x86_64.zip" download>Portable zip <span class="size">8.7 MB</span></a>
+          </div>
+          <div class="notice">
+            <b>Windows may warn you.</b> This first release is not code-signed yet, so SmartScreen can show “Windows protected your PC”. Choose <i>More info → Run anyway</i>, or first check the file against its SHA-256 checksum.
+          </div>
+        </div>
+        <dl class="checksums">
+          <dt>Installer SHA-256 <a href="/downloads/CIPHER_0.3.0_x64-setup.exe.sha256">.sha256</a></dt>
+          <dd><code id="sha-setup">see the .sha256 file</code></dd>
+          <dt>Portable zip SHA-256 <a href="/downloads/cipher-0.3.0-windows-x86_64.zip.sha256">.sha256</a></dt>
+          <dd><code id="sha-zip">see the .sha256 file</code></dd>
+          <dt>Check in PowerShell</dt>
+          <dd><code>Get-FileHash .\CIPHER_0.3.0_x64-setup.exe</code></dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -------------------------------------------------------------------------------- -->
+  <section class="faq" id="faq" aria-labelledby="faq-title">
+    <div class="wrap narrow">
+      <p class="kicker">Straight answers</p>
+      <h2 id="faq-title">FAQ</h2>
+      <details open>
+        <summary>Does the demo use AI?</summary>
+        <p>No. The built-in demo model is a scripted stand-in, labelled as such everywhere it appears, so you can watch the whole mechanism — references, approvals, refusals, the audit trail — without an account or a key. For real work, point CIPHER at Ollama on your machine, or at OpenAI or Anthropic.</p>
+      </details>
+      <details>
+        <summary>What leaves my computer?</summary>
+        <p>With a model on your machine, nothing. With a remote model, the conversation does — with every protected value replaced by a reference, and CIPHER refuses to send a request that still carries one. The app and its console listen on <code>127.0.0.1</code> only.</p>
+      </details>
+      <details>
+        <summary>How mature is it?</summary>
+        <p>It is an early release. The harness is covered by hundreds of automated tests and was checked end to end with the demo model, but it has not yet been driven by a real AI model end to end in our own testing. It is Windows-only for now.</p>
+      </details>
+      <details>
+        <summary>Why does Windows warn about the installer?</summary>
+        <p>Because it is not code-signed yet. The SHA-256 checksums above let you confirm you have exactly the file that was published.</p>
+      </details>
+      <details>
+        <summary>Is the source available?</summary>
+        <p>Not yet. The engine you can try above is the same library the app uses, compiled for the browser.</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="brand small"><img src="/img/icon.svg" alt="" width="20" height="20"> CIPHER</span>
+    <span>A <a href="https://deep-pebble-tech.vercel.app">Deep Pebble</a> product · © 2026</span>
+  </div>
+</footer>
+
+<script type="module" src="/main.js"></script>
+</body>
+</html>

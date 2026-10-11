@@ -136,6 +136,16 @@ pub fn demo_output_boundary(text: String) -> Result<JsValue, JsValue> {
 }
 
 /// Reset the session vault — the browser equivalent of closing and reopening the window.
+/// The privacy playground, in the visitor's own tab: what each target would be handed for one
+/// sentence. Returns JSON (see `cipher_core::playground::inspect`); nothing leaves the page.
+#[wasm_bindgen]
+pub fn inspect(text: String, purpose: String, stage: String) -> Result<String, JsValue> {
+    let purpose = (!purpose.is_empty()).then_some(purpose.as_str());
+    cipher_core::playground::inspect(&text, purpose, &stage)
+        .map(|v| v.to_string())
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 #[wasm_bindgen]
 pub fn reset_session() {
     VAULT.with(|vault_cell| *vault_cell.borrow_mut() = Vault::new());

@@ -30,6 +30,7 @@ pub mod memory;
 pub mod necessity;
 pub mod model;
 pub mod output;
+pub mod playground;
 pub mod policy;
 pub mod receipt;
 pub mod render;

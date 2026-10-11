@@ -8,6 +8,9 @@ When the model writes that reference back, the real value is restored on the way
 only for a tool entitled to it, only under a live, scoped capability. The model plans, reads,
 edits, runs commands and uses git; it never holds the key.
 
+**Website:** https://cipher-agent-drab.vercel.app — downloads and a live in-browser demo of the
+engine (`landing/`, deployed with `scripts/landing.ps1 -Deploy`).
+
 **As an app:** install `CIPHER_<version>_x64-setup.exe` (per-user, no admin) and open **CIPHER**
 from the Start menu — its own window, a welcome screen with *Try the demo* and *Open a project
 folder*, native menus, no terminal. **No model or key needed to try it.** See

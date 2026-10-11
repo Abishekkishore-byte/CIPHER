@@ -17,6 +17,12 @@ $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Sele
 $conf = Get-Content "crates\desktop\tauri.conf.json" -Raw | ConvertFrom-Json
 if ($conf.version -ne $version) { throw "crates/desktop/tauri.conf.json says $($conf.version); Cargo.toml says $version" }
 $triple = "x86_64-pc-windows-gnu"
+
+# Builds embed source paths (in panic locations). Remap the ones that would name this machine's
+# user or folders, so a published binary carries `~/.cargo/...` and `cipher/...` instead.
+# CARGO_ENCODED_RUSTFLAGS separates flags with 0x1f, so paths with spaces survive.
+$sep = [char]0x1f
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~$sep--remap-path-prefix=$root=cipher"
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
 

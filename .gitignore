@@ -32,3 +32,8 @@ crates/desktop/gen/
 # The engine binary the desktop installer bundles; copied in by scripts/package.ps1.
 crates/desktop/binaries/
 crates/desktop/gen/
+
+# The landing page's generated parts: the WASM build and the release files it serves.
+landing/pkg/
+landing/downloads/
+landing/.vercel/
