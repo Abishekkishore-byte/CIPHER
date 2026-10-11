@@ -1,4 +1,4 @@
-# CIPHER — Status (2026-10-08, phase 14: the product — console, demo, package)
+# CIPHER — Status (2026-10-11, phase 15: the desktop app)
 
 What is real, what is not, and what was not verified.
 
@@ -26,7 +26,8 @@ What is real, what is not, and what was not verified.
 | api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, reveal, playground, trails, resume) | 30 |
 | cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project) | 37 |
 
-`cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
+`cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
+(not a default member): 2 passed.
 
 ## Implemented
 
@@ -100,6 +101,46 @@ misbehave (non-JSON banner, unsolicited notifications, pagination, a shadowing n
 and false-authority descriptions, an invalid name, a hang, an error, a leaked secret, an
 environment dump), and live through the CLI. Not tested against a published third-party
 MCP server.
+
+## The desktop app (phase 15)
+
+CIPHER as a Windows app rather than a terminal and a browser tab.
+
+- **`CIPHER Desktop`** (`crates/desktop`, Tauri 2) — its own window, icon, taskbar and Start-menu
+  entry; no terminal anywhere. A welcome screen (*Try the demo*, *Open a project folder…* with a
+  native folder picker, the model to use with what is available on this machine, recent projects,
+  reopen-last on start) and native menus: File (Open Project, Demo, Show in Explorer, Close
+  Project, Quit), Model (Demo / Ollama / OpenAI / Anthropic — keyless ones disabled with a hint;
+  switching restarts the project on that model), View (Reload, Open in Browser), Help (Quickstart,
+  About).
+- **One engine, not two UIs.** The window shows the console `cipher ui` serves, run as a hidden
+  child (`cipher.exe ui --hosted`); the app reads its one-time sign-in link and navigates to it.
+  `--hosted` ends the engine when its stdin closes. The console, when hosted (`?host=app`), talks
+  about menus instead of terminals.
+- **Boundaries:** the console page has no IPC (T57); the webview is pinned to the app's pages and
+  its engine's port (T58); the engine never outlives the app (T59).
+- **Builds with the GNU toolchain** — the old note that the desktop crate needed MSVC was wrong
+  for Tauri 2. It links `WebView2Loader.dll`, shipped beside it; the WebView2 runtime is part of
+  Windows 10/11 (the installer can fetch it if missing).
+- **Installer** — `CIPHER_0.3.0_x64-setup.exe` (NSIS, 5.7 MB): per-user, no admin, Start-menu
+  shortcut, uninstall entry "CIPHER 0.3.0 by Deep Pebble", with `cipher.exe` beside the app. Plus a
+  portable zip. `scripts/package.ps1` builds both.
+
+**Verified on this machine:**
+- Dev and release builds launched; the window driven through WebView2 DevTools and the native
+  menus driven by `WM_COMMAND`. The welcome screen; *Try the demo* → the console in the window,
+  signed in; a goal that waited for approval, approved in the window, landed on disk with the real
+  key intact; Close Project → back to the welcome screen with the engine stopped; Reload; Model →
+  Ollama and back (engine restarted, title and checks updated); About dialog; reopen-last.
+- The installer, silent per-user install: files, Start-menu shortcut and uninstall entry present;
+  launched from the shortcut; child processes only WebView2 and the hidden engine; File → Quit
+  left nothing running. Force-killing the app left no engine and closed the port.
+- The portable zip, extracted and launched: it found and ran its own bundled engine.
+
+Not verified: a machine without the WebView2 runtime; DPI scaling above 100% by eye; the GNU
+linker drops Tauri's application manifest in favour of the toolchain's (long-path aware, no
+common-controls declaration). Native dialogs and DPI still work (the runtime sets DPI awareness),
+but this is noted rather than resolved.
 
 ## The product: console, demo, package (phase 14)
 

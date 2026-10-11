@@ -4,13 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "The Context-First Privacy harness, as a native window: type a sentence, watch the transform happen."
+description = "CIPHER as a desktop app: a native window around the console, with a project picker and no terminal."
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-cipher-core = { path = "../core" }
 tauri = { version = "2", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rfd = "0.15"

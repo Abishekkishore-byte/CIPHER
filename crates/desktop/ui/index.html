@@ -1,48 +1,66 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <title>Cipher</title>
-  <link rel="stylesheet" href="style.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CIPHER</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>cipher</h1>
-    <p class="tagline">raw input never reaches a model until it has been governed</p>
-    <p class="vault" id="vault-status">0 value(s) held in the session vault — never written to disk</p>
+<main class="welcome">
+  <header class="hero">
+    <img src="icon.png" alt="" width="64" height="64">
+    <div>
+      <h1>CIPHER</h1>
+      <p>An agent that never needs to see your secrets.</p>
+    </div>
+    <span class="version" id="version"></span>
   </header>
 
-  <main>
-    <form id="turn-form" autocomplete="off">
-      <input
-        id="turn-input"
-        type="text"
-        placeholder="Type a sentence — e.g. “Send ₹25,000 from my HDFC account to Ravi's account ending 8832.”"
-        autofocus
-      />
-      <button type="submit">Run</button>
-    </form>
+  <div class="notice error" id="error" role="alert" hidden></div>
 
-    <section id="log" aria-live="polite"></section>
-  </main>
+  <section class="choices">
+    <div class="choice primary">
+      <span class="glyph" aria-hidden="true">◆</span>
+      <span class="title">Try the demo</span>
+      <span class="detail">No model and no key needed. A small sample project with fake secrets, in <code id="demo-path">your home folder</code>, opened with a scripted model. You will see:</span>
+      <ul>
+        <li>secrets reach the agent only as references like <code>CREDENTIAL_01</code></li>
+        <li>risky actions wait for your approval</li>
+        <li>an edit that keeps the real key, though the agent never saw it</li>
+        <li>a prompt injection caught, and a file that is never read</li>
+      </ul>
+      <button type="button" class="btn primary" id="demo">Open the demo ▸</button>
+    </div>
 
-  <template id="turn-template">
-    <article class="turn">
-      <div class="turn-input"></div>
-      <div class="panes">
-        <div class="pane remote">
-          <h2>what a REMOTE MODEL would see</h2>
-          <pre class="remote-prompt"></pre>
-          <p class="remote-meta"></p>
-        </div>
-        <div class="pane happened">
-          <h2>what happened</h2>
-          <ul class="steps"></ul>
-        </div>
-      </div>
-    </article>
-  </template>
+    <div class="choice">
+      <span class="glyph" aria-hidden="true">▣</span>
+      <span class="title">Open a project folder</span>
+      <span class="detail">Point CIPHER at any folder. The agent works on the files there and sees each secret only as a reference.</span>
+      <fieldset class="models" id="models">
+        <legend>Model</legend>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="init" checked> Keep sessions and audit trails in the project (<code>.cipher/</code>)</label>
+      <button type="button" class="btn primary" id="open">Choose a folder…</button>
+    </div>
+  </section>
 
-  <script src="main.js"></script>
+  <section class="recent" id="recent-box" hidden>
+    <h2>Recent projects</h2>
+    <ul id="recent"></ul>
+  </section>
+
+  <footer>
+    Everything runs on this computer. The console listens on 127.0.0.1 only, and a remote model is only ever handed references.
+  </footer>
+</main>
+
+<div class="busy" id="busy" hidden>
+  <div class="busy-card" role="status">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="busy-text">Starting CIPHER…</span>
+  </div>
+</div>
+<script src="main.js"></script>
 </body>
 </html>

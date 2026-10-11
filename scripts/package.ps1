@@ -1,52 +1,67 @@
-# Build the release and assemble dist/cipher-<version>-windows-x86_64.zip.
+# Build the release and assemble, in dist/:
+#
+#   CIPHER_<version>_x64-setup.exe          the installer: per-user, no admin, Start-menu shortcut
+#   cipher-<version>-windows-x86_64.zip     portable: unzip anywhere and double-click
+#   *.sha256                                checksums for both
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 #
-# The zip holds one self-contained cipher.exe (it links only Windows system libraries), the
-# docs and the API clients. Nothing is installed and nothing is published: the result is a
-# file in dist/ for you to hand out.
+# Needs the Rust toolchain and tauri-cli (`cargo install tauri-cli --version "^2" --locked`).
+# Nothing is installed on this machine and nothing is published: the results are files.
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-$name = "cipher-$version-windows-x86_64"
-$out = Join-Path $root "dist\$name"
+$conf = Get-Content "crates\desktop\tauri.conf.json" -Raw | ConvertFrom-Json
+if ($conf.version -ne $version) { throw "crates/desktop/tauri.conf.json says $($conf.version); Cargo.toml says $version" }
+$triple = "x86_64-pc-windows-gnu"
+$dist = Join-Path $root "dist"
+New-Item -ItemType Directory -Force $dist | Out-Null
 
+# 1. The engine (the `cipher` command), which the app runs and the installer bundles.
 Write-Host "building cipher $version (release)..."
 cargo build --release -p cipher-cli
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+$bins = "crates\desktop\binaries"
+New-Item -ItemType Directory -Force $bins | Out-Null
+Copy-Item "target\release\cipher.exe" "$bins\cipher-$triple.exe" -Force
+$loader = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\webview2-com-sys-*\x64\WebView2Loader.dll" | Sort-Object FullName -Descending | Select-Object -First 1
+Copy-Item $loader.FullName "$bins\WebView2Loader.dll" -Force
 
+# 2. The desktop app and its installer.
+Write-Host "building CIPHER Desktop and its installer..."
+Push-Location "crates\desktop"
+cargo tauri build
+$built = $LASTEXITCODE
+Pop-Location
+if ($built -ne 0) { throw "cargo tauri build failed" }
+$setup = "target\release\bundle\nsis\CIPHER_${version}_x64-setup.exe"
+Copy-Item $setup $dist -Force
+
+# 3. The portable zip: the same three files the installer puts down, plus docs and clients.
+$name = "cipher-$version-windows-x86_64"
+$out = Join-Path $dist $name
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force (Join-Path $out "docs") | Out-Null
-
-Copy-Item "target\release\cipher.exe" $out
+Copy-Item "target\release\CIPHER Desktop.exe", "target\release\cipher.exe", "$bins\WebView2Loader.dll" $out
 Copy-Item "QUICKSTART.md", "README.md" $out
 Copy-Item "BLUEPRINT.md", "ARCHITECTURE.md", "THREAT_MODEL.md", "API.md", "FINAL_STATUS.md" (Join-Path $out "docs")
 Copy-Item -Recurse "clients" (Join-Path $out "clients")
 Get-ChildItem -Recurse -Directory (Join-Path $out "clients") -Filter "__pycache__" | Remove-Item -Recurse -Force
 
-# A double-clickable way in for people who do not live in a terminal.
-@"
-@echo off
-rem Starts the CIPHER demo: a sample project and the console on it, with a scripted model.
-cd /d "%~dp0"
-cipher.exe demo "%USERPROFILE%\cipher-demo"
-pause
-"@ | Set-Content -Encoding ascii (Join-Path $out "Start CIPHER demo.cmd")
-
-# The binary must answer before it ships.
 $reported = & (Join-Path $out "cipher.exe") --version
-if ($reported -ne "cipher $version") { throw "the packaged binary reports '$reported'" }
+if ($reported -ne "cipher $version") { throw "the packaged engine reports '$reported'" }
 
-$zip = Join-Path $root "dist\$name.zip"
+$zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip
-$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-"$hash  $name.zip" | Set-Content -Encoding ascii "$zip.sha256"
 
 Write-Host ""
-Write-Host "  $zip"
-Write-Host "  sha256 $hash"
-Write-Host "  $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB"
+foreach ($f in @((Join-Path $dist "CIPHER_${version}_x64-setup.exe"), $zip)) {
+  $hash = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+  "$hash  $(Split-Path -Leaf $f)" | Set-Content -Encoding ascii "$f.sha256"
+  Write-Host ("  {0}  ({1} MB)" -f $f, [math]::Round((Get-Item $f).Length / 1MB, 1))
+  Write-Host "    sha256 $hash"
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The welcome screen: the app's own pages only. The console, served by the engine on 127.0.0.1, gets no IPC at all.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

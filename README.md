@@ -8,7 +8,10 @@ When the model writes that reference back, the real value is restored on the way
 only for a tool entitled to it, only under a live, scoped capability. The model plans, reads,
 edits, runs commands and uses git; it never holds the key.
 
-**Try it now, with no model and no key:** `cipher demo` — then see [QUICKSTART.md](QUICKSTART.md).
+**As an app:** install `CIPHER_<version>_x64-setup.exe` (per-user, no admin) and open **CIPHER**
+from the Start menu — its own window, a welcome screen with *Try the demo* and *Open a project
+folder*, native menus, no terminal. **No model or key needed to try it.** See
+[QUICKSTART.md](QUICKSTART.md).
 
 ```bash
 cipher demo                  # a sample project and the console on it (scripted model, no AI)
@@ -32,7 +35,8 @@ cipher serve                 # the same harness as a local HTTP API
 | `cipher-store` | sessions sealed at rest (XChaCha20-Poly1305, optional passphrase) |
 | `cipher-api` | the local HTTP API, and the web console it serves (`crates/api/ui`) |
 | `cipher-cli` | the `cipher` command |
-| `cipher-wasm`, `cipher-desktop` | the transform in a browser tab and in a window |
+| `cipher-desktop` | the desktop app (Tauri): a native window around the console, a project picker, menus |
+| `cipher-wasm` | the transform in a browser tab, for the static demo site |
 
 ## Documentation
 
@@ -50,10 +54,10 @@ the secret detector's held-out score rather than the flattering one.
 
 ## Building
 
-Rust, no nightly. `scripts/package.ps1` builds the release and assembles
-`dist/cipher-<version>-windows-x86_64.zip` (one self-contained `cipher.exe` plus the docs and
-clients). `cargo test` runs the default members; `cipher bench` scores the secret
-detector. The desktop app needs MSVC + WebView2, and the browser build needs the
-`wasm32-unknown-unknown` target; neither is a default member.
+Rust, no nightly, the GNU toolchain (no MSVC). `scripts/package.ps1` builds the release and
+assembles `dist/`: the installer `CIPHER_<version>_x64-setup.exe` and a portable
+`cipher-<version>-windows-x86_64.zip` (needs `tauri-cli`). `cargo test` runs the default members; `cipher bench` scores the secret
+detector. The desktop app and the browser build (`wasm32-unknown-unknown`) are not default members;
+build them with `-p cipher-desktop` and `-p cipher-wasm --target wasm32-unknown-unknown`.
 
 CIPHER is a separate product from Manasa, whose repository it used to live inside.

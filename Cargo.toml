@@ -1,10 +1,8 @@
 [workspace]
 resolver = "2"
-# crates/desktop is intentionally NOT a default member (`default-members`) — it needs MSVC
-# + WebView2 to build on Windows, and `cargo test`/`cargo build` at the workspace root must
-# keep working on a machine that only has the GNU toolchain the rest of this workspace uses.
-# Build it explicitly: `cargo build -p cipher-desktop` (or `cargo tauri dev`/`build` from
-# inside crates/desktop).
+# crates/desktop (the Tauri app) is not a default member only to keep `cargo test` at the root
+# fast: it pulls in the whole webview stack. It builds with the same GNU toolchain as the rest:
+# `cargo build -p cipher-desktop`.
 # crates/wasm is likewise not a default member: it only builds for the wasm32-unknown-unknown
 # target, which the workspace's default GNU/native builds do not target. Build it explicitly:
 # `cargo build -p cipher-wasm --target wasm32-unknown-unknown --release`.
@@ -12,7 +10,7 @@ members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/
 default-members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/store", "crates/api", "crates/cli"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "UNLICENSED"
 authors = ["Deep Pebble"]

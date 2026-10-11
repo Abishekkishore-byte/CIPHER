@@ -98,6 +98,9 @@ struct Options {
     forbid: Vec<String>,
     require_passports: bool,
     no_open: bool,
+    /// Run under the desktop app: no browser, and exit when the app's end of stdin closes, so
+    /// the engine never outlives the window that started it. Not in the usage text.
+    hosted: bool,
 }
 
 /// Everything the run will actually use, after the command line and the project file are
@@ -189,6 +192,7 @@ fn parse_args() -> Result<Options, String> {
     let mut forbid = Vec::new();
     let mut require_passports = false;
     let mut no_open = false;
+    let mut hosted = false;
     let list = |s: String| -> Vec<String> {
         s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
     };
@@ -213,6 +217,7 @@ fn parse_args() -> Result<Options, String> {
             "--forbid" => forbid.extend(list(args.next().ok_or("--forbid needs tool names")?)),
             "--require-passports" => require_passports = true,
             "--no-open" => no_open = true,
+            "--hosted" => hosted = true,
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
             "--port" => {
@@ -246,6 +251,7 @@ fn parse_args() -> Result<Options, String> {
         forbid,
         require_passports,
         no_open,
+        hosted,
     })
 }
 
@@ -943,7 +949,7 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
     for note in mcp_notes {
         println!("  mcp       {note}");
     }
-    let opened = !options.no_open && open_browser(&link);
+    let opened = !options.no_open && !options.hosted && open_browser(&link);
     println!("\n  sign in   {link}");
     println!(
         "            {}one browser tab, valid for {} minutes",
@@ -953,6 +959,7 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
     println!("\n  Enter = a fresh sign-in link   ·   Ctrl+C = stop\n");
     std::io::stdout().flush().ok();
 
+    let hosted = options.hosted;
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut line = String::new();
@@ -960,7 +967,12 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
             line.clear();
             if let Some(link) = links.link() {
                 println!("  sign in   {link}\n");
+                std::io::stdout().flush().ok();
             }
+        }
+        // Under the desktop app, stdin closing means the app is gone: so is the engine.
+        if hosted {
+            std::process::exit(0);
         }
     });
     running.wait();
@@ -1087,6 +1099,7 @@ fn demo(options: &Options) {
         forbid: options.forbid.clone(),
         require_passports: options.require_passports,
         no_open: options.no_open,
+        hosted: options.hosted,
     };
     let file = config::load(&dir).unwrap_or_else(|e| fail(e));
     let settings = settle(&demo_options, file).unwrap_or_else(|e| fail(e));
@@ -1891,6 +1904,7 @@ mod tests {
             forbid: Vec::new(),
             require_passports: false,
             no_open: false,
+            hosted: false,
         }
     }
 

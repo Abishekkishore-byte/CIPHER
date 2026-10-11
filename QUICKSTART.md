@@ -7,16 +7,35 @@ the value's rights passport and the session's sealed intent allow it.
 
 Everything runs on your machine. The console and the API listen on `127.0.0.1` only.
 
+## 0. Install
+
+**The app (recommended).** Run `CIPHER_0.3.0_x64-setup.exe`. It installs for you only — no
+administrator rights — puts **CIPHER** in the Start menu, and can be removed from *Settings →
+Apps*. Prefer nothing installed? Unzip `cipher-0.3.0-windows-x86_64.zip` anywhere and
+double-click `CIPHER Desktop.exe`.
+
+CIPHER opens in its own window: no terminal, no browser tab. The welcome screen offers **Try the
+demo** and **Open a project folder**, with the model to use and your recent projects; after
+that, the menus do the rest:
+
+| menu | what is there |
+|---|---|
+| File | Open Project… (Ctrl+O), Open the Demo Project, Show Project in Explorer, Close Project (Ctrl+W), Quit |
+| Model | Demo (no AI), Ollama (on this device), OpenAI, Anthropic — switching restarts the project on that model |
+| View | Reload (Ctrl+R), Open This Console in the Browser |
+| Help | Quickstart, About |
+
+The app reopens your last project when it starts. `cipher.exe`, installed beside it, is the same
+engine as a command for the terminal — everything below works there too.
+
 ## 1. Try it in one minute — no model, no key
 
-```bash
-cipher demo
-```
+In the app: **Try the demo**. In a terminal: `cipher demo`.
 
-This creates `./cipher-demo` (a small project with generated, fake secrets in it) and opens the
-console in your browser with the **demo model** — a scripted stand-in, clearly labelled, that
-needs no AI. Everything around it is real: the files, the tools, the gate, approvals, intents,
-passports and the audit trail.
+This creates a small project with generated, fake secrets in it (`cipher-demo` in your home
+folder from the app; `./cipher-demo` from the terminal) and opens the console with the **demo
+model** — a scripted stand-in, clearly labelled, that needs no AI. Everything around it is real:
+the files, the tools, the gate, approvals, intents, passports and the audit trail.
 
 Things to ask in the console, in order:
 
@@ -36,6 +55,8 @@ tool would be handed for any sentence.
 `cipher demo PATH` puts the project somewhere else; running it again reuses it.
 
 ## 2. Use it on your own project
+
+In the app: **Open a project folder**, pick the model, choose the folder. In a terminal:
 
 ```bash
 cd your-project
@@ -116,4 +137,4 @@ clients in [clients/](clients/).
 
 See [FINAL_STATUS.md](FINAL_STATUS.md) — the honest ledger. In short: no real model has driven
 it end to end in testing yet (the demo model and stand-ins have), the console has no
-multi-user mode, and the desktop app needs MSVC to build.
+multi-user mode, and the app is Windows-only for now.

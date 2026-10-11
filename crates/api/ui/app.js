@@ -10,6 +10,8 @@
   const KINDS = new Set(["CREDENTIAL", "PERSON", "ACCOUNT", "AADHAAR", "PHONE", "EMAIL", "ADDRESS",
     "LOCATION", "ORG", "AMOUNT", "DATE", "TIME", "DOCUMENT", "HEALTH"]);
   const TOKEN_KEY = "cipher.console.token";
+  // Opened by the CIPHER desktop app rather than a browser tab: talk about its menus.
+  const HOSTED = new URLSearchParams(location.search).get("host") === "app";
 
   const S = {
     token: read(TOKEN_KEY),
@@ -77,7 +79,7 @@
     }
     let response;
     try { response = await fetch(path, options); } catch {
-      throw new ApiError(0, "the CIPHER server is not answering — is `cipher ui` still running?");
+      throw new ApiError(0, HOSTED ? "the CIPHER engine is not answering — try View → Reload" : "the CIPHER server is not answering — is `cipher ui` still running?");
     }
     let data = null;
     try { data = await response.json(); } catch { /* empty body */ }
@@ -235,9 +237,11 @@
       h("div", { class: "card-head" }, h("span", {}, "Sign in to this CIPHER console")),
       h("div", { class: "card-body stack" },
         message ? h("div", { class: "notice warn" }, message) : null,
-        h("p", { class: "u-m0" }, "This console has no password and keeps no token in the page. Open it with the link printed by the command that started it:"),
-        h("pre", {}, "cipher ui        # or: cipher demo"),
-        h("p", { class: "muted u-m0" }, "Each link works once, in one tab, for ten minutes. Press Enter in that terminal for a fresh one.")))));
+        HOSTED
+          ? h("p", { class: "u-m0" }, "Choose View → Reload in the CIPHER menu to sign in again.")
+          : [h("p", { class: "u-m0" }, "This console has no password and keeps no token in the page. Open it with the link printed by the command that started it:"),
+            h("pre", {}, "cipher ui        # or: cipher demo"),
+            h("p", { class: "muted u-m0" }, "Each link works once, in one tab, for ten minutes. Press Enter in that terminal for a fresh one.")]))));
   }
 
   async function signIn() {

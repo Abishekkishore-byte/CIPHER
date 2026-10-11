@@ -83,6 +83,9 @@ the code enforces and the tests demonstrate.
 | T54 | A revoked value comes back by re-reading its file, or by restarting | revoked refs get no new capability or passport; revocations sealed into the session and restored on resume | `a_revocation_survives_a_resume_and_a_reread`, `passports_are_issued_by_rule_once_and_revocation_is_final` |
 | T55 | A saved trail is edited after the fact | SHA-256 receipt chain beside every trail; `cipher audit verify` and the console report an edit or a broken chain (non-zero exit) | `trail::tests`, `trails_are_saved_with_receipts_and_an_edit_shows` |
 | T56 | A resumed session overwrites its own history | the API and CLI continue the saved trail on resume; resuming an open session is refused | `a_resumed_session_continues_its_trail_instead_of_replacing_it` |
+| T57 | The console page, inside the desktop app, calls the app's native commands (open folders, start processes) | Tauri grants IPC only to the app's own pages; the console origin (`127.0.0.1`) has no capability | verified in the running app: `invoke("state")` from the console page → *not allowed* |
+| T58 | A link or redirect takes the app's window to another site, which would then sit inside a trusted-looking frame | navigation pinned to the app's pages and its own engine's port; anything else opens in the system browser | `on_navigation` guard in `crates/desktop/src/main.rs` |
+| T59 | The engine keeps serving after the app is closed or crashes | the engine runs `--hosted` and exits when its stdin closes; the app also stops it on exit | verified: force-killing the app left no engine and closed the port |
 
 ## Residual risks — stated plainly
 

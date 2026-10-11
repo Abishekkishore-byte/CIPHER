@@ -1,29 +1,36 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Cipher",
-  "version": "0.1.0",
+  "productName": "CIPHER",
+  "mainBinaryName": "CIPHER Desktop",
+  "version": "0.3.0",
   "identifier": "tech.deeppebble.cipher",
   "build": {
     "frontendDist": "ui"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Cipher — Context-First Privacy",
-        "width": 1080,
-        "height": 760,
-        "minWidth": 720,
-        "minHeight": 520,
-        "resizable": true
-      }
-    ],
+    "withGlobalTauri": true,
+    "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico"]
+    "publisher": "Deep Pebble",
+    "shortDescription": "CIPHER — an agent that never needs to see your secrets",
+    "longDescription": "CIPHER is an AI agent harness that keeps secrets out of the model: values reach it as references and are restored only on the way to disk, for a tool entitled to them.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "externalBin": ["binaries/cipher"],
+    "resources": {
+      "binaries/WebView2Loader.dll": "WebView2Loader.dll",
+      "../../QUICKSTART.md": "QUICKSTART.md"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

@@ -1,38 +1,45 @@
-# cipher-desktop
+# cipher-desktop — CIPHER as an app
 
-The Context-First Privacy harness as a native window — the same `run_turn` / output-boundary
-mechanics as [`cipher` the CLI](../cli), shown visually instead of in a terminal: type a
-sentence, see side by side what a remote model would be handed for it and what actually
-happened when a trusted local tool executed it for real.
+A native window for CIPHER: its own icon, its own entry in the taskbar and Start menu, menus,
+a folder picker — and no terminal. Double-click it, pick *Try the demo* or a project folder,
+and the console opens inside the window.
 
-## Why this is not a default workspace member
+## How it is put together
 
-It needs the MSVC toolchain (`cl.exe`) and WebView2 to build on Windows — Tauri's `wry`/`tao`
-dependencies link against the Windows SDK. The rest of this workspace deliberately builds
-with the GNU toolchain (see the root `README.md`), so this crate is excluded from
-`cargo build`/`cargo test` at the workspace root via `default-members` and only builds when
-asked for explicitly.
+```text
+  CIPHER Desktop.exe  (this crate, Tauri 2)            cipher.exe ui --hosted  (the engine)
+  ├─ welcome screen  (ui/, the app's own page) ─IPC─▶ open: spawn the engine, hidden,
+  ├─ native menus: File · Model · View · Help         read its one-time sign-in link
+  └─ webview ──────────── navigates to ─────────────▶ http://127.0.0.1:PORT/?host=app#code=…
+```
+
+The window does not reimplement the console: it shows the one `cipher ui` serves, run as a hidden
+child process. So the app, the browser console and `cipher serve` share one engine and one set
+of checks.
+
+What the shell itself guarantees:
+
+- **The console gets no IPC.** Tauri grants IPC only to the app's own pages (see
+  `capabilities/main.json`); a call from the console page is refused. Verified in the running app:
+  `invoke("state")` from the console origin returns *not allowed*.
+- **The webview stays home.** Navigation is allowed only to the app's own pages and to its own
+  engine's port on `127.0.0.1`. Any other link opens in the system browser instead.
+- **The engine dies with the app.** It runs with `--hosted`, which ends it when its stdin closes,
+  so even a killed or crashed app leaves no server behind.
+
+Preferences (recent projects, last project, model per project) live in
+`%APPDATA%\CIPHER\desktop.json`. The demo project goes to `%USERPROFILE%\cipher-demo`.
 
 ## Build
 
-Prerequisites: `rustup target add x86_64-pc-windows-msvc` (or a `stable-msvc` toolchain),
-Visual Studio Build Tools with the "Desktop development with C++" workload, and
-`cargo install tauri-cli`.
+It builds with the same GNU toolchain as the rest of the workspace — no MSVC needed. It links
+`WebView2Loader.dll`, which the build places beside the executable; ship the two together. The
+WebView2 runtime itself is part of Windows 10 and 11.
 
 ```bash
-cargo tauri dev      # from this directory: live-reloading dev window
-cargo tauri build     # a real installer (NSIS) in target/release/bundle
+cargo build -p cipher-desktop -p cipher-cli          # both binaries, side by side in target/
+cargo build --release -p cipher-desktop -p cipher-cli
 ```
 
-There is no `npm install` step — the frontend (`ui/`) is plain HTML/CSS/JS with no build
-step and no dependencies, matching the rest of this workspace's zero-bloat posture.
-
-## How it's wired
-
-`src/main.rs` exposes two `#[tauri::command]`s — `run_turn` and `demo_output_boundary` — both
-thin wrappers over `cipher_core`'s public API (`govern`, `agent::run`, `guard`, `rehydrate`).
-Session state (the [`Vault`](../core/src/vault.rs), so a person mentioned twice keeps one ref
-across the window's whole lifetime) lives in `tauri::State<AppState>` behind a mutex. The
-frontend (`ui/main.js`) calls these through Tauri's IPC (`window.__TAURI__.core.invoke`) —
-no HTTP server, no separate process; the same library the CLI links, in the same process as
-the window.
+It is not a default workspace member only to keep `cargo test` at the root fast; `cargo test -p
+cipher-desktop` runs its tests. `scripts/package.ps1` builds it into the release.
