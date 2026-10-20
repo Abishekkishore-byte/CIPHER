@@ -52,6 +52,7 @@ static SHAPED: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
         ("github fine-grained token", r(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b")),
         ("npm token", r(r"\bnpm_[A-Za-z0-9]{36}\b")),
         ("sendgrid key", r(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
+        ("gitlab token", r(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
     ]
 });
 
@@ -110,6 +111,49 @@ static KEY_VALUE: Lazy<Regex> = Lazy::new(|| {
     .unwrap()
 });
 
+/// `<password>…</password>` — the value of an XML element named like a secret (Maven
+/// settings, Tomcat and Spring configs). Group 1 is the name, group 2 the value.
+static XML_ELEMENT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(&format!(
+        r#"(?i)<([a-z0-9_.:-]*?{KEYWORDS}[a-z0-9_.:-]*)>[ \t]*([^<>\s]{{6,}})[ \t]*</"#
+    ))
+    .unwrap()
+});
+
+/// `--password=…` and `--api-key …` on a command line. The value must end where a shell word
+/// ends, so `--token-file=x)` in code does not qualify. Group 1 is the name, group 2 the value.
+static FLAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(&format!(
+        r#"(?im)(?:^|[\s"'])--?([a-z0-9_-]*?{KEYWORDS}[a-z0-9_-]*)(?:=|[ \t]+)["']?([^\s"'`;|&<>()\-][^\s"'`;|&<>()]{{5,}})["']?(?:[\s;|&]|$)"#
+    ))
+    .unwrap()
+});
+
+/// `NAME=value` as a word inside a command — `docker run -e DB_PASSWORD=…`, `env TOKEN=… cmd`,
+/// a libpq keyword string. Unlike [`UNQUOTED`] it need not own the line, so it demands more of
+/// the value: it must end at a word boundary, which is what keeps a keyword argument like
+/// `connect(host, password=db_pass2)` out. Group 1 is the name, group 2 the value.
+static INLINE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(&format!(
+        r#"(?im)(?:^|[\s"'])([a-z0-9_.-]*?{KEYWORDS}[a-z0-9_.-]*)=([^\s"'`#;,(){{}}\[\]<>]{{6,}})(?:[\s"';&|]|$)"#
+    ))
+    .unwrap()
+});
+
+/// A `.netrc` entry: `machine host login user password …`, on one line or several. Keyed on
+/// `machine` so that a sentence starting "password reset…" is not read as one. Group 1 is the
+/// word `password`, group 2 the value.
+static NETRC: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\bmachine[ \t]+\S+(?:\s+(?:login|account)[ \t]+\S+)*\s+(password)[ \t]+(\S{6,})").unwrap()
+});
+
+/// `PRIVATE-TOKEN: …`, `X-API-Key: …` — an HTTP header named like a secret, wherever it
+/// appears (a curl argument, a quoted string in code). The value must be long enough to be a
+/// key rather than a word. Group 1 is the name, group 2 the value.
+static HEADER: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(&format!(r#"(?i)\b([a-z0-9-]*?{KEYWORDS}[a-z0-9-]*):[ \t]*([A-Za-z0-9._~+/=-]{{16,}})"#)).unwrap()
+});
+
 /// `Authorization: Bearer …` and bare `Bearer …`. Group 1 is the token.
 static BEARER: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(?:bearer|basic)[ \t]+([A-Za-z0-9._~+/-]{16,}=*)").unwrap()
@@ -137,6 +181,7 @@ static NOT_A_SECRET: Lazy<Regex> = Lazy::new(|| {
       | redacted | \bfake\b | \btest[_\- ]?(?:key|token|secret|value)\b
       | ^[x*.\-_]+$                              # xxxxxxxx, --------
       | ^(?:todo|fixme|tbd|unset|undefined)$
+      | ^[\^~>=<v\ ]*\d+(?:\.[0-9x*]+){1,3}(?:[-+][0-9A-Za-z.\-]+)?$   # ^9.0.2, >=1.4, 2.0.0-rc.1
     "#,
     )
     .unwrap()
@@ -170,6 +215,50 @@ fn plausible_unquoted(value: &str) -> bool {
         && !value.contains('\\')
         && !DOTTED_PATH.is_match(value)
 }
+
+/// Whether a shaped pattern matches the *whole* of `value`. Used on text the file does not show
+/// directly — a decoded blob, a joined concatenation — where matching part of it would be far
+/// weaker evidence.
+fn is_shaped_key(value: &str) -> bool {
+    plausible(value)
+        && SHAPED.iter().any(|(_, re)| re.find(value).is_some_and(|m| m.start() == 0 && m.end() == value.len()))
+}
+
+/// Standard or URL-safe base64, padded or not. `None` for anything that is not valid base64 or
+/// does not decode to printable ASCII — only a decoded *string* can be a key.
+fn decode_base64(s: &str) -> Option<String> {
+    let s = s.trim_end_matches('=');
+    let mut bits = 0u32;
+    let mut n = 0;
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    text.bytes().all(|b| (0x21..0x7f).contains(&b)).then_some(text)
+}
+
+/// A run of base64 long enough to hide a key.
+static BASE64_RUN: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z0-9+/_-]{20,}={0,2}").unwrap());
+
+/// Two or more string literals joined with `+` — the usual way a long key gets wrapped to fit a
+/// line, and an easy way for one to slip past a pattern that reads literals one at a time.
+static CONCATENATION: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#""[^"\n]*"(?:\s*\+\s*"[^"\n]*")+|'[^'\n]*'(?:\s*\+\s*'[^'\n]*')+"#).unwrap());
+static LITERAL: Lazy<Regex> = Lazy::new(|| Regex::new(r#""([^"\n]*)"|'([^'\n]*)'"#).unwrap());
 
 /// A secret shape the owner knows about and the built-in patterns do not: an internal token
 /// format, an employee id, a project codename. Declared in `.cipher/config.yaml`.
@@ -244,6 +333,45 @@ pub fn scan_with(text: &str, custom: &[Custom]) -> Vec<Found> {
         }
     }
 
+    // A key wrapped across `"…" + "…"`: every piece is protected, because each one is part of
+    // the key and any one of them left in the clear is a fragment of it.
+    for chain in CONCATENATION.find_iter(text) {
+        let pieces: Vec<_> = LITERAL
+            .captures_iter(chain.as_str())
+            .filter_map(|c| c.get(1).or_else(|| c.get(2)))
+            .collect();
+        let joined: String = pieces.iter().map(|p| p.as_str()).collect();
+        if is_shaped_key(&joined) {
+            for p in pieces.iter().filter(|p| !p.as_str().is_empty()) {
+                claim(
+                    Found {
+                        kind: EntityKind::Credential,
+                        start: chain.start() + p.start(),
+                        end: chain.start() + p.end(),
+                        value: p.as_str().to_string(),
+                        evidence: "key split across concatenated literals",
+                    },
+                    &mut found,
+                );
+            }
+        }
+    }
+
+    for m in BASE64_RUN.find_iter(text) {
+        if decode_base64(m.as_str()).is_some_and(|d| is_shaped_key(&d)) {
+            claim(
+                Found {
+                    kind: EntityKind::Credential,
+                    start: m.start(),
+                    end: m.end(),
+                    value: m.as_str().to_string(),
+                    evidence: "base64 encoding of a known key shape",
+                },
+                &mut found,
+            );
+        }
+    }
+
     for caps in CONNECTION.captures_iter(text) {
         let value = caps.get(1).unwrap();
         if plausible(value.as_str()) {
@@ -278,10 +406,15 @@ pub fn scan_with(text: &str, custom: &[Custom]) -> Vec<Found> {
 
     // Named patterns: group 1 is the name, group 2 the value. Order is strongest evidence
     // first, and `claim` keeps the first match for any span.
-    let named: [(&Regex, &'static str, fn(&str) -> bool); 3] = [
+    let named: [(&Regex, &'static str, fn(&str) -> bool); 8] = [
         (&ASSIGNED, "assigned to a secret-named field", plausible),
         (&KEY_VALUE, "secret-named key=value parameter", plausible),
+        (&NETRC, "netrc password", plausible),
+        (&XML_ELEMENT, "value of a secret-named xml element", plausible_unquoted),
         (&UNQUOTED, "unquoted value of a secret-named setting", plausible_unquoted),
+        (&FLAG, "value of a secret-named command-line flag", plausible_unquoted),
+        (&INLINE, "secret-named NAME=value in a command", plausible_unquoted),
+        (&HEADER, "value of a secret-named header", plausible_unquoted),
     ];
     for (re, evidence, accept) in named {
         for caps in re.captures_iter(text) {
@@ -427,6 +560,52 @@ fn main() {
     #[test]
     fn an_invalid_owner_pattern_is_an_error_at_load_time() {
         assert!(Custom::new("broken", EntityKind::Credential, "([unclosed").is_err());
+    }
+
+    #[test]
+    fn command_lines_xml_and_netrc_give_up_their_secrets() {
+        let src = "\
+docker run -e DB_PASSWORD=Fq4Wd8Zm2Lp6 app
+mysqldump --password=Kc3Vb7Nx1Rt5 orders
+<password>Hg2Jk6Lm0Qw4</password>
+machine example.com login ops password Ty5Ui9Op3As7
+";
+        assert_eq!(values(src), vec!["Fq4Wd8Zm2Lp6", "Kc3Vb7Nx1Rt5", "Hg2Jk6Lm0Qw4", "Ty5Ui9Op3As7"]);
+    }
+
+    #[test]
+    fn a_keyword_argument_naming_a_variable_is_not_a_secret() {
+        // An inline `password=` is a secret on a command line and a variable in a call.
+        assert!(values("conn = connect(host, password=db_pass2)").is_empty());
+        assert!(values("login(user, token=tok3n_value, retry=3)").is_empty());
+    }
+
+    #[test]
+    fn version_strings_are_not_secrets() {
+        let src = "\"jsonwebtoken\": \"^9.0.2\",\n\"passport-jwt\": \"4.0.1-beta.2\"\ntoken_lib = \">=2.31.0\"";
+        assert!(values(src).is_empty(), "found: {:?}", values(src));
+    }
+
+    #[test]
+    fn a_key_wrapped_in_base64_or_split_across_literals_is_still_found() {
+        // Assembled so repository scanners do not read the test data as a live key.
+        let key = concat!("sk", "-live-", "4f8a2bd91c7e5506");
+        let encoded = "c2stbGl2ZS00ZjhhMmJkOTFjN2U1NTA2";
+        assert_eq!(decode_base64(encoded).as_deref(), Some(key));
+        assert_eq!(values(&format!("blob = \"{encoded}\"")), vec![encoded]);
+
+        let split = format!("key = \"{}\" +\n  \"{}\"", &key[..12], &key[12..]);
+        assert_eq!(values(&split), vec![&key[..12], &key[12..]]);
+    }
+
+    #[test]
+    fn ordinary_base64_and_concatenation_are_left_alone() {
+        let src = "\
+msg = \"hello, \" + name + \"!\"
+path = \"/usr/\" + \"local\"
+\"integrity\": \"sha512-Tm9wZS1ub3QtYS1rZXkgYnV0IGEgaGFzaA==\"
+";
+        assert!(values(src).is_empty(), "found: {:?}", values(src));
     }
 
     #[test]

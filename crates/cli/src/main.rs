@@ -1271,7 +1271,7 @@ fn bench() {
 ");
     print!("{}", render(&run(&load(CORPUS).unwrap_or_else(|e| fail(e)))));
     println!("
-held-out — written after tuning and never tuned against: the honest estimate
+held-out — written before the latest fixes and never tuned against: the honest estimate
 ");
     print!("{}", render(&run(&load(HOLDOUT).unwrap_or_else(|e| fail(e)))));
 }

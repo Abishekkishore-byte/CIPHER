@@ -1,6 +1,6 @@
 //! The detector's measured quality, pinned so it cannot quietly regress.
 //!
-//! The floors are the values measured when they were set (2026-09-22), not targets. Raising
+//! The floors are the values measured when they were last set (2026-10-20), not targets. Raising
 //! one is fine after an improvement; lowering one needs a reason in the commit that does it.
 //! The held-out floors guard against regression only — the held-out cases must not be used to
 //! tune the detector, or they stop measuring anything.
@@ -11,7 +11,7 @@ use cipher_core::bench::{load, render, run, CORPUS, HOLDOUT};
 fn the_tuning_corpus_holds_its_measured_recall_with_no_false_alarms() {
     let report = run(&load(CORPUS).unwrap());
     let recall = report.total.recall().unwrap();
-    assert!(recall >= 0.88, "recall fell to {recall:.3}\n{}", render(&report));
+    assert!(recall >= 0.96, "recall fell to {recall:.3}\n{}", render(&report));
     let negatives = report
         .categories
         .iter()
@@ -36,20 +36,21 @@ fn every_non_hard_category_is_fully_recalled() {
 fn the_held_out_set_does_not_regress() {
     let report = run(&load(HOLDOUT).unwrap());
     let recall = report.total.recall().unwrap();
-    assert!(recall >= 0.64, "held-out recall fell to {recall:.3}\n{}", render(&report));
-    assert!(
-        report.total.false_positives <= 1,
-        "held-out false alarms rose to {}\n{}",
+    assert!(recall >= 0.77, "held-out recall fell to {recall:.3}\n{}", render(&report));
+    assert_eq!(
         report.total.false_positives,
+        0,
+        "a held-out negative was flagged\n{}",
         render(&report)
     );
 }
 
 #[test]
 fn the_hard_cases_are_reported_as_misses_not_dropped() {
-    // If a change starts catching one of these, great — update this test and the docs. What
-    // must not happen is the category vanishing from the score.
+    // If a change starts catching one of these, great — move it to a category it is now fully
+    // recalled in, and update this count and the docs. What must not happen is the category
+    // vanishing from the score.
     let report = run(&load(CORPUS).unwrap());
     let hard = report.categories.iter().find(|(c, _)| c == "hard").expect("hard category");
-    assert_eq!(hard.1.cases, 4);
+    assert_eq!(hard.1.cases, 2);
 }

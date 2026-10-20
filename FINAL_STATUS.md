@@ -449,11 +449,59 @@ required a rule for names that describe a secret (`_url`, `_file`, `_ttl`, `_fie
 Unquoted values must mix letters and digits and not read as code, so `password = get_password()`
 and `token = self.token` stay clean.
 
-Known misses, left as misses: base64-encoded and split-across-lines secrets, shapeless values
-in innocently named variables, secrets in comments (tuning `hard`); XML `<password>` elements,
-`docker run -e`, `--password=` CLI flags, `.netrc`, GitLab tokens inside a header string
-(held-out). Known false alarm: a dependency named like a keyword (`"jsonwebtoken": "^9.0.2"`).
-Throughput ≈ 19–27 MB/s (release) on these corpora.
+The misses and the one false alarm this phase left are fixed in round 2 below.
+
+### Round 2: the known misses (2026-10-20)
+
+Method, in commit order:
+1. `0ad97c8`: a **new** held-out set (31 secrets, 16 negatives) was written and scored against
+   the unchanged detector before any detector code was touched.
+2. The first held-out set had now been used to choose the fixes, so it stopped being a
+   held-out set. It moved into the tuning corpus as `formats` plus negatives.
+3. The fixes were made against the tuning corpus only, and the new held-out set was scored
+   once afterwards.
+
+| set | cases | precision | recall |
+|---|---|---|---|
+| tuning corpus, after round 2 (now includes the old held-out set) | 97 | 100% | 96.5% |
+| **new held-out, before** round 2 | 47 | 100% | 71.0% |
+| **new held-out, after** round 2 | 47 | **100%** | **77.4%** |
+
+Fixed:
+- XML `<password>` elements.
+- `--password=` / `--token …` flags.
+- `NAME=value` inside a command (`docker run -e`, `env`, libpq strings). It must end at a word
+  boundary, so `connect(host, password=db_pass2)` stays clean.
+- `.netrc` entries, keyed on `machine`.
+- GitLab `glpat-` tokens.
+- Secret-named HTTP headers (`PRIVATE-TOKEN:`, `X-API-Key:`).
+- Version strings no longer count as values, which fixes the `"jsonwebtoken": "^9.0.2"` false
+  alarm.
+- Two of the four `hard` cases:
+  - a base64 blob is decoded, and flagged only when the whole decoded string is a known key
+    shape;
+  - a key split across `"…" + "…"` is joined, and every piece is protected when the join is a
+    known key shape.
+
+**A caveat on the held-out gain.** The "before" run printed the new set's misses, so they were
+seen before the fixes were written. No rule was written for any of them. The two that are now
+caught (`X-API-Key` header, libpq `password=`) were picked up by the header and inline rules,
+which were written for the tuning cases `ho-gitlab-header` and `ho-docker-run`. Read +6 points
+as an upper bound on what was learned, not a clean blind number. The next round needs a third
+held-out set.
+
+Still missed, left as misses:
+- Tuning `hard`: a shapeless value in an innocently named variable, and a value in a comment.
+  Both need entropy and context judgement that the current rules cannot make without false
+  alarms.
+- Held-out:
+  - short flags (`curl -u user:pass`, `sshpass -p`, `redis-cli -a`);
+  - webhook tokens in URL paths (Discord, Slack);
+  - Vault `hvs.` tokens;
+  - setter calls (`setPassword("…")`).
+
+Throughput fell from ≈ 29 to ≈ 19 MB/s (release, same held-out corpus) with the eight extra
+passes. For a harness that scans files on read, that is still fast.
 
 The flagship claim is proven by
 `tools/tests/end_to_end.rs::the_model_fixes_a_file_it_was_never_allowed_to_read_the_secret_of`:

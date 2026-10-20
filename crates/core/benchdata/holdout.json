@@ -1,29 +1,349 @@
 {
-  "about": "Held-out cases, written after the detector was tuned on secrets.json and scored once, without tuning against them afterwards. Their score is the honest estimate of how the detector does on shapes it was not fitted to. Same '§' convention as secrets.json. Cases that are later used to improve the detector must move to secrets.json, and new held-out cases must replace them.",
-  "cases": [
-    {"id": "ho-terraform", "category": "holdout", "text": "resource \"aws_db_instance\" \"main\" {\n  username = \"app\"\n  password = \"Qn4Wm8Ez2Rx6Ty\"\n}", "secrets": ["Qn4Wm8Ez2Rx6Ty"]},
-    {"id": "ho-java-properties", "category": "holdout", "text": "spring.datasource.url=jdbc:postgresql://db/orders\nspring.datasource.password=Kp3Lm7Nq1Rs5", "secrets": ["Kp3Lm7Nq1Rs5"]},
-    {"id": "ho-xml", "category": "holdout", "text": "<datasource>\n  <user>app</user>\n  <password>Vt6Yu2Io8Pa4Sd</password>\n</datasource>", "secrets": ["Vt6Yu2Io8Pa4Sd"]},
-    {"id": "ho-docker-run", "category": "holdout", "text": "docker run -d -e MYSQL_ROOT_PASSWORD=Fg5Hj9Kl3Zx7 -p 3306:3306 mysql:8", "secrets": ["Fg5Hj9Kl3Zx7"]},
-    {"id": "ho-cli-flag", "category": "holdout", "text": "mysqldump --user=backup --password=Cv8Bn2Mq6Wr4 orders > dump.sql", "secrets": ["Cv8Bn2Mq6Wr4"]},
-    {"id": "ho-python-dict", "category": "holdout", "text": "creds = {\"user\": \"svc\", \"password\": \"Er7Ty1Ui5Op9\"}", "secrets": ["Er7Ty1Ui5Op9"]},
-    {"id": "ho-sqlserver", "category": "holdout", "text": "Server=db01;Database=orders;User Id=sa;Password=Mn3Bv7Cx1Za5;", "secrets": ["Mn3Bv7Cx1Za5"]},
-    {"id": "ho-netrc", "category": "holdout", "text": "machine api.heroku.com\n  login ops@example.com\n  password Qw2Er6Ty0Ui4", "secrets": ["Qw2Er6Ty0Ui4"]},
-    {"id": "ho-aws-credentials", "category": "holdout", "text": "[default]\naws_access_key_id=AKIA§5H3KQ7XWM2PLNR8T\naws_secret_access_key=Ab3Cd7Ef1Gh5Ij9Kl3Mn7Op1Qr5St9Uv3Wx7Yz1", "secrets": ["AKIA§5H3KQ7XWM2PLNR8T", "Ab3Cd7Ef1Gh5Ij9Kl3Mn7Op1Qr5St9Uv3Wx7Yz1"]},
-    {"id": "ho-gitlab-header", "category": "holdout", "text": "curl --header \"PRIVATE-TOKEN: gl§pat-Ab12Cd34Ef56Gh78Ij90\" https://gitlab.example.com/api/v4/projects", "secrets": ["gl§pat-Ab12Cd34Ef56Gh78Ij90"]},
-    {"id": "ho-twilio", "category": "holdout", "text": "TWILIO_API_KEY = \"SK0f1e2d3c4b5a69788796a5b4c3d2e1f0\"", "secrets": ["SK0f1e2d3c4b5a69788796a5b4c3d2e1f0"]},
-    {"id": "ho-basic-header", "category": "holdout", "text": "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "secrets": ["dXNlcjpwYXNzd29yZDEyMw=="]},
-    {"id": "ho-ruby-symbol", "category": "holdout", "text": "Stripe.api_key = ENV.fetch(\"STRIPE_KEY\")\nclient = Client.new(api_token: \"Lk9Jh5Gf1Ds7\")", "secrets": ["Lk9Jh5Gf1Ds7"]},
-
-    {"id": "ho-neg-template", "category": "holdout-negative", "text": "password_confirmation: \"{{ password }}\"", "secrets": []},
-    {"id": "ho-neg-docs", "category": "holdout-negative", "text": "Set `API_KEY` to the key shown on your dashboard, then run `make deploy`.", "secrets": []},
-    {"id": "ho-neg-env-default", "category": "holdout-negative", "text": "SECRET_KEY = os.environ.get(\"SECRET_KEY\", \"dev-only\")", "secrets": []},
-    {"id": "ho-neg-go-tag", "category": "holdout-negative", "text": "type User struct {\n\tPassword string `json:\"password\"`\n}", "secrets": []},
-    {"id": "ho-neg-sql", "category": "holdout-negative", "text": "SELECT password_hash FROM users WHERE reset_token = $1", "secrets": []},
-    {"id": "ho-neg-log", "category": "holdout-negative", "text": "2026-09-01T10:00:00Z INFO token refresh ok for user 42", "secrets": []},
-    {"id": "ho-neg-package-json", "category": "holdout-negative", "text": "\"dependencies\": {\n  \"jsonwebtoken\": \"^9.0.2\",\n  \"passport-local\": \"1.0.0\"\n}", "secrets": []},
-    {"id": "ho-neg-yaml-bool", "category": "holdout-negative", "text": "auth: true\ntoken_auth: enabled", "secrets": []},
-    {"id": "ho-neg-css-var", "category": "holdout-negative", "text": ":root { --token-spacing: 16px; --secret-panel-width: 320px; }", "secrets": []},
-    {"id": "ho-neg-test-assert", "category": "holdout-negative", "text": "assert response.json()[\"token\"] is not None\nexpect(token).toHaveLength(32)", "secrets": []}
-  ]
+ "about": "Second held-out set, written 2026-10-20 before the detector was changed in that round, and committed on its own so the order is in the history. Scored once before the change and once after; not tuned against. Same '§' convention as secrets.json. Cases later used to improve the detector must move to secrets.json, and new held-out cases must replace them.",
+ "cases": [
+  {
+   "id": "h2-k8s-stringdata",
+   "category": "holdout",
+   "text": "kind: Secret\nstringData:\n  DB_PASSWORD: \"Zr4Tw8Yq2Ue6\"",
+   "secrets": [
+    "Zr4Tw8Yq2Ue6"
+   ]
+  },
+  {
+   "id": "h2-k8s-data-base64",
+   "category": "holdout",
+   "text": "kind: Secret\ndata:\n  password: UXc5RXI1VHk3VWk=",
+   "secrets": [
+    "UXc5RXI1VHk3VWk="
+   ]
+  },
+  {
+   "id": "h2-npmrc",
+   "category": "holdout",
+   "text": "//registry.npmjs.org/:_authToken=npm§_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+   "secrets": [
+    "npm§_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+   ]
+  },
+  {
+   "id": "h2-pip-conf",
+   "category": "holdout",
+   "text": "[global]\nextra-index-url = https://deploy:Hy6Gt2Fr8De4@pypi.internal.example.com/simple",
+   "secrets": [
+    "Hy6Gt2Fr8De4"
+   ]
+  },
+  {
+   "id": "h2-git-credentials",
+   "category": "holdout",
+   "text": "https://ops:gh§p_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3@github.com",
+   "secrets": [
+    "gh§p_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3"
+   ]
+  },
+  {
+   "id": "h2-curl-user",
+   "category": "holdout",
+   "text": "curl -u admin:Jk7Lm3Nb9Vc5 https://api.example.com/v1/jobs",
+   "secrets": [
+    "Jk7Lm3Nb9Vc5"
+   ]
+  },
+  {
+   "id": "h2-x-api-key-header",
+   "category": "holdout",
+   "text": "curl -H \"X-API-Key: 7f3e9a1c5b2d8e4f6a0c3b7d9e1f5a2c\" https://api.example.com",
+   "secrets": [
+    "7f3e9a1c5b2d8e4f6a0c3b7d9e1f5a2c"
+   ]
+  },
+  {
+   "id": "h2-azure-storage",
+   "category": "holdout",
+   "text": "DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg==;EndpointSuffix=core.windows.net",
+   "secrets": [
+    "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg=="
+   ]
+  },
+  {
+   "id": "h2-anthropic-env",
+   "category": "holdout",
+   "text": "ANTHROPIC_API_KEY=sk§-ant-api03-Xy7Zw6Vu5Ts4Rq3Po2Nm1Lk0Jh9Gf8",
+   "secrets": [
+    "sk§-ant-api03-Xy7Zw6Vu5Ts4Rq3Po2Nm1Lk0Jh9Gf8"
+   ]
+  },
+  {
+   "id": "h2-huggingface-env",
+   "category": "holdout",
+   "text": "HF_TOKEN=hf§_AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+   "secrets": [
+    "hf§_AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+   ]
+  },
+  {
+   "id": "h2-telegram-bot",
+   "category": "holdout",
+   "text": "bot = Bot(token=\"7123456789:AAHk3Lm9Qw2Er8Ty4Ui6Op0As5Df1Gh7Jk\")",
+   "secrets": [
+    "7123456789:AAHk3Lm9Qw2Er8Ty4Ui6Op0As5Df1Gh7Jk"
+   ]
+  },
+  {
+   "id": "h2-discord-webhook",
+   "category": "holdout",
+   "text": "WEBHOOK = 'https://discord.com/api/webhooks/1234567890123/Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7'",
+   "secrets": [
+    "Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7"
+   ]
+  },
+  {
+   "id": "h2-slack-webhook",
+   "category": "holdout",
+   "text": "notify_url: https://hooks.slack.com/services/T§0123ABCD/B0456EFGH/xY7zA1bC2dE3fG4hI5jK6lM7",
+   "secrets": [
+    "xY7zA1bC2dE3fG4hI5jK6lM7"
+   ]
+  },
+  {
+   "id": "h2-vault-token",
+   "category": "holdout",
+   "text": "VAULT_TOKEN=hvs§.CAESIJ8xQ2wE4rT6yU8iO0pA3sD5fG7hJ9k",
+   "secrets": [
+    "hvs§.CAESIJ8xQ2wE4rT6yU8iO0pA3sD5fG7hJ9k"
+   ]
+  },
+  {
+   "id": "h2-powershell-env",
+   "category": "holdout",
+   "text": "$env:DB_PASSWORD = \"Ws3Ed7Rf1Tg5\"",
+   "secrets": [
+    "Ws3Ed7Rf1Tg5"
+   ]
+  },
+  {
+   "id": "h2-csharp-connstr",
+   "category": "holdout",
+   "text": "var cs = \"Server=tcp:db.example.com;Database=app;User ID=app;Password=Pl9Ok8Ij7Uh6;\";",
+   "secrets": [
+    "Pl9Ok8Ij7Uh6"
+   ]
+  },
+  {
+   "id": "h2-mongodb-srv",
+   "category": "holdout",
+   "text": "MONGO_URI=mongodb+srv://app:Qa1Ws2Ed3Rf4@cluster0.example.mongodb.net/prod",
+   "secrets": [
+    "Qa1Ws2Ed3Rf4"
+   ]
+  },
+  {
+   "id": "h2-js-object",
+   "category": "holdout",
+   "text": "const config = { clientSecret: 'Yh6Tg5Rf4Ed3Ws2' };",
+   "secrets": [
+    "Yh6Tg5Rf4Ed3Ws2"
+   ]
+  },
+  {
+   "id": "h2-gcp-service-account",
+   "category": "holdout",
+   "text": "{\"type\": \"service_account\", \"private_key\": \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\n-----END PRIVATE KEY-----\\n\"}",
+   "secrets": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+   ]
+  },
+  {
+   "id": "h2-ini-section",
+   "category": "holdout",
+   "text": "[smtp]\nhost = mail.example.com\npassword = Mk8Nj7Bh6Vg5",
+   "secrets": [
+    "Mk8Nj7Bh6Vg5"
+   ]
+  },
+  {
+   "id": "h2-compose-env-map",
+   "category": "holdout",
+   "text": "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: Rt5Yh7Uj9Ik1",
+   "secrets": [
+    "Rt5Yh7Uj9Ik1"
+   ]
+  },
+  {
+   "id": "h2-actions-literal",
+   "category": "holdout",
+   "text": "      - run: ./deploy.sh --token gh§p_Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0Ed9Cb8",
+   "secrets": [
+    "gh§p_Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Jh1Gf0Ed9Cb8"
+   ]
+  },
+  {
+   "id": "h2-libpq-keywords",
+   "category": "holdout",
+   "text": "psql \"host=db user=app password=Bv4Nm8Qw2Er6 dbname=orders\"",
+   "secrets": [
+    "Bv4Nm8Qw2Er6"
+   ]
+  },
+  {
+   "id": "h2-sshpass",
+   "category": "holdout",
+   "text": "sshpass -p 'Zx9Cv8Bn7Mm6' ssh deploy@10.0.0.4",
+   "secrets": [
+    "Zx9Cv8Bn7Mm6"
+   ]
+  },
+  {
+   "id": "h2-jdbc-param",
+   "category": "holdout",
+   "text": "jdbc:mysql://db:3306/app?user=app&password=Lp0Ko9Ji8Hu7",
+   "secrets": [
+    "Lp0Ko9Ji8Hu7"
+   ]
+  },
+  {
+   "id": "h2-java-setter",
+   "category": "holdout",
+   "text": "dataSource.setPassword(\"Qw3Er4Ty5Ui6\");",
+   "secrets": [
+    "Qw3Er4Ty5Ui6"
+   ]
+  },
+  {
+   "id": "h2-go-const",
+   "category": "holdout",
+   "text": "const apiKey = \"b3f9a7c1e5d2f8a4c6b0e9d3\"",
+   "secrets": [
+    "b3f9a7c1e5d2f8a4c6b0e9d3"
+   ]
+  },
+  {
+   "id": "h2-yaml-nested-token",
+   "category": "holdout",
+   "text": "github:\n  owner: acme\n  token: gh§p_Qa2Ws3Ed4Rf5Tg6Yh7Uj8Ik9Ol0Pp1Aa2Ss3",
+   "secrets": [
+    "gh§p_Qa2Ws3Ed4Rf5Tg6Yh7Uj8Ik9Ol0Pp1Aa2Ss3"
+   ]
+  },
+  {
+   "id": "h2-export-single-quoted",
+   "category": "holdout",
+   "text": "export STRIPE_SECRET='rk§_live_Ab12Cd34Ef56Gh78Ij90Kl12'",
+   "secrets": [
+    "rk§_live_Ab12Cd34Ef56Gh78Ij90Kl12"
+   ]
+  },
+  {
+   "id": "h2-sendgrid-in-code",
+   "category": "holdout",
+   "text": "sg = SendGridAPIClient(\"SG§.Ab1Cd2Ef3Gh4Ij5Kl6Mn7.Op8Qr9St0Uv1Wx2Yz3Ab4Cd5Ef6\")",
+   "secrets": [
+    "SG§.Ab1Cd2Ef3Gh4Ij5Kl6Mn7.Op8Qr9St0Uv1Wx2Yz3Ab4Cd5Ef6"
+   ]
+  },
+  {
+   "id": "h2-redis-cli",
+   "category": "holdout",
+   "text": "redis-cli -h cache.internal -a Nh6Bg5Vf4Cd3 PING",
+   "secrets": [
+    "Nh6Bg5Vf4Cd3"
+   ]
+  },
+  {
+   "id": "h2-neg-getpass",
+   "category": "holdout-negative",
+   "text": "password = getpass.getpass(\"Password: \")",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-tokenizer",
+   "category": "holdout-negative",
+   "text": "\"tokenizer\": \"bert-base-uncased\"",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-expiry",
+   "category": "holdout-negative",
+   "text": "TOKEN_EXPIRY_SECONDS=3600",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-html-input",
+   "category": "holdout-negative",
+   "text": "<input type=\"password\" name=\"password\" placeholder=\"Enter password\">",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-config-lookup",
+   "category": "holdout-negative",
+   "text": "api_key = config[\"api_key\"]",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-comment-policy",
+   "category": "holdout-negative",
+   "text": "# Rotate the API key every 90 days.",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-santa",
+   "category": "holdout-negative",
+   "text": "secret_santa_budget: 25",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-min-length",
+   "category": "holdout-negative",
+   "text": "const PASSWORD_MIN_LENGTH = 12;",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-bearer-var",
+   "category": "holdout-negative",
+   "text": "Authorization: Bearer ${ACCESS_TOKEN}",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-subshell",
+   "category": "holdout-negative",
+   "text": "export GITHUB_TOKEN=$(gh auth token)",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-reset-url",
+   "category": "holdout-negative",
+   "text": "password_reset_url: https://example.com/reset",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-compare",
+   "category": "holdout-negative",
+   "text": "if user.password == hashed:\n    return token",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-jwt-decode",
+   "category": "holdout-negative",
+   "text": "claims = jwt.decode(token, key, algorithms=[\"RS256\"])",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-lockfile-integrity",
+   "category": "holdout-negative",
+   "text": "\"integrity\": \"sha512-Tm9wZS1ub3QtYS1rZXkgYnV0IGEgaGFzaA==\",",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-git-sha",
+   "category": "holdout-negative",
+   "text": "commit 3f9a7c1e5d2f8a4c6b0e9d3a7f1c5e2b8d4a6c0e",
+   "secrets": []
+  },
+  {
+   "id": "h2-neg-uuid",
+   "category": "holdout-negative",
+   "text": "request_id: 9f1c2e4a-6b8d-4f0a-9c3e-5b7d1f2a4c6e",
+   "secrets": []
+  }
+ ]
 }
