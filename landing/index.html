@@ -39,20 +39,50 @@
   <section class="hero" id="top">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="pill">v0.3.0</span> A desktop app for Windows · runs on your machine</p>
-        <h1>An AI agent that <span class="grad">never sees your secrets.</span></h1>
-        <p class="lede">CIPHER sits between your files and any model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code> — and become real again only on the way to disk, for a tool you approved.</p>
-        <div class="cta-row">
-          <a class="btn btn-primary btn-lg" href="/download?get=installer">
+        <a class="eyebrow" href="/download"><span class="pill">v0.3.0</span> New: the desktop app for Windows <span aria-hidden="true">→</span></a>
+        <h1>An AI agent that never sees <span class="grad">your secrets.</span></h1>
+        <p class="lede">CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code>, and turn back into real values only on the way to disk, for a tool you approved.</p>
+        <div class="cta-row hero-cta">
+          <a class="btn btn-primary btn-lg" id="hero-download" href="/download?get=installer">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10.5 4.4v7H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21V12.5h-9.5zm0-15.6v7.3H21V3z"/></svg>
             Download for Windows
           </a>
-          <a class="btn btn-ghost btn-lg" href="#demo">Try it in your browser</a>
+          <a class="btn btn-ghost btn-lg" id="hero-try" href="#demo">Try it in your browser</a>
         </div>
-        <p class="fine">Free · 5.7 MB · installs for you only, no admin rights · the built-in demo needs no AI and no API key</p>
+        <p class="fine" id="hero-fine">Free · 5.7 MB · Windows 10 and 11 · no admin rights</p>
+        <ul class="proof" aria-label="At a glance">
+          <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span><b>Runs on your PC</b>listens on 127.0.0.1 only</span></li>
+          <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m9 12 2.2 2.2L15.5 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>Asks before acting</b>every edit waits for you</span></li>
+          <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span><b>Any model</b>Ollama, OpenAI or Anthropic</span></li>
+        </ul>
       </div>
-      <figure class="hero-shot">
-        <img src="/img/approval.webp" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093">
+
+      <figure class="hero-visual">
+        <div class="hv-window" id="hv-window" data-view="model">
+          <div class="hv-head">
+            <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+            <span class="hv-file">config.py</span>
+            <div class="hv-tabs" role="tablist" aria-label="Which view of the file">
+              <button type="button" role="tab" id="hv-disk" aria-selected="false">On your disk</button>
+              <button type="button" role="tab" id="hv-model" aria-selected="true">What the model sees</button>
+            </div>
+          </div>
+<pre class="hv-code"><code><span class="c"># Settings for the orders service.</span>
+API_KEY = <span class="s">"</span><span class="sv" data-real="sk-live-64b5ff45e7cc…" data-ref="CREDENTIAL_01">CREDENTIAL_01</span><span class="s">"</span>
+DATABASE_URL = <span class="s">"postgres://orders:</span><span class="sv" data-real="5efc85d1a2…" data-ref="CREDENTIAL_02">CREDENTIAL_02</span><span class="s">@db.internal/orders"</span>
+TIMEOUT = <span class="n">60</span>
+</code></pre>
+          <div class="hv-foot" id="hv-foot" aria-live="polite">
+            <span class="hv-badge model">Sent to the model: 0 raw secrets</span>
+            <span class="hv-badge disk">Real values stay in your file and CIPHER's local vault</span>
+          </div>
+        </div>
+        <ol class="hv-flow" aria-label="Where values go">
+          <li><b>Your files</b><span>real values</span></li>
+          <li class="hv-core"><b>CIPHER</b><span>vault · rights · approvals</span></li>
+          <li><b>Any model</b><span>references only</span></li>
+        </ol>
+        <figcaption class="sr-only">The same config.py two ways: on disk it holds a real API key and database password; the model is shown CREDENTIAL_01 and CREDENTIAL_02 instead.</figcaption>
       </figure>
     </div>
   </section>
@@ -163,6 +193,10 @@ TIMEOUT = <span class="n">60</span>
     <div class="wrap">
       <p class="kicker">The app</p>
       <h2 id="product-title">A desktop app, not a terminal</h2>
+      <figure class="shot-wide">
+        <img src="/img/approval.webp" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093" loading="lazy">
+        <figcaption><b>Nothing changes without you.</b> Before the agent writes a file, CIPHER shows exactly what the model wrote, with your secrets still as references, and waits for <i>Allow once</i>, <i>Allow for this session</i> or <i>Deny</i>.</figcaption>
+      </figure>
       <div class="shots">
         <figure>
           <img src="/img/welcome-small.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 900px) 100vw, 560px" alt="The CIPHER welcome screen: Try the demo, Open a project folder with a model choice, and recent projects." width="825" height="546" loading="lazy">

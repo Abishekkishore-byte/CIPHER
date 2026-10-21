@@ -107,3 +107,65 @@ if (os) {
     h("a", { href: "#demo" }, "try the engine in your browser"), ".");
   note.hidden = false;
 }
+
+// The hero's file flips between what is on disk and what the model is shown. Motion is
+// decoration: with reduced motion the tabs still work, and the values simply swap.
+const win = $("hv-window");
+if (win) {
+  const tabs = { disk: $("hv-disk"), model: $("hv-model") };
+  const values = [...win.querySelectorAll(".sv")];
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const GLYPHS = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789abcdef";
+  const timers = new Map();
+  let view = "model";
+  let auto = !still;
+
+  const scramble = (el, target) => {
+    clearInterval(timers.get(el));
+    if (still) { el.textContent = target; return; }
+    let frame = 0;
+    const frames = 16;
+    timers.set(el, setInterval(() => {
+      frame += 1;
+      const settled = Math.floor((frame / frames) * target.length);
+      let out = target.slice(0, settled);
+      for (let i = settled; i < target.length; i++) out += target[i] === "…" ? "…" : GLYPHS[Math.floor(Math.random() * GLYPHS.length)];
+      el.textContent = out;
+      if (frame >= frames) { clearInterval(timers.get(el)); el.textContent = target; }
+    }, 30));
+  };
+
+  const show = (next) => {
+    view = next;
+    win.dataset.view = next;
+    for (const [name, tab] of Object.entries(tabs)) tab.setAttribute("aria-selected", String(name === next));
+    for (const el of values) scramble(el, next === "disk" ? el.dataset.real : el.dataset.ref);
+  };
+
+  for (const [name, tab] of Object.entries(tabs)) {
+    tab.addEventListener("click", () => { auto = false; show(name); });
+  }
+  win.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { auto = false; show(view === "model" ? "disk" : "model"); tabs[view].focus(); }
+  });
+
+  if (auto) {
+    // Open on the real file, then show what CIPHER hands the model, and keep alternating.
+    show("disk");
+    let paused = false;
+    win.addEventListener("mouseenter", () => { paused = true; });
+    win.addEventListener("mouseleave", () => { paused = false; });
+    setTimeout(() => { if (auto) show("model"); }, 1600);
+    setInterval(() => { if (auto && !paused && !document.hidden) show(view === "model" ? "disk" : "model"); }, 4200);
+  }
+}
+
+// Visitors not on Windows are pointed at what they can use here and now.
+if (os) {
+  const download = $("hero-download");
+  const tryIt = $("hero-try");
+  download.classList.replace("btn-primary", "btn-ghost");
+  tryIt.classList.replace("btn-ghost", "btn-primary");
+  tryIt.after(download);
+  $("hero-fine").textContent = `CIPHER is for Windows 10 and 11. On ${os}, try its engine right here in your browser.`;
+}
