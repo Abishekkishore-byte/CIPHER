@@ -215,17 +215,103 @@ TIMEOUT = <span class="n">60</span>
     <div class="wrap">
       <p class="kicker">Features</p>
       <h2 id="features-title">Rights for every piece of information</h2>
-      <div class="feature-grid">
-        <article><h3>Rights passports</h3><p>Each protected value carries its rights: which tools may act on it, for which purpose, how many times, until when.</p></article>
-        <article><h3>Sealed intent</h3><p>Seal a session to what you asked for. A tool outside it is refused before the gate — even if someone approves it.</p></article>
-        <article><h3>Asks before acting</h3><p>Anything that changes your project waits for <em>Allow once</em>, <em>Allow for this session</em> or <em>Deny</em>, showing exactly what the model wrote.</p></article>
-        <article><h3>Never-read files</h3><p>Mark <code>.env</code>, keys and folders as never read: off-limits to every route — reading, search, the shell, git.</p></article>
-        <article><h3>Prompt-injection fencing</h3><p>Content from files and tools is fenced as data. Text that tries to give the agent orders is flagged, not obeyed.</p></article>
-        <article><h3>Revocation that sticks</h3><p>Revoke a value and nothing can restore it — not re-reading the file, not a restart.</p></article>
-        <article><h3>Tamper-evident receipts</h3><p>Every decision is chained with SHA-256. Edit a saved trail and CIPHER shows exactly where.</p></article>
-        <article><h3>Encrypted sessions</h3><p>Conversations are sealed at rest with XChaCha20-Poly1305 under a key outside the project, with an optional passphrase.</p></article>
-        <article><h3>Any model</h3><p>Ollama on your machine, OpenAI or Anthropic. A remote model only ever receives references — CIPHER refuses to send anything else.</p></article>
-        <article><h3>Tools, MCP and an API</h3><p>Files, search, git and a shell confined to the project; third-party MCP tools behind the same gate; a local API with Python and Node clients.</p></article>
+      <p class="sub">Every secret CIPHER protects carries its own rules. Every action is checked against them, and every decision is written down in a record that shows if anyone has edited it.</p>
+
+      <div class="bento">
+        <!-- Rights passports -->
+        <article class="fx fx-wide s7">
+          <div class="fx-text">
+            <span class="fx-tag rights">Rights</span>
+            <h3>Rights passports</h3>
+            <p>Each protected value carries its own rights: which tools may act on it, for which purpose, how many times, and until when. When they run out, the value stays a reference.</p>
+          </div>
+          <div class="fx-art passport" aria-hidden="true">
+            <div class="pp-head"><span class="ref">CREDENTIAL_01</span><span class="pp-live">live</span></div>
+            <dl class="pp-rows">
+              <div><dt>May act on it</dt><dd><span class="chip">edit_file</span><span class="chip">write_file</span></dd></div>
+              <div><dt>Purpose</dt><dd><span class="chip">coding</span></dd></div>
+              <div><dt>Acts</dt><dd><span class="meter"><i class="m1"></i><i></i><i></i><i></i><i></i></span> 1 of 5 used</dd></div>
+              <div><dt>Expires</dt><dd>end of this session</dd></div>
+            </dl>
+          </div>
+        </article>
+
+        <!-- Sealed intent -->
+        <article class="fx s5">
+          <div class="fx-text">
+            <span class="fx-tag rights">Rights</span>
+            <h3>Sealed intent</h3>
+            <p>Seal a session to what you asked for. A tool outside it is refused before the gate, even if someone approves it.</p>
+          </div>
+          <div class="fx-art intent" aria-hidden="true">
+            <div class="in-row"><span class="in-k">intent</span><span class="chip strong">coding</span><span class="in-seal">sealed · 6f2a…c91e</span></div>
+            <div class="in-row"><span class="in-k">allowed</span><span class="chip ok">read_file</span><span class="chip ok">write_file</span><span class="chip ok">search</span></div>
+            <div class="in-row"><span class="in-k">forbidden</span><span class="chip no">git_commit</span></div>
+          </div>
+        </article>
+
+        <!-- Guardrails -->
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>Asks before acting</h3>
+          <p>Anything that changes your project waits for <em>Allow once</em>, <em>Allow for this session</em> or <em>Deny</em>, and shows exactly what the model wrote.</p>
+        </article>
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="m4 4 16 16"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>Never-read files</h3>
+          <p>Mark <code>.env</code>, keys and whole folders as never read. Every route to them is closed: reading, search, the shell and git.</p>
+        </article>
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h4M7 14h7"/><path d="m15 9 3 3-3 3"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>Prompt-injection fencing</h3>
+          <p>Text from files and tools is fenced off as data. Text that tries to give the agent orders is flagged, not obeyed.</p>
+        </article>
+
+        <!-- Receipts -->
+        <article class="fx fx-wide s6">
+          <div class="fx-text">
+            <span class="fx-tag evidence">Evidence</span>
+            <h3>Tamper-evident receipts</h3>
+            <p>Every decision is chained to the one before it with SHA-256. Edit a saved trail and <code>cipher audit verify</code> shows exactly where the chain breaks.</p>
+          </div>
+          <ol class="fx-art chain" aria-hidden="true">
+            <li><b>#1</b><span>read_file · allowed</span><code>a41c…07be</code></li>
+            <li><b>#2</b><span>write_file · approved</span><code>9d3e…b1f4</code></li>
+            <li class="broken"><b>#3</b><span>edited after the fact</span><code>chain broken</code></li>
+          </ol>
+        </article>
+        <article class="fx fx-icon s3">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 8.5 7 7"/></svg></span>
+          <span class="fx-tag rights">Rights</span>
+          <h3>Revocation that sticks</h3>
+          <p>Revoke a value and nothing can bring it back: not re-reading the file, not a restart.</p>
+        </article>
+        <article class="fx fx-icon s3">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><path d="M12 14.5v2"/></svg></span>
+          <span class="fx-tag evidence">Evidence</span>
+          <h3>Encrypted sessions</h3>
+          <p>Saved conversations are encrypted with XChaCha20-Poly1305 under a key kept outside the project, with an optional passphrase.</p>
+        </article>
+
+        <!-- Stack -->
+        <article class="fx fx-stack s12">
+          <div class="fx-text">
+            <span class="fx-tag stack">Works with your stack</span>
+            <h3>Any model, your tools, a local API</h3>
+            <p>Run a model on your machine with Ollama, or use OpenAI or Anthropic. A remote model only ever receives references, and CIPHER refuses to send it anything else. Files, search, git and a shell stay confined to the project. Third-party MCP tools go through the same gate. A local API comes with Python and Node clients.</p>
+          </div>
+          <ul class="stack-list" aria-label="Works with">
+            <li><b>Ollama</b><span>on your machine</span></li>
+            <li><b>OpenAI</b><span>references only</span></li>
+            <li><b>Anthropic</b><span>references only</span></li>
+            <li><b>MCP tools</b><span>behind the gate</span></li>
+            <li><b>Python</b><span>API client</span></li>
+            <li><b>Node</b><span>API client</span></li>
+          </ul>
+        </article>
       </div>
     </div>
   </section>
