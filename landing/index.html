@@ -209,20 +209,48 @@ TIMEOUT = <span class="sa-new">60</span></pre>
     <div class="wrap">
       <p class="kicker">The app</p>
       <h2 id="product-title">A desktop app, not a terminal</h2>
-      <figure class="shot-wide">
-        <img src="/img/approval.webp" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093" loading="lazy">
-        <figcaption><b>Nothing changes without you.</b> Before the agent writes a file, CIPHER shows exactly what the model wrote, with your secrets still as references, and waits for <i>Allow once</i>, <i>Allow for this session</i> or <i>Deny</i>.</figcaption>
-      </figure>
-      <div class="shots">
-        <figure>
-          <img src="/img/welcome-small.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 900px) 100vw, 560px" alt="The CIPHER welcome screen: Try the demo, Open a project folder with a model choice, and recent projects." width="825" height="546" loading="lazy">
-          <figcaption><b>Start in a minute.</b> Try the demo with no model and no key, or open any project folder and pick the model: on your machine with Ollama, or OpenAI or Anthropic.</figcaption>
-        </figure>
-        <figure>
-          <img src="/img/rights-small.webp" srcset="/img/rights-small.webp 825w, /img/rights.webp 1650w" sizes="(max-width: 900px) 100vw, 560px" alt="Values and rights: zero raw values sent to a model, the sealed intent with git_commit forbidden, and each protected value with its rights passport." width="825" height="546" loading="lazy">
-          <figcaption><b>See every value's rights.</b> Zero raw values sent to a model, the intent the session is held to, and who may act on each value, for what, and how many times.</figcaption>
-        </figure>
+      <p class="sub">Install it, open it, and watch the whole mechanism in the built-in demo, with no model and no key needed. Then point it at your own project.</p>
+
+      <div class="tour">
+        <div class="tour-tabs" role="tablist" aria-label="Tour of the app" aria-orientation="vertical">
+          <button type="button" role="tab" id="tour-tab-start" aria-controls="tour-start" aria-selected="true">
+            <span class="tour-n">1</span>
+            <span class="tour-copy"><b>Start in a minute</b><span>Try the demo with no model and no key, or open any project folder and pick a model: Ollama on your machine, OpenAI or Anthropic.</span></span>
+          </button>
+          <button type="button" role="tab" id="tour-tab-approve" aria-controls="tour-approve" aria-selected="false" tabindex="-1">
+            <span class="tour-n">2</span>
+            <span class="tour-copy"><b>Approve every change</b><span>Before the agent writes a file, you see exactly what the model wrote, with your secrets still as references, then choose <i>Allow once</i>, <i>Allow for this session</i> or <i>Deny</i>.</span></span>
+          </button>
+          <button type="button" role="tab" id="tour-tab-rights" aria-controls="tour-rights" aria-selected="false" tabindex="-1">
+            <span class="tour-n">3</span>
+            <span class="tour-copy"><b>See every value's rights</b><span>How many raw values reached a model (zero), the intent the session is sealed to, and who may act on each value, for what, and how many times.</span></span>
+          </button>
+        </div>
+
+        <p class="tour-caption" id="tour-caption" aria-hidden="true"></p>
+
+        <div class="tour-stage">
+          <figure class="tour-panel" id="tour-start" role="tabpanel" aria-labelledby="tour-tab-start">
+            <img src="/img/welcome.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER welcome screen: Try the demo, Open a project folder with a model choice, and recent projects." width="1650" height="1093" loading="lazy">
+            <figcaption class="tour-chip"><span class="tc-dot ok"></span>The demo needs no model and no key</figcaption>
+          </figure>
+          <figure class="tour-panel" id="tour-approve" role="tabpanel" aria-labelledby="tour-tab-approve" hidden>
+            <img src="/img/approval.webp" srcset="/img/approval-small.webp 825w, /img/approval.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093" loading="lazy">
+            <figcaption class="tour-chip"><span class="tc-dot warn"></span>write_file waits for you</figcaption>
+          </figure>
+          <figure class="tour-panel" id="tour-rights" role="tabpanel" aria-labelledby="tour-tab-rights" hidden>
+            <img src="/img/rights.webp" srcset="/img/rights-small.webp 825w, /img/rights.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="Values and rights: zero raw values sent to a model, the sealed intent with git_commit forbidden, and each protected value with its rights passport." width="1650" height="1093" loading="lazy">
+            <figcaption class="tour-chip"><span class="tc-dot ok"></span>0 raw values sent to any model</figcaption>
+          </figure>
+        </div>
       </div>
+
+      <ul class="app-facts" aria-label="About the app">
+        <li><b>Native Windows app</b><span>its own window and menus, in the Start menu</span></li>
+        <li><b>Engine on your machine</b><span>the console listens on 127.0.0.1 only</span></li>
+        <li><b>Installs for you only</b><span>no administrator rights, removable from Settings</span></li>
+        <li><b>Saved sessions and trails</b><span>resume work and audit any past session</span></li>
+      </ul>
     </div>
   </section>
 

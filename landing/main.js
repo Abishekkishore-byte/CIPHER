@@ -236,3 +236,27 @@ if (os) {
   tryIt.after(download);
   $("hero-fine").textContent = `CIPHER is for Windows 10 and 11. On ${os}, try its engine right here in your browser.`;
 }
+
+// The app tour: three steps, one screen. Arrow keys move between steps, as in any tab list.
+const tabs = [...document.querySelectorAll(".tour-tabs [role=tab]")];
+const caption = $("tour-caption");
+const select = (tab, focus) => {
+  for (const t of tabs) {
+    const on = t === tab;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = !on;
+  }
+  if (caption) caption.textContent = tab.querySelector(".tour-copy > span").textContent;
+  if (focus) tab.focus();
+};
+tabs.forEach((tab, i) => {
+  tab.addEventListener("click", () => select(tab));
+  tab.addEventListener("keydown", (e) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (step) { e.preventDefault(); select(tabs[(i + step + tabs.length) % tabs.length], true); }
+    if (e.key === "Home") { e.preventDefault(); select(tabs[0], true); }
+    if (e.key === "End") { e.preventDefault(); select(tabs[tabs.length - 1], true); }
+  });
+});
+if (tabs.length) select(tabs[0]);
