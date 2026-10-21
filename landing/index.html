@@ -43,7 +43,7 @@
         <h1>An AI agent that <span class="grad">never sees your secrets.</span></h1>
         <p class="lede">CIPHER sits between your files and any model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code> — and become real again only on the way to disk, for a tool you approved.</p>
         <div class="cta-row">
-          <a class="btn btn-primary btn-lg" href="/downloads/CIPHER_0.3.0_x64-setup.exe" download>
+          <a class="btn btn-primary btn-lg" href="/download?get=installer">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10.5 4.4v7H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21V12.5h-9.5zm0-15.6v7.3H21V3z"/></svg>
             Download for Windows
           </a>
@@ -199,28 +199,46 @@ TIMEOUT = <span class="n">60</span>
   <!-- Download --------------------------------------------------------------------------- -->
   <section class="download" id="download" aria-labelledby="download-title">
     <div class="wrap">
-      <div class="dl-card">
-        <div>
-          <p class="kicker">Download</p>
-          <h2 id="download-title">CIPHER 0.3.0 for Windows</h2>
-          <p class="sub">Windows 10 or 11, 64-bit. Installs for you only — no administrator rights — and puts <b>CIPHER</b> in the Start menu. Remove it any time from <i>Settings → Apps</i>.</p>
-          <div class="cta-row">
-            <a class="btn btn-primary btn-lg" href="/downloads/CIPHER_0.3.0_x64-setup.exe" download>Download the installer <span class="size">5.7 MB</span></a>
-            <a class="btn btn-ghost btn-lg" href="/downloads/cipher-0.3.0-windows-x86_64.zip" download>Portable zip <span class="size">8.7 MB</span></a>
-          </div>
-          <div class="notice">
-            <b>Windows may warn you.</b> This first release is not code-signed yet, so SmartScreen can show “Windows protected your PC”. Choose <i>More info → Run anyway</i>, or first check the file against its SHA-256 checksum.
-          </div>
-        </div>
-        <dl class="checksums">
-          <dt>Installer SHA-256 <a href="/downloads/CIPHER_0.3.0_x64-setup.exe.sha256">.sha256</a></dt>
-          <dd><code id="sha-setup">see the .sha256 file</code></dd>
-          <dt>Portable zip SHA-256 <a href="/downloads/cipher-0.3.0-windows-x86_64.zip.sha256">.sha256</a></dt>
-          <dd><code id="sha-zip">see the .sha256 file</code></dd>
-          <dt>Check in PowerShell</dt>
-          <dd><code>Get-FileHash .\CIPHER_0.3.0_x64-setup.exe</code></dd>
-        </dl>
+      <div class="dl-head">
+        <p class="kicker">Download</p>
+        <h2 id="download-title">Get CIPHER for Windows</h2>
+        <p class="sub">Version 0.3.0 · released 11 October 2026 · free</p>
       </div>
+      <p class="os-note" id="os-note" hidden></p>
+      <div class="dl-options">
+        <article class="dl-option recommended">
+          <div class="dl-option-head">
+            <span class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M3 5.5 10.5 4.4v7H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21V12.5h-9.5zm0-15.6v7.3H21V3z"/></svg></span>
+            <div><h3>Installer</h3><p class="dl-meta">.exe · 5.7 MB</p></div>
+            <span class="badge rec">Recommended</span>
+          </div>
+          <ul class="ticks">
+            <li>Installs for your account only — no administrator rights</li>
+            <li>Adds <b>CIPHER</b> to the Start menu</li>
+            <li>Remove it any time from <i>Settings → Apps</i></li>
+          </ul>
+          <a class="btn btn-primary btn-lg btn-block" href="/download?get=installer">Download installer</a>
+        </article>
+        <article class="dl-option">
+          <div class="dl-option-head">
+            <span class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5 12 12l8-4.5M12 12v9"/></svg></span>
+            <div><h3>Portable zip</h3><p class="dl-meta">.zip · 8.7 MB</p></div>
+          </div>
+          <ul class="ticks">
+            <li>Nothing to install — unzip anywhere and open <b>CIPHER Desktop.exe</b></li>
+            <li>Also has the <code>cipher</code> command-line tool and API clients for Python and Node</li>
+            <li>Needs Microsoft Edge WebView2, which Windows 11 already includes</li>
+          </ul>
+          <a class="btn btn-lg btn-block" href="/download?get=zip">Download zip</a>
+        </article>
+      </div>
+      <ul class="reqs" aria-label="Requirements">
+        <li><b>Windows 10 or 11</b><span>64-bit</span></li>
+        <li><b>About 25 MB</b><span>of disk space</span></li>
+        <li><b>No account</b><span>the demo needs no AI and no key</span></li>
+        <li><b>Stays local</b><span>listens on 127.0.0.1 only</span></li>
+      </ul>
+      <p class="dl-foot">This release is not code-signed yet, so Windows may ask you to confirm. <a href="/download#smartscreen">See what to expect</a> · <a href="/download#verify">Verify the checksums</a></p>
     </div>
   </section>
 
@@ -243,7 +261,7 @@ TIMEOUT = <span class="n">60</span>
       </details>
       <details>
         <summary>Why does Windows warn about the installer?</summary>
-        <p>Because it is not code-signed yet. The SHA-256 checksums above let you confirm you have exactly the file that was published.</p>
+        <p>Because it is not code-signed yet. Choose <i>More info → Run anyway</i> — <a href="/download#smartscreen">step by step here</a>. The <a href="/download#verify">SHA-256 checksums</a> let you confirm you have exactly the file that was published.</p>
       </details>
       <details>
         <summary>Is the source available?</summary>

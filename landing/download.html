@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download CIPHER for Windows</title>
+<meta name="description" content="Download CIPHER 0.3.0 for Windows 10 and 11, then set it up in three steps.">
+<meta name="theme-color" content="#0b0d12">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="CIPHER home">
+      <img src="/img/icon.svg" alt="" width="26" height="26">
+      <span>CIPHER</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="/#how">How it works</a>
+      <a href="/#demo">Live demo</a>
+      <a href="/#features">Features</a>
+      <a href="/#faq">FAQ</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="get">
+    <div class="wrap narrow">
+      <div class="get-card" id="get-card">
+        <span class="get-icon" aria-hidden="true">
+          <svg class="i-down" viewBox="0 0 24 24" width="30" height="30"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg class="i-done" viewBox="0 0 24 24" width="30" height="30"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <div class="get-copy">
+          <h1 id="get-title">Download CIPHER</h1>
+          <p id="get-detail">Version 0.3.0 for Windows 10 and 11, 64-bit.</p>
+          <p class="os-note" id="os-note" hidden></p>
+          <div class="cta-row" id="get-choose">
+            <a class="btn btn-primary btn-lg" href="/download?get=installer">Installer <span class="size">5.7 MB</span></a>
+            <a class="btn btn-lg" href="/download?get=zip">Portable zip <span class="size">8.7 MB</span></a>
+          </div>
+          <p class="get-retry" id="get-retry" hidden>
+            Didn't start? <a id="get-again" href="/downloads/CIPHER_0.3.0_x64-setup.exe" download>Download again</a>
+            <span aria-hidden="true">·</span> <a id="get-other" href="/download?get=zip">Get the portable zip instead</a>
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="install" aria-labelledby="install-title">
+    <div class="wrap narrow">
+      <p class="kicker">Next</p>
+      <h2 id="install-title">Set it up in three steps</h2>
+      <ol class="install-steps">
+        <li data-pkg="installer">
+          <span class="step-n">1</span>
+          <div>
+            <h3>Open the installer</h3>
+            <p>Find <code>CIPHER_0.3.0_x64-setup.exe</code> in your Downloads folder and open it. It installs for your account only, so it won't ask for an administrator password.</p>
+          </div>
+        </li>
+        <li data-pkg="zip" hidden>
+          <span class="step-n">1</span>
+          <div>
+            <h3>Extract the zip</h3>
+            <p>Right-click <code>cipher-0.3.0-windows-x86_64.zip</code> in your Downloads folder, choose <i>Extract All</i>, then open <b>CIPHER Desktop.exe</b> in the folder it makes. Keep the files together — the app needs <code>cipher.exe</code> beside it.</p>
+          </div>
+        </li>
+        <li id="smartscreen">
+          <span class="step-n">2</span>
+          <div>
+            <h3>If Windows says “Windows protected your PC”</h3>
+            <p>Click <b>More info</b>, then <b>Run anyway</b>. Windows shows this for apps that aren't code-signed, and CIPHER 0.3.0 isn't yet. If you'd like to be sure the file is the one we published first, <a href="#verify">check its checksum</a>.</p>
+            <div class="ss" aria-hidden="true">
+              <div class="ss-win">
+                <p class="ss-title">Windows protected your PC</p>
+                <p class="ss-text">Microsoft Defender SmartScreen prevented an unrecognized app from starting.</p>
+                <span class="ss-link hl">More info <b class="mark">1</b></span>
+                <div class="ss-buttons"><span class="ss-btn">Don't run</span></div>
+              </div>
+              <div class="ss-win">
+                <p class="ss-title">Windows protected your PC</p>
+                <p class="ss-kv"><span>App:</span> <span id="ss-app">CIPHER_0.3.0_x64-setup.exe</span></p>
+                <p class="ss-kv"><span>Publisher:</span> <span>Unknown publisher</span></p>
+                <div class="ss-buttons"><span class="ss-btn hl">Run anyway <b class="mark">2</b></span><span class="ss-btn">Don't run</span></div>
+              </div>
+            </div>
+          </div>
+        </li>
+        <li>
+          <span class="step-n">3</span>
+          <div>
+            <h3>Open CIPHER and press <i>Try the demo</i></h3>
+            <p>It runs a scripted stand-in model — no AI, no account, no key — so you can watch secrets turn into references, and edits wait for your approval. When you're ready, open your own project folder and pick a model.</p>
+            <img class="install-shot" src="/img/welcome-small.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 860px) 100vw, 700px" alt="The CIPHER welcome screen with Try the demo, Open a project folder, and recent projects." width="825" height="546" loading="lazy">
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="verify" id="verify" aria-labelledby="verify-title">
+    <div class="wrap narrow">
+      <p class="kicker">Optional</p>
+      <h2 id="verify-title">Verify your download</h2>
+      <p class="sub">A checksum proves the file on your PC is byte-for-byte the one published here. Run this in PowerShell and compare the <code>Hash</code> it prints with the one below. Letter case doesn't matter.</p>
+      <div class="verify-list">
+        <div class="verify-row">
+          <div class="verify-name"><b>Installer</b> <span>CIPHER_0.3.0_x64-setup.exe</span></div>
+          <div class="copy-field"><code id="sha-installer">loading…</code><button type="button" class="copy" data-copy="sha-installer">Copy</button></div>
+        </div>
+        <div class="verify-row">
+          <div class="verify-name"><b>Portable zip</b> <span>cipher-0.3.0-windows-x86_64.zip</span></div>
+          <div class="copy-field"><code id="sha-zip">loading…</code><button type="button" class="copy" data-copy="sha-zip">Copy</button></div>
+        </div>
+        <div class="verify-row">
+          <div class="verify-name"><b>PowerShell</b> <span>for the file you downloaded</span></div>
+          <div class="copy-field"><code id="ps-cmd">Get-FileHash "$env:USERPROFILE\Downloads\CIPHER_0.3.0_x64-setup.exe"</code><button type="button" class="copy" data-copy="ps-cmd">Copy</button></div>
+        </div>
+      </div>
+      <p class="note">The hashes are read from the published <a href="/downloads/CIPHER_0.3.0_x64-setup.exe.sha256">installer .sha256</a> and <a href="/downloads/cipher-0.3.0-windows-x86_64.zip.sha256">zip .sha256</a> files, so they can't drift from the downloads.</p>
+    </div>
+  </section>
+
+  <section class="help">
+    <div class="wrap narrow help-grid">
+      <a class="help-card" href="/#faq"><b>Questions?</b><span>What leaves your computer, how mature it is, and more.</span></a>
+      <a class="help-card" href="/#demo"><b>Not on Windows?</b><span>Try CIPHER's engine in your browser — nothing you type leaves the tab.</span></a>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="brand small"><img src="/img/icon.svg" alt="" width="20" height="20"> CIPHER</span>
+    <span>A <a href="https://deep-pebble-tech.vercel.app">Deep Pebble</a> product · © 2026</span>
+  </div>
+</footer>
+
+<script type="module" src="/download.js"></script>
+</body>
+</html>

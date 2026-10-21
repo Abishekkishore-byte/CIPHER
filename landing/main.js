@@ -95,11 +95,15 @@ init().then(() => { status.textContent = "Engine loaded."; run(); }).catch((e) =
   status.textContent = "The engine could not load in this browser: " + (e && e.message ? e.message : e);
 });
 
-// The checksums shown are read from the published .sha256 files, so they cannot drift from the
-// downloads they describe.
-for (const [id, file] of [["sha-setup", "CIPHER_0.3.0_x64-setup.exe.sha256"], ["sha-zip", "cipher-0.3.0-windows-x86_64.zip.sha256"]]) {
-  fetch(`/downloads/${file}`).then((r) => (r.ok ? r.text() : null)).then((t) => {
-    const hash = t && t.trim().split(/\s+/)[0];
-    if (hash && /^[0-9a-f]{64}$/.test(hash)) $(id).textContent = hash;
-  }).catch(() => {});
+// Visitors not on Windows get told so beside the download, rather than a file they cannot run.
+const os = /iPhone|iPad|iPod/.test(navigator.userAgent) ? "an iPhone or iPad"
+  : /Android/.test(navigator.userAgent) ? "an Android device"
+  : /Mac OS X|Macintosh/.test(navigator.userAgent) ? "a Mac"
+  : /CrOS/.test(navigator.userAgent) ? "a Chromebook"
+  : /Linux/.test(navigator.userAgent) ? "Linux" : null;
+if (os) {
+  const note = $("os-note");
+  note.replaceChildren(`You're on ${os}. CIPHER runs on Windows 10 and 11 for now — you can still download it for a Windows PC, or `,
+    h("a", { href: "#demo" }, "try the engine in your browser"), ".");
+  note.hidden = false;
 }
