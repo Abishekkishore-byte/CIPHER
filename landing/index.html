@@ -87,64 +87,69 @@ TIMEOUT = <span class="n">60</span>
     </div>
   </section>
 
-  <!-- Two views ------------------------------------------------------------------------ -->
-  <section class="views" aria-labelledby="views-title">
-    <div class="wrap">
-      <h2 id="views-title" class="center">One file, two views</h2>
-      <p class="center sub">The agent asked to raise a timeout. Here is what it worked with, and what the harness wrote.</p>
-      <div class="view-grid">
-        <div class="code-card">
-          <div class="code-head"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span>config.py — what the model sees</span></div>
-<pre><code><span class="c"># Settings for the orders service.</span>
-API_KEY = <span class="s">"</span><span class="ref">CREDENTIAL_01</span><span class="s">"</span>
-DATABASE_URL = <span class="s">"postgres://orders:</span><span class="ref">CREDENTIAL_02</span><span class="s">@db.internal/orders"</span>
-TIMEOUT = <span class="n">60</span>
-</code></pre>
-        </div>
-        <div class="arrow" aria-hidden="true">
-          <span>restored at the<br>execution boundary</span>
-          <svg viewBox="0 0 48 24" width="48" height="24"><path d="M2 12h40m-8-8 8 8-8 8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </div>
-        <div class="code-card disk">
-          <div class="code-head"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span>config.py — what lands on disk</span></div>
-<pre><code><span class="c"># Settings for the orders service.</span>
-API_KEY = <span class="s">"sk-live-64b5ff45e7cc…"</span>
-DATABASE_URL = <span class="s">"postgres://orders:5efc85…@db.internal/orders"</span>
-TIMEOUT = <span class="n">60</span>
-</code></pre>
-        </div>
-      </div>
-      <p class="center note">The model planned and wrote the edit. It never held the key — and it could not have sent it anywhere.</p>
-    </div>
-  </section>
-
   <!-- How it works ----------------------------------------------------------------------- -->
   <section class="how" id="how" aria-labelledby="how-title">
     <div class="wrap">
       <p class="kicker">How it works</p>
       <h2 id="how-title">Understand first. Minimize second.<br>Authorize third. Expose last.</h2>
-      <ol class="steps">
-        <li>
-          <span class="step-n">1</span>
-          <h3>Understand</h3>
-          <p>Before anything reaches a model, CIPHER's context engine finds what is sensitive in it: keys, passwords in URLs, account numbers, ID numbers, people, addresses.</p>
+      <p class="sub">Follow one edit through CIPHER. The agent was asked to raise <code>TIMEOUT</code> in a <code>config.py</code> that holds an API key and a database password.</p>
+
+      <ol class="flow">
+        <li class="stage">
+          <div class="stage-head"><span class="step-n">1</span><h3>Understand</h3></div>
+          <p>Before anything reaches a model, CIPHER finds what is sensitive in it: keys, passwords in URLs, account and ID numbers, people, addresses.</p>
+          <div class="stage-art" aria-hidden="true">
+            <p class="sa-label">config.py, as read</p>
+<pre class="sa-code">API_KEY = "<mark class="hit">sk-live-64b5…</mark>"
+DB_PASSWORD = "<mark class="hit">5efc85…</mark>"
+TIMEOUT = 30</pre>
+            <ul class="sa-list">
+              <li><span class="dot-amber"></span>credential · a key's shape</li>
+              <li><span class="dot-amber"></span>credential · a secret-named setting</li>
+            </ul>
+          </div>
         </li>
-        <li>
-          <span class="step-n">2</span>
-          <h3>Minimize</h3>
-          <p>Each value moves into a local vault and the model gets a reference instead. What the task does not need is dropped altogether; what its purpose forbids is never used.</p>
+
+        <li class="stage">
+          <div class="stage-head"><span class="step-n">2</span><h3>Minimize</h3></div>
+          <p>Each value moves into a local vault and the model gets a reference instead. What the task doesn't need is dropped. What its purpose forbids is never used.</p>
+          <div class="stage-art" aria-hidden="true">
+            <p class="sa-label">Vault, on this PC</p>
+            <ul class="sa-vault">
+              <li><span class="ref">CREDENTIAL_01</span><span class="sa-real">sk-live-64b5…</span></li>
+              <li><span class="ref">CREDENTIAL_02</span><span class="sa-real">5efc85…</span></li>
+            </ul>
+            <p class="sa-label">What the model gets</p>
+<pre class="sa-code">API_KEY = "<span class="ref">CREDENTIAL_01</span>"</pre>
+          </div>
         </li>
-        <li>
-          <span class="step-n">3</span>
-          <h3>Authorize</h3>
-          <p>Every action is checked against the intent you sealed, the value's rights passport and — for anything that changes your project — you.</p>
+
+        <li class="stage">
+          <div class="stage-head"><span class="step-n">3</span><h3>Authorize</h3></div>
+          <p>The model asks to write the file. The request is checked against the intent you sealed, then the value's rights passport, and then, because it changes your project, against you.</p>
+          <div class="stage-art" aria-hidden="true">
+            <p class="sa-label">write_file config.py</p>
+            <ul class="sa-checks">
+              <li class="pass"><b>Intent</b><span>allows write_file</span></li>
+              <li class="pass"><b>Passport</b><span>act 1 of 5</span></li>
+              <li class="ask"><b>You</b><span>Allow once</span></li>
+            </ul>
+          </div>
         </li>
-        <li>
-          <span class="step-n">4</span>
-          <h3>Expose last</h3>
-          <p>The real value is restored only at the execution boundary, for the one tool entitled to it. Every decision lands in an audit trail sealed with receipts.</p>
+
+        <li class="stage">
+          <div class="stage-head"><span class="step-n">4</span><h3>Expose last</h3></div>
+          <p>The real value is put back only at the last moment, for the one tool entitled to it. Every decision is recorded in an audit trail, and each record is chained to the last.</p>
+          <div class="stage-art" aria-hidden="true">
+            <p class="sa-label">config.py, on disk</p>
+<pre class="sa-code">API_KEY = "<span class="sa-real">sk-live-64b5…</span>"
+TIMEOUT = <span class="sa-new">60</span></pre>
+            <p class="sa-receipt"><span>receipt #2</span> write_file · approved<br><code>9d3e…b1f4 ← chained to #1</code></p>
+          </div>
         </li>
       </ol>
+
+      <p class="flow-note"><b>The model planned and wrote the edit.</b> It never held the key, so it could not have sent it anywhere.</p>
     </div>
   </section>
 
