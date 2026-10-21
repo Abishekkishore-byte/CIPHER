@@ -20,78 +20,145 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-const RELEVANCE = { required: "needed for the task", helpful: "may help", unnecessary: "not needed — dropped", prohibited: "forbidden for this purpose" };
-const TARGET_NOTE = {
-  "remote model": "A model on someone else's servers. Sees references and coarse stand-ins, never the identifiers.",
-  "local model": "A model running on this machine. Trusted with more — but still not with what the purpose forbids.",
-  "payments tool": "A tool that moves money. Gets the account and the amount it needs, and nothing else.",
-  "messaging tool": "A tool that sends messages. Gets who to reach, not their finances.",
-  "calendar tool": "A tool that books time. Gets people, dates and places — no identifiers of record.",
+const RELEVANCE = { required: "needed for the task", helpful: "may help", unnecessary: "not needed", prohibited: "forbidden for this purpose" };
+const KIND = { AADHAAR: "Aadhaar number", ACCOUNT: "bank account", AMOUNT: "amount", PERSON: "person", PHONE: "phone number",
+  EMAIL: "email", ADDRESS: "address", ORG: "organization", ORGANIZATION: "organization", LOCATION: "place" };
+const kindOf = (k) => KIND[k] || String(k).toLowerCase().replace(/_/g, " ");
+const ACTION = { allow: "real value", pseudonymize: "reference", generalize: "coarse stand-in", redact: "withheld",
+  minimized: "not needed", prohibited: "forbidden", block: "blocked" };
+
+const ICON = {
+  cloud: "M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 9.5 4.25 4.25 0 0 0 7 18z",
+  chip: "M8 8h8v8H8zM10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3M6 6h12v12H6z",
+  card: "M3 6h18v12H3zM3 10h18M7 15h4",
+  chat: "M4 5h16v11H9l-5 4z",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5",
+};
+const TARGETS = {
+  "remote model": { name: "Remote model", icon: "cloud", note: "A model on someone else's servers. Gets references and coarse stand-ins, never identifiers." },
+  "local model": { name: "Local model", icon: "chip", note: "A model on this machine. Trusted with more, but not with what the purpose forbids." },
+  "payments tool": { name: "Payments tool", icon: "card", note: "Moves money. Gets the account and amount it needs, nothing else." },
+  "messaging tool": { name: "Messaging tool", icon: "chat", note: "Sends messages. Gets who to reach, not their finances." },
+  "calendar tool": { name: "Calendar tool", icon: "calendar", note: "Books time. Gets people, dates and places, no identifiers of record." },
 };
 
-function render(r) {
+const svg = (d) => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", d);
+  s.append(p);
+  return s;
+};
+
+// The engine returns each value as it was typed, so it can be found again in the sentence and
+// marked there. Each value is matched once, left to right, without overlaps.
+function marked(sentence, entities) {
+  const spans = [];
+  for (const e of entities) {
+    if (!e.value) continue;
+    let from = 0;
+    for (;;) {
+      const at = sentence.indexOf(e.value, from);
+      if (at < 0) break;
+      const end = at + e.value.length;
+      if (!spans.some((s) => at < s.end && s.start < end)) { spans.push({ start: at, end, e }); break; }
+      from = at + 1;
+    }
+  }
+  spans.sort((a, b) => a.start - b.start);
+  const parts = [];
+  let i = 0;
+  for (const s of spans) {
+    parts.push(sentence.slice(i, s.start));
+    parts.push(h("mark", { class: `ent rel-${s.e.relevance}`, title: `${s.e.ref}: ${kindOf(s.e.kind)}, ${RELEVANCE[s.e.relevance] || s.e.relevance}` },
+      h("span", { class: "ent-val" }, s.e.value), h("span", { class: "ent-ref" }, s.e.ref)));
+    i = s.end;
+  }
+  parts.push(sentence.slice(i));
+  return parts;
+}
+
+function give(action, value, shown) {
+  const withheld = !["allow", "pseudonymize", "generalize"].includes(action);
+  return h("span", { class: `give act-${action}` },
+    h("span", { class: "give-val" }, withheld ? value : shown == null ? "—" : shown),
+    h("span", { class: "give-how" }, ACTION[action] || action));
+}
+
+function render(r, sentence) {
+  const byRef = Object.fromEntries(r.entities.map((e) => [e.ref, e]));
   out.replaceChildren();
 
-  const header = h("div", { class: "explain" },
-    `CIPHER read this as ${r.intent.name.replace(/_/g, " ")}`,
-    r.purpose ? `, for the purpose "${r.purpose}"` : " (no purpose table applies)",
-    `, at the ${r.stage} stage.`);
-  out.append(header);
+  out.append(h("div", { class: "read-as" },
+    h("span", { class: "ra-item" }, "Read as ", h("b", {}, r.intent.name.replace(/_/g, " "))),
+    h("span", { class: "ra-item" }, "purpose ", h("b", {}, r.purpose || "none applies")),
+    h("span", { class: "ra-item" }, "stage ", h("b", {}, r.stage))));
 
   if (!r.entities.length) {
-    out.append(h("div", { class: "explain" }, "Nothing sensitive found in that sentence. Try one of the examples."));
+    out.append(h("div", { class: "lab-empty" }, "Nothing sensitive found in that request. Try one of the examples, or add a name, an amount, an account or a phone number."));
     return;
   }
 
-  out.append(h("div", { class: "found" },
-    h("h4", {}, h("span", {}, "What the context engine found"), h("span", {}, "values live only in a throwaway vault in this tab")),
-    h("div", { class: "table-scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Reference", "Kind", "Value", "Sensitivity", "Necessity"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, r.entities.map((e) => h("tr", {},
-        h("td", {}, h("span", { class: "ref" }, e.ref)),
-        h("td", {}, e.kind),
-        h("td", {}, h("code", {}, e.value || "")),
-        h("td", {}, e.sensitivity),
-        h("td", {}, h("span", { class: `badge ${e.relevance}` }, RELEVANCE[e.relevance] || e.relevance)))))))));
+  out.append(h("div", { class: "lab-panel" },
+    h("div", { class: "lab-panel-head" }, h("h3", {}, "What CIPHER found"), h("span", {}, "values live only in a throwaway vault in this tab")),
+    h("p", { class: "sentence" }, marked(sentence, r.entities)),
+    h("ul", { class: "found-list" }, r.entities.map((e) => h("li", {},
+      h("span", { class: "ref" }, e.ref),
+      h("span", { class: "fl-kind" }, kindOf(e.kind)),
+      h("span", { class: `sens sens-${e.sensitivity}` }, e.sensitivity),
+      h("span", { class: `badge ${e.relevance}` }, RELEVANCE[e.relevance] || e.relevance))))));
 
-  out.append(h("div", { class: "targets" }, r.exposures.map(({ target, exposed }) => {
-    const lines = [];
-    for (const e of exposed.entities) {
-      lines.push(h("div", { class: "line" }, h("span", { class: "ref" }, e.reference), h("span", { class: `act act-${e.action}` }, e.action),
-        h("span", { class: "shown" }, e.shown == null ? "—" : e.shown)));
-    }
-    for (const ref of exposed.minimized_away) lines.push(h("div", { class: "line" }, h("span", { class: "ref" }, ref), h("span", { class: "act act-minimized" }, "minimized"), h("span", { class: "shown" }, "not sent: not needed")));
-    for (const ref of exposed.prohibited) lines.push(h("div", { class: "line" }, h("span", { class: "ref" }, ref), h("span", { class: "act act-prohibited" }, "prohibited"), h("span", { class: "shown" }, "this purpose may not use it")));
-    for (const ref of exposed.blocked) lines.push(h("div", { class: "line" }, h("span", { class: "ref" }, ref), h("span", { class: "act act-block" }, "blocked"), h("span", { class: "shown" }, "may not reach this target")));
-    if (!lines.length) lines.push(h("div", { class: "explain" }, "Nothing to hand over."));
-
-    return h("div", { class: "target" },
-      h("h4", {}, h("span", {}, target), exposed.permitted ? h("span", { class: "badge ok" }, "may proceed") : h("span", { class: "badge bad" }, "refused")),
-      h("div", { class: "target-body" },
-        h("div", { class: "explain" }, TARGET_NOTE[target] || ""),
-        exposed.denial_reason ? h("div", { class: "denied" }, exposed.denial_reason) : null,
-        lines));
-  })));
+  out.append(h("div", { class: "lab-panel" },
+    h("div", { class: "lab-panel-head" }, h("h3", {}, "What each part of the system is handed"),
+      h("span", { class: "legend" }, ["allow", "pseudonymize", "generalize", "redact"].map((a) => h("span", { class: `lg act-${a}` }, ACTION[a])))),
+    h("div", { class: "targets" }, r.exposures.map(({ target, exposed }) => {
+      const t = TARGETS[target] || { name: target, icon: "chip", note: "" };
+      const gets = [];
+      for (const e of exposed.entities) gets.push(give(e.action, byRef[e.reference]?.value ?? e.reference, e.shown));
+      for (const ref of exposed.minimized_away) gets.push(give("minimized", byRef[ref]?.value ?? ref));
+      for (const ref of exposed.prohibited) gets.push(give("prohibited", byRef[ref]?.value ?? ref));
+      for (const ref of exposed.blocked) gets.push(give("block", byRef[ref]?.value ?? ref));
+      return h("article", { class: `tgt ${exposed.permitted ? "ok" : "refused"}` },
+        h("div", { class: "tgt-who" },
+          h("span", { class: "tgt-ico" }, svg(ICON[t.icon])),
+          h("div", { class: "tgt-name" }, h("b", {}, t.name), h("span", {}, t.note))),
+        h("div", { class: "tgt-gets" },
+          exposed.permitted
+            ? h("span", { class: "badge ok" }, "may proceed")
+            : h("span", { class: "badge bad" }, "refused · nothing is sent"),
+          exposed.permitted ? h("div", { class: "gives" }, gets.length ? gets : h("span", { class: "explain" }, "Nothing to hand over."))
+            : h("p", { class: "denied" }, exposed.denial_reason || "This target may not take part in this task.")));
+    }))));
 }
 
 function run() {
+  const sentence = text.value;
   try {
-    const result = JSON.parse(inspect(text.value, purpose.value, stage.value));
-    render(result);
-    status.textContent = "Ran in this tab — nothing was sent anywhere.";
+    const t0 = performance.now();
+    const result = JSON.parse(inspect(sentence, purpose.value, stage.value));
+    const ms = performance.now() - t0;
+    render(result, sentence);
+    status.textContent = `Ran in this tab in ${ms < 1 ? "under 1" : Math.round(ms)} ms. Nothing was sent anywhere.`;
   } catch (e) {
     out.replaceChildren();
     status.textContent = String(e && e.message ? e.message : e);
   }
 }
 
-document.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => { text.value = b.dataset.text; run(); }));
+let typing;
+const setExample = (b) => {
+  document.querySelectorAll(".examples button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+};
+document.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => { text.value = b.dataset.text; setExample(b); run(); }));
 $("demo-run").addEventListener("click", run);
 purpose.addEventListener("change", run);
 stage.addEventListener("change", run);
+text.addEventListener("input", () => { setExample(null); clearTimeout(typing); typing = setTimeout(run, 350); });
 text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); } });
 
-init().then(() => { status.textContent = "Engine loaded."; run(); }).catch((e) => {
+init().then(() => { run(); }).catch((e) => {
   status.textContent = "The engine could not load in this browser: " + (e && e.message ? e.message : e);
 });
 

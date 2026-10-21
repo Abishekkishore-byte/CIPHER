@@ -158,34 +158,45 @@ TIMEOUT = <span class="sa-new">60</span></pre>
     <div class="wrap">
       <p class="kicker">Live demo</p>
       <h2 id="demo-title">See what each part of an AI system would be handed</h2>
-      <p class="sub">This is CIPHER's real engine, compiled to WebAssembly and running in this tab. <strong>Nothing you type leaves your browser.</strong></p>
+      <p class="sub">Type a request the way you'd give it to an assistant. CIPHER's real engine, compiled to WebAssembly, analyses it right here. <strong>Nothing you type leaves your browser.</strong></p>
 
-      <div class="demo-box">
-        <label for="demo-text" class="label">A request, as you might give it to an assistant</label>
-        <textarea id="demo-text" rows="2" spellcheck="false">Send ₹25,000 to Ravi's account ending 8832.</textarea>
-        <div class="examples" role="group" aria-label="Examples">
-          <button type="button" data-text="Send ₹25,000 to Ravi's account ending 8832.">A payment</button>
-          <button type="button" data-text="My Aadhaar is 2345 6789 0123; remind Priya tomorrow at 5pm to call +91 98765 43210.">An ID and a phone number</button>
-          <button type="button" data-text="Email anita@example.com the contract for 14 Park Street, Kolkata.">An email and an address</button>
-          <button type="button" data-text="Book a meeting with Arjun Mehta at Infosys next Monday at 10am.">A meeting</button>
-        </div>
-        <div class="demo-controls">
-          <label>Purpose
-            <select id="demo-purpose">
-              <option value="">from the request</option>
-              <option value="payment">payment</option>
-              <option value="scheduling">scheduling</option>
-              <option value="communication">communication</option>
-            </select>
-          </label>
-          <label>Workflow stage
-            <select id="demo-stage">
-              <option value="plan">plan</option>
-              <option value="verify">verify</option>
-              <option value="execute" selected>execute</option>
-            </select>
-          </label>
-          <button type="button" class="btn btn-primary" id="demo-run">Analyse</button>
+      <div class="lab">
+        <div class="lab-input">
+          <div class="lab-bar">
+            <label for="demo-text" class="lab-title">Your request</label>
+            <span class="lab-local"><span class="live-dot" aria-hidden="true"></span>Runs offline in this tab</span>
+          </div>
+          <textarea id="demo-text" rows="2" spellcheck="false">Send ₹25,000 to Ravi's account ending 8832.</textarea>
+          <div class="examples" role="group" aria-label="Examples">
+            <span class="ex-label">Try</span>
+            <button type="button" aria-pressed="true" data-text="Send ₹25,000 to Ravi's account ending 8832.">A payment</button>
+            <button type="button" aria-pressed="false" data-text="My Aadhaar is 2345 6789 0123; remind Priya tomorrow at 5pm to call +91 98765 43210.">An ID and a phone number</button>
+            <button type="button" aria-pressed="false" data-text="Email anita@example.com the contract for 14 Park Street, Kolkata.">An email and an address</button>
+            <button type="button" aria-pressed="false" data-text="Book a meeting with Arjun Mehta at Infosys next Monday at 10am.">A meeting</button>
+          </div>
+          <div class="demo-controls">
+            <label>Purpose
+              <select id="demo-purpose">
+                <option value="">from the request</option>
+                <option value="payment">payment</option>
+                <option value="scheduling">scheduling</option>
+                <option value="communication">communication</option>
+              </select>
+              <small>What the task is for. It decides what is needed and what is forbidden.</small>
+            </label>
+            <label>Workflow stage
+              <select id="demo-stage">
+                <option value="plan">plan</option>
+                <option value="verify">verify</option>
+                <option value="execute" selected>execute</option>
+              </select>
+              <small>Earlier stages are handed less. Try <i>plan</i>.</small>
+            </label>
+            <div class="run-wrap">
+              <button type="button" class="btn btn-primary" id="demo-run">Analyse</button>
+              <small>Updates as you type · Ctrl + Enter</small>
+            </div>
+          </div>
         </div>
         <p class="demo-status" id="demo-status" role="status">Loading the engine…</p>
         <div id="demo-out" class="demo-out" aria-live="polite"></div>
