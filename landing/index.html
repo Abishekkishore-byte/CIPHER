@@ -408,29 +408,74 @@ TIMEOUT = <span class="sa-new">60</span></pre>
 
   <!-- FAQ -------------------------------------------------------------------------------- -->
   <section class="faq" id="faq" aria-labelledby="faq-title">
-    <div class="wrap narrow">
-      <p class="kicker">Straight answers</p>
-      <h2 id="faq-title">FAQ</h2>
-      <details open>
-        <summary>Does the demo use AI?</summary>
-        <p>No. The built-in demo model is a scripted stand-in, labelled as such everywhere it appears, so you can watch the whole mechanism — references, approvals, refusals, the audit trail — without an account or a key. For real work, point CIPHER at Ollama on your machine, or at OpenAI or Anthropic.</p>
-      </details>
-      <details>
-        <summary>What leaves my computer?</summary>
-        <p>With a model on your machine, nothing. With a remote model, the conversation does — with every protected value replaced by a reference, and CIPHER refuses to send a request that still carries one. The app and its console listen on <code>127.0.0.1</code> only.</p>
-      </details>
-      <details>
-        <summary>How mature is it?</summary>
-        <p>It is an early release. The harness is covered by hundreds of automated tests and was checked end to end with the demo model, but it has not yet been driven by a real AI model end to end in our own testing. It is Windows-only for now.</p>
-      </details>
-      <details>
-        <summary>Why does Windows warn about the installer?</summary>
-        <p>Because it is not code-signed yet. Choose <i>More info → Run anyway</i> — <a href="/download#smartscreen">step by step here</a>. The <a href="/download#verify">SHA-256 checksums</a> let you confirm you have exactly the file that was published.</p>
-      </details>
-      <details>
-        <summary>Is the source available?</summary>
-        <p>Not yet. The engine you can try above is the same library the app uses, compiled for the browser.</p>
-      </details>
+    <div class="wrap faq-grid">
+      <div class="faq-intro">
+        <p class="kicker">FAQ</p>
+        <h2 id="faq-title">Straight answers</h2>
+        <p class="sub">What CIPHER does, what it doesn't do yet, and what it would mean for your data.</p>
+        <div class="faq-help">
+          <b>Still deciding?</b>
+          <p>The demo above runs CIPHER's real engine in this tab, and the app's built-in demo needs no AI and no key.</p>
+          <div class="faq-help-links">
+            <a class="btn btn-sm btn-primary" href="#demo">Try the live demo</a>
+            <a class="btn btn-sm btn-ghost" href="/download">Download</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="faq-list">
+        <h3 class="faq-group">Privacy</h3>
+        <details open>
+          <summary>What leaves my computer?</summary>
+          <div class="faq-a"><p>With a model on your machine, nothing. With a remote model, the conversation does, but every protected value in it is replaced by a reference first, and CIPHER refuses to send a request that still carries one. The app and its console listen on <code>127.0.0.1</code> only.</p></div>
+        </details>
+        <details>
+          <summary>What counts as a secret?</summary>
+          <div class="faq-a">
+            <p>In files: API keys and tokens from the major providers, private keys, passwords in connection strings and URLs, and values assigned to anything named like a secret, in code, <code>.env</code>, YAML, XML, command lines and headers.</p>
+            <p>In what you type: account numbers, ID numbers such as Aadhaar, phone numbers, email addresses, people, organisations and addresses.</p>
+          </div>
+        </details>
+        <details>
+          <summary>What if it misses one?</summary>
+          <div class="faq-a">
+            <p>It can. On a held-out test set it had never been tuned on, the secret detector caught 24 of 31 secrets, with no false alarms. That's a small set from one author, so read it as a rough estimate.</p>
+            <p>So it doesn't rely on detection alone. Mark files and folders as never read (<code>protect.never_read</code>), and add your own secret shapes (<code>protect.patterns</code>) in <code>.cipher/config.yaml</code>. Every change to your project still waits for your approval.</p>
+          </div>
+        </details>
+
+        <h3 class="faq-group">Using it</h3>
+        <details>
+          <summary>Does the demo use AI?</summary>
+          <div class="faq-a"><p>No. The built-in demo model is a scripted stand-in, labelled as such everywhere it appears, so you can watch the whole mechanism (references, approvals, refusals, the audit trail) without an account or a key.</p></div>
+        </details>
+        <details>
+          <summary>Which models does it work with?</summary>
+          <div class="faq-a"><p>Ollama on your own machine, OpenAI and Anthropic. Pick one when you open a project. Whichever you choose, a remote model only ever receives references, and third-party tools connected over MCP go through the same approval gate as the built-in ones.</p></div>
+        </details>
+        <details>
+          <summary>Does it run on Mac or Linux?</summary>
+          <div class="faq-a"><p>Not yet. The desktop app is Windows 10 and 11 only for now. You can still try CIPHER's engine in the <a href="#demo">live demo</a> on any system.</p></div>
+        </details>
+
+        <h3 class="faq-group">This release</h3>
+        <details>
+          <summary>How mature is it?</summary>
+          <div class="faq-a"><p>It's an early release. The harness is covered by hundreds of automated tests and was checked end to end with the demo model, but we haven't yet driven it end to end with a real AI model in our own testing.</p></div>
+        </details>
+        <details>
+          <summary>Why does Windows warn about the installer?</summary>
+          <div class="faq-a"><p>Because it isn't code-signed yet. Choose <i>More info → Run anyway</i> (<a href="/download#smartscreen">step by step here</a>). The <a href="/download#verify">SHA-256 checksums</a> let you confirm you have exactly the file that was published.</p></div>
+        </details>
+        <details>
+          <summary>How do I uninstall it?</summary>
+          <div class="faq-a"><p>From <i>Settings → Apps</i>, like any other app. If you chose to keep sessions and audit trails in a project, they're in that project's <code>.cipher/</code> folder, and you can delete it.</p></div>
+        </details>
+        <details>
+          <summary>Is the source available?</summary>
+          <div class="faq-a"><p>Not yet. The engine in the live demo is the same library the app uses, compiled for the browser.</p></div>
+        </details>
+      </div>
     </div>
   </section>
 </main>
