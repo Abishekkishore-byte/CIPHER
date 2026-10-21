@@ -34,7 +34,17 @@ static RE_ACCOUNT_SUFFIX: Lazy<Regex> =
 // silently match lowercase — the bug that first turned "remind him" into a person.
 static RE_NAMED_ACCOUNT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b([A-Z]{2,5})\s+(?i:account)\b").unwrap());
-static RE_PHONE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d{10}\b").unwrap());
+// Ten digits as people write them: `9876543210`, `+91 98765 43210`, `+919876543210`,
+// `98765-43210`, `555-123-4567`, `(555) 123-4567`. Aadhaar is extracted before these, so its
+// 4-4-4 grouping is never read as a phone — except that a number led by `+` and a country
+// code is a phone, never an Aadhaar, so that form is taken before Aadhaar can claim
+// `+919876543210`'s twelve digits.
+static RE_PHONE_INTERNATIONAL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\+\d{1,3}[\s-]?(?:\d{5}[\s-]?\d{5}|\d{3}[\s-]?\d{3}[\s-]?\d{4})\b").unwrap()
+});
+static RE_PHONE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(?:\d{5}[\s-]?\d{5}|\d{3}[\s-]?\d{3}[\s-]?\d{4})\b|\(\d{3}\)\s?\d{3}[\s-]?\d{4}\b").unwrap()
+});
 static RE_EMAIL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b").unwrap());
 static RE_PERSONAL_EMAIL: Lazy<Regex> =
@@ -63,6 +73,7 @@ pub fn analyze(input: &str, vault: &mut Vault) -> ContextIR {
 
     // Order matters: the most specific / most sensitive patterns first, so a 12-digit Aadhaar
     // is never mistaken for a phone number and a named account is not re-read as an org.
+    extract(input, &RE_PHONE_INTERNATIONAL, EntityKind::Phone, None, vault, &mut entities, &mut claimed, 0);
     extract(input, &RE_AADHAAR, EntityKind::Aadhaar, None, vault, &mut entities, &mut claimed, 0);
     extract_group(input, &RE_ACCOUNT_SUFFIX, EntityKind::BankAccount, vault, &mut entities, &mut claimed);
     extract(input, &RE_NAMED_ACCOUNT, EntityKind::BankAccount, None, vault, &mut entities, &mut claimed, 0);
@@ -259,4 +270,39 @@ fn overlaps(claimed: &[(usize, usize)], start: usize, end: usize) -> bool {
 // construct them explicitly.
 pub fn relate(from: &crate::context_ir::EntityRef, predicate: &str, to: &crate::context_ir::EntityRef) -> Relationship {
     Relationship { from: from.clone(), predicate: predicate.into(), to: to.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phones(text: &str) -> Vec<String> {
+        let mut vault = Vault::new();
+        let ir = analyze(text, &mut vault);
+        ir.entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Phone)
+            .map(|e| vault.resolve(&e.id).unwrap().value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn phone_numbers_are_found_as_people_write_them() {
+        for (text, want) in [
+            ("call 9876543210 now", "9876543210"),
+            ("call +91 98765 43210 now", "+91 98765 43210"),
+            ("call +919876543210 now", "+919876543210"),
+            ("call 98765-43210 now", "98765-43210"),
+            ("call 555-123-4567 now", "555-123-4567"),
+            ("call (555) 123-4567 now", "(555) 123-4567"),
+        ] {
+            assert_eq!(phones(text), vec![want], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_aadhaar_number_is_not_also_a_phone() {
+        assert!(phones("My Aadhaar is 2345 6789 0123.").is_empty());
+        assert!(phones("order 12345, room 42, year 2026").is_empty());
+    }
 }
