@@ -17,11 +17,26 @@ pub struct OpenAiCompatible {
     base: String,
     model: String,
     key: String,
+    provider: String,
+    local: bool,
 }
 
 impl OpenAiCompatible {
     pub fn new(base: String, model: String, key: String) -> Self {
-        Self { base, model, key }
+        Self { base, model, key, provider: "openai-compatible".into(), local: false }
+    }
+
+    /// The preset this endpoint came from, for the name shown in receipts and the console.
+    pub fn provider(mut self, provider: &str) -> Self {
+        self.provider = provider.to_string();
+        self
+    }
+
+    /// Whether this endpoint runs on this machine. Only a local preset on a loopback address
+    /// is; the caller decides, from [`crate::Choice`].
+    pub fn local(mut self, local: bool) -> Self {
+        self.local = local;
+        self
     }
 }
 
@@ -63,11 +78,11 @@ fn wire_messages(request: &ModelRequest) -> Vec<Value> {
 
 impl ModelProvider for OpenAiCompatible {
     fn name(&self) -> String {
-        format!("openai-compatible/{}", self.model)
+        format!("{}/{}", self.provider, self.model)
     }
 
     fn is_local(&self) -> bool {
-        false
+        self.local
     }
 
     fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
@@ -96,8 +111,10 @@ impl ModelProvider for OpenAiCompatible {
         }
 
         let url = format!("{}/chat/completions", self.base.trim_end_matches('/'));
+        // A local server needs no key; sending an empty bearer token confuses some of them.
         let auth = format!("Bearer {}", self.key);
-        let response = crate::http::post(&url, &[("authorization", &auth)], &body, 300)?;
+        let headers: &[(&str, &str)] = if self.key.is_empty() { &[] } else { &[("authorization", &auth)] };
+        let response = crate::http::post(&url, headers, &body, 300)?;
         parse(&response)
     }
 }

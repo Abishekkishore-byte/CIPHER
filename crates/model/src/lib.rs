@@ -15,8 +15,10 @@
 
 pub mod anthropic;
 pub mod demo;
+pub mod keys;
 pub mod ollama;
 pub mod openai;
+pub mod presets;
 
 use cipher_core::model::ModelProvider;
 
@@ -24,6 +26,7 @@ pub use anthropic::Anthropic;
 pub use demo::Demo;
 pub use ollama::Ollama;
 pub use openai::OpenAiCompatible;
+pub use presets::{Group, Preset, PRESETS};
 
 /// Where Ollama is listening. Honours `OLLAMA_HOST`, the variable Ollama itself reads, so a
 /// model served from another machine on the network works the same way it does for the
@@ -69,11 +72,37 @@ pub fn normalize_ollama_host(raw: Option<&str>) -> String {
 pub enum Choice {
     /// On-device. The default, and the only one that needs no account.
     Ollama { host: String, model: String },
-    OpenAi { base: String, model: String, key_env: String },
+    /// Anything speaking the OpenAI chat-completions format: OpenAI itself, the free-tier
+    /// clouds, local servers (LM Studio, llama.cpp, vLLM) and custom endpoints.
+    OpenAi {
+        /// The preset id, which is also the name its key is stored under.
+        provider: String,
+        base: String,
+        model: String,
+        /// `None`: no key is needed (a local server).
+        key_env: Option<String>,
+        /// Treated as this device: a local preset whose base URL is loopback.
+        on_device: bool,
+    },
     Anthropic { model: String, key_env: String },
     /// The scripted stand-in in [`demo`]: no model, no network, no key. For trying and testing
     /// the harness; never mistaken for AI (every reply says what it is).
     Demo,
+}
+
+/// A base URL the owner typed. Plain `http` is accepted only on loopback: a key sent over it
+/// to anywhere else travels in the clear.
+pub fn check_base_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim().trim_end_matches('/').to_string();
+    if url.starts_with("https://") || (url.starts_with("http://") && ollama::is_loopback(&url)) {
+        if url.len() > "https://".len() {
+            return Ok(url);
+        }
+    }
+    Err(format!(
+        "'{raw}' is not a usable base URL: give https://host/path, or http:// only for this \
+         machine (127.0.0.1 or localhost)"
+    ))
 }
 
 impl Choice {
@@ -85,54 +114,132 @@ impl Choice {
         }
     }
 
-    /// Parse the `--model` shorthand: `ollama`, `ollama:llama3.1`, `openai:gpt-4o`,
-    /// `deepseek:deepseek-chat`, `anthropic:claude-sonnet-4-5`.
+    /// Parse the `--model` shorthand: a provider id, optionally with a model after the first
+    /// colon — `ollama`, `ollama:llama3.1`, `groq:llama-3.3-70b-versatile`,
+    /// `openrouter:meta-llama/llama-3.3-70b-instruct:free` (later colons belong to the model).
     pub fn parse(spec: &str) -> Result<Self, String> {
+        Self::parse_with_base(spec, None)
+    }
+
+    /// [`Choice::parse`], with a base URL overriding the preset's — required for `custom`, and
+    /// how a local server on another port is reached.
+    pub fn parse_with_base(spec: &str, base: Option<&str>) -> Result<Self, String> {
         let (kind, rest) = spec.split_once(':').unwrap_or((spec, ""));
-        let named = |fallback: &str| {
-            if rest.is_empty() { fallback.to_string() } else { rest.to_string() }
+        let Some(p) = presets::preset(presets::canonical(kind)) else {
+            let known: Vec<&str> = presets::PRESETS.iter().map(|p| p.id).collect();
+            return Err(format!(
+                "unknown model '{kind}'. Try one of: {} (optionally with a model name, e.g. \
+                 ollama:llama3.1)",
+                known.join(", ")
+            ));
         };
-        match kind {
-            "ollama" | "local" => Ok(Choice::Ollama {
-                host: ollama_host(),
-                model: named("qwen2.5-coder:7b"),
+        let model = if rest.is_empty() { p.default_model.to_string() } else { rest.to_string() };
+        let base = base.map(check_base_url).transpose()?;
+        match p.wire {
+            presets::Wire::Demo => Ok(Choice::Demo),
+            presets::Wire::Ollama => Ok(Choice::Ollama {
+                host: base.unwrap_or_else(ollama_host),
+                model,
             }),
-            "openai" => Ok(Choice::OpenAi {
-                base: "https://api.openai.com/v1".into(),
-                model: named("gpt-4o"),
-                key_env: "OPENAI_API_KEY".into(),
-            }),
-            "deepseek" => Ok(Choice::OpenAi {
-                base: "https://api.deepseek.com/v1".into(),
-                model: named("deepseek-chat"),
-                key_env: "DEEPSEEK_API_KEY".into(),
-            }),
-            "anthropic" | "claude" => Ok(Choice::Anthropic {
-                model: named("claude-sonnet-4-5"),
-                key_env: "ANTHROPIC_API_KEY".into(),
-            }),
-            "demo" => Ok(Choice::Demo),
-            other => Err(format!(
-                "unknown model '{other}'. Try: ollama, openai, deepseek, anthropic, demo \
-                 (optionally with a model name, e.g. ollama:llama3.1)"
-            )),
+            presets::Wire::Anthropic => {
+                if base.is_some() {
+                    return Err("--base-url is for OpenAI-compatible providers".into());
+                }
+                Ok(Choice::Anthropic { model, key_env: p.key_env.unwrap_or_default().into() })
+            }
+            presets::Wire::OpenAi => {
+                let base = match (base, p.base) {
+                    (Some(b), _) => b,
+                    (None, b) if !b.is_empty() => b.to_string(),
+                    (None, _) => {
+                        return Err(format!(
+                            "{} needs a base URL: --base-url https://your-endpoint/v1",
+                            p.label
+                        ))
+                    }
+                };
+                if model.is_empty() {
+                    return Err(format!("{} needs a model name: --model {}:<model>", p.label, p.id));
+                }
+                let on_device = p.on_device && ollama::is_loopback(&base);
+                Ok(Choice::OpenAi {
+                    provider: p.id.into(),
+                    base,
+                    model,
+                    key_env: p.key_env.map(String::from),
+                    on_device,
+                })
+            }
+        }
+    }
+
+    /// The preset this choice came from.
+    pub fn provider_id(&self) -> &str {
+        match self {
+            Choice::Ollama { .. } => "ollama",
+            Choice::OpenAi { provider, .. } => provider,
+            Choice::Anthropic { .. } => "anthropic",
+            Choice::Demo => "demo",
+        }
+    }
+
+    /// The model name within the provider.
+    pub fn model_name(&self) -> &str {
+        match self {
+            Choice::Ollama { model, .. } | Choice::OpenAi { model, .. } | Choice::Anthropic { model, .. } => model,
+            Choice::Demo => "demo",
+        }
+    }
+
+    /// The spec that [`Choice::parse_with_base`] turns back into this choice.
+    pub fn spec(&self) -> String {
+        match self {
+            Choice::Demo => "demo".into(),
+            other => format!("{}:{}", other.provider_id(), other.model_name()),
+        }
+    }
+
+    /// Whether a key is needed and, if so, where it would come from — never the key itself.
+    pub fn key_status(&self) -> KeyStatus {
+        let (provider, env) = match self {
+            Choice::OpenAi { provider, key_env: Some(env), .. } => (provider.as_str(), env.as_str()),
+            Choice::Anthropic { key_env, .. } => ("anthropic", key_env.as_str()),
+            _ => return KeyStatus::NotNeeded,
+        };
+        match keys::status(provider, Some(env)) {
+            Some(source) => KeyStatus::Present(source),
+            None => KeyStatus::Missing { provider: provider.to_string(), env: env.to_string() },
         }
     }
 
     /// Build the provider, reporting a missing key as a plain instruction rather than a panic.
     pub fn build(&self) -> Result<Box<dyn ModelProvider>, String> {
+        let key_for = |provider: &str, env: &str| {
+            keys::get(provider, Some(env)).map(|(key, _)| key).ok_or_else(|| {
+                let label = presets::preset(provider).map(|p| p.label).unwrap_or(provider);
+                format!(
+                    "no API key for {label}: add one in the app, run `cipher key set {provider}`, \
+                     or set {env}"
+                )
+            })
+        };
         match self {
             Choice::Ollama { host, model } => {
                 Ok(Box::new(Ollama::new(host.clone(), model.clone())))
             }
-            Choice::OpenAi { base, model, key_env } => {
-                let key = std::env::var(key_env)
-                    .map_err(|_| format!("{key_env} is not set in the environment"))?;
-                Ok(Box::new(OpenAiCompatible::new(base.clone(), model.clone(), key)))
+            Choice::OpenAi { provider, base, model, key_env, on_device } => {
+                let key = match key_env {
+                    Some(env) => key_for(provider, env)?,
+                    None => String::new(),
+                };
+                Ok(Box::new(
+                    OpenAiCompatible::new(base.clone(), model.clone(), key)
+                        .provider(provider)
+                        .local(*on_device),
+                ))
             }
             Choice::Anthropic { model, key_env } => {
-                let key = std::env::var(key_env)
-                    .map_err(|_| format!("{key_env} is not set in the environment"))?;
+                let key = key_for("anthropic", key_env)?;
                 Ok(Box::new(Anthropic::new(model.clone(), key)))
             }
             Choice::Demo => Ok(Box::new(Demo)),
@@ -143,22 +250,31 @@ impl Choice {
     pub fn stays_on_device(&self) -> bool {
         match self {
             Choice::Ollama { host, .. } => ollama::is_loopback(host),
+            Choice::OpenAi { on_device, .. } => *on_device,
             Choice::Demo => true,
-            Choice::OpenAi { .. } | Choice::Anthropic { .. } => false,
+            Choice::Anthropic { .. } => false,
         }
     }
 
     pub fn describe(&self) -> String {
+        let label = presets::preset(self.provider_id()).map(|p| p.label).unwrap_or("model");
         match self {
-            Choice::Ollama { model, host } if ollama::is_loopback(host) => {
-                format!("ollama/{model} (on this device)")
-            }
-            Choice::Ollama { model, host } => format!("ollama/{model} at {host} (remote)"),
-            Choice::OpenAi { model, .. } => format!("openai-compatible/{model} (remote)"),
-            Choice::Anthropic { model, .. } => format!("anthropic/{model} (remote)"),
             Choice::Demo => "demo — a scripted stand-in, no AI (held to the remote-model rules)".into(),
+            Choice::Ollama { model, host } if !ollama::is_loopback(host) => {
+                format!("Ollama/{model} at {host} (remote)")
+            }
+            other if other.stays_on_device() => format!("{label}/{} (on this device)", other.model_name()),
+            other => format!("{label}/{} (remote)", other.model_name()),
         }
     }
+}
+
+/// Whether a provider has the key it needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyStatus {
+    NotNeeded,
+    Present(keys::Source),
+    Missing { provider: String, env: String },
 }
 
 /// Shared HTTP plumbing. Kept in one place so a timeout or a header is not configured three
@@ -254,7 +370,7 @@ mod tests {
         match Choice::parse("deepseek").unwrap() {
             Choice::OpenAi { base, key_env, .. } => {
                 assert!(base.contains("deepseek"));
-                assert_eq!(key_env, "DEEPSEEK_API_KEY");
+                assert_eq!(key_env.as_deref(), Some("DEEPSEEK_API_KEY"));
             }
             other => panic!("{other:?}"),
         }
@@ -268,10 +384,13 @@ mod tests {
 
     #[test]
     fn a_missing_api_key_is_an_instruction_not_a_panic() {
+        keys::use_mock_store();
         let choice = Choice::OpenAi {
+            provider: "cipher-test-provider".into(),
             base: "https://x".into(),
             model: "m".into(),
-            key_env: "CIPHER_TEST_KEY_THAT_IS_NOT_SET".into(),
+            key_env: Some("CIPHER_TEST_KEY_THAT_IS_NOT_SET".into()),
+            on_device: false,
         };
         // `unwrap_err` would need Debug on Box<dyn ModelProvider>, which a trait object does
         // not carry — match instead of forcing a Debug bound onto the whole trait.
@@ -279,7 +398,7 @@ mod tests {
             Err(e) => e,
             Ok(_) => panic!("built a provider with no key present"),
         };
-        assert!(err.contains("is not set"), "{err}");
+        assert!(err.contains("no API key") && err.contains("CIPHER_TEST_KEY_THAT_IS_NOT_SET"), "{err}");
     }
 
     #[test]
@@ -288,5 +407,63 @@ mod tests {
         assert!(local.build().unwrap().is_local());
         let lan = Choice::Ollama { host: "http://192.168.1.20:11434".into(), model: "m".into() };
         assert!(!lan.build().unwrap().is_local(), "an Ollama on the LAN is not this device");
+    }
+
+    #[test]
+    fn a_local_openai_compatible_server_counts_as_this_device_and_needs_no_key() {
+        let c = Choice::parse("lmstudio:qwen2.5-7b-instruct").unwrap();
+        assert!(c.stays_on_device(), "{c:?}");
+        assert_eq!(c.key_status(), KeyStatus::NotNeeded);
+        let provider = c.build().unwrap();
+        assert!(provider.is_local());
+        assert!(c.describe().contains("on this device"), "{}", c.describe());
+    }
+
+    #[test]
+    fn a_local_preset_pointed_off_this_machine_is_remote() {
+        let c = Choice::parse_with_base("llamacpp:m", Some("https://gpu-box.example.com/v1")).unwrap();
+        assert!(!c.stays_on_device());
+        assert!(!c.build().unwrap().is_local());
+    }
+
+    #[test]
+    fn a_custom_endpoint_is_remote_even_on_loopback() {
+        // A loopback address can be a proxy to someone else's servers.
+        let c = Choice::parse_with_base("custom:my-model", Some("http://127.0.0.1:4000/v1")).unwrap();
+        assert!(!c.stays_on_device());
+        assert!(Choice::parse("custom:my-model").unwrap_err().contains("base URL"));
+    }
+
+    #[test]
+    fn later_colons_belong_to_the_model_name() {
+        let c = Choice::parse("openrouter:meta-llama/llama-3.3-70b-instruct:free").unwrap();
+        assert_eq!(c.model_name(), "meta-llama/llama-3.3-70b-instruct:free");
+        assert_eq!(Choice::parse(&c.spec()).unwrap(), c);
+    }
+
+    #[test]
+    fn free_tier_presets_are_openai_compatible_and_need_a_key() {
+        for id in ["openrouter", "groq", "gemini", "mistral", "cerebras"] {
+            match Choice::parse(id).unwrap() {
+                Choice::OpenAi { key_env: Some(_), on_device: false, base, .. } => {
+                    assert!(base.starts_with("https://"), "{id}");
+                }
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_base_url_must_not_send_a_key_in_the_clear() {
+        assert!(check_base_url("http://api.example.com/v1").is_err());
+        assert!(check_base_url("ftp://x").is_err());
+        assert_eq!(check_base_url("https://api.example.com/v1/").unwrap(), "https://api.example.com/v1");
+        assert!(check_base_url("http://localhost:1234/v1").is_ok());
+    }
+
+    #[test]
+    fn old_names_still_parse() {
+        assert!(matches!(Choice::parse("local").unwrap(), Choice::Ollama { .. }));
+        assert!(matches!(Choice::parse("claude").unwrap(), Choice::Anthropic { .. }));
     }
 }

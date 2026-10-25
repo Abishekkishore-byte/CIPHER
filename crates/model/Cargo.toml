@@ -16,6 +16,9 @@ once_cell = { workspace = true }
 # rustls, which keeps this pure Rust — the toolchain here is mingw-w64 with no MSVC, so a
 # native OpenSSL dependency would not build.
 ureq = { version = "2", features = ["json", "tls"] }
+# API keys live in the operating system's credential store (Windows Credential Manager), never
+# in a file CIPHER writes. Elsewhere keys come from the environment only.
+keyring = { version = "3", features = ["windows-native"] }
 
 [dev-dependencies]
 cipher-tools = { path = "../tools" }

@@ -246,6 +246,34 @@ fn openai_compatible_over_http_never_sends_a_secret() {
 }
 
 #[test]
+fn a_local_openai_compatible_server_gets_no_key_and_no_secret() {
+    // LM Studio, llama.cpp and vLLM speak the OpenAI format on this machine and need no key.
+    // Being on this device earns no exemption: the secrets stay references here too.
+    let (dir, ws) = project();
+    let server = serve(vec![
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "read_file",
+                         "arguments": json!({"path": "app/config.py"}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{
+            "id": "call_2", "type": "function",
+            "function": {"name": "write_file",
+                         "arguments": json!({"path": "app/config.py",
+                                             "content": REWRITE}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": "Raised the timeout to 30s."}}]}),
+    ]);
+    let choice =
+        cipher_model::Choice::parse_with_base("lmstudio:qwen-test", Some(&format!("{}/v1", server.base))).unwrap();
+    assert!(choice.stays_on_device());
+    let provider = choice.build().unwrap();
+    assert!(provider.is_local());
+    run_flagship(provider.as_ref(), &server, dir.path(), &ws);
+
+    let seen = server.seen.lock().unwrap();
+    assert!(seen.iter().all(|r| r.header("authorization").is_none()), "a key-less server was sent a bearer token");
+}
+
+#[test]
 fn anthropic_over_http_never_sends_a_secret() {
     let (dir, ws) = project();
     let server = serve(vec![

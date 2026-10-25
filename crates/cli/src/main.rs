@@ -34,7 +34,8 @@ use cipher_core::audit::{Record, Risk};
 use cipher_core::secrets::Custom;
 use cipher_core::tool::{Tool, ToolCall, ToolSpec};
 use cipher_core::{EntityRef, IntentSpec, PassportPolicy, PassportStatus, Purpose, Right};
-use cipher_model::Choice;
+use cipher_model::keys::Source as KeySource;
+use cipher_model::{Choice, Group, KeyStatus, PRESETS};
 use cipher_tools::{ToolConfig, Workspace};
 
 /// How much the harness is allowed to do on its own. Ordered loosest to strictest, which is
@@ -143,13 +144,19 @@ USAGE
   cipher serve [--port N]       run as a local HTTP API on 127.0.0.1 (default port 4717)
   cipher key [status|protect|change|plain]
                                 passphrase-protect the key saved sessions are sealed under
+  cipher models [set-key|remove-key PROVIDER]
+                                the model providers CIPHER knows and whether each is ready;
+                                store an API key in Windows Credential Manager
   cipher roles                  list the crew roles and the tools each can use here
   cipher bench                  measure the secret detector against its labeled corpus
   cipher tools | doctor | help | --version
 
 OPTIONS
-  --model <spec>     ollama | openai | deepseek | anthropic, optionally :model-name;
-                     or demo, a scripted stand-in (no AI) for trying CIPHER without a model
+  --model <spec>     a provider, optionally :model-name — on this machine: ollama, lmstudio,
+                     llamacpp, vllm; with a free tier: openrouter, groq, gemini, mistral,
+                     cerebras; paid: openai, anthropic, deepseek, together; custom; or demo,
+                     a scripted stand-in (no AI). `cipher models` lists them.
+  --base-url <url>   the API root for --model custom, or a local server on another port
   --privacy <mode>   standard (default) | strict | paranoid
   --dir <path>       workspace root (default: the current directory)
   --mcp <name>       start an MCP server declared in .cipher/config.yaml (repeatable)
@@ -180,7 +187,8 @@ IN A SESSION
 
 fn parse_args() -> Result<Options, String> {
     let mut positionals = Vec::new();
-    let mut model = None;
+    let mut model_spec: Option<String> = None;
+    let mut base_url: Option<String> = None;
     let mut privacy = None;
     let mut yes = false;
     let mut mcp = Vec::new();
@@ -201,9 +209,8 @@ fn parse_args() -> Result<Options, String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--model" | "-m" => {
-                model = Some(Choice::parse(&args.next().ok_or("--model needs a value")?)?)
-            }
+            "--model" | "-m" => model_spec = Some(args.next().ok_or("--model needs a value")?),
+            "--base-url" => base_url = Some(args.next().ok_or("--base-url needs a URL")?),
             "--privacy" | "-p" => {
                 privacy = Some(Privacy::parse(&args.next().ok_or("--privacy needs a value")?)?)
             }
@@ -236,6 +243,11 @@ fn parse_args() -> Result<Options, String> {
             other => positionals.push(other.to_string()),
         }
     }
+    let model = match (model_spec, base_url) {
+        (Some(spec), base) => Some(Choice::parse_with_base(&spec, base.as_deref())?),
+        (None, Some(_)) => return Err("--base-url goes with --model (e.g. --model custom:my-model)".into()),
+        (None, None) => None,
+    };
     Ok(Options {
         positionals,
         model,
@@ -286,7 +298,7 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
         (Some(flag), _) => flag.clone(),
         (None, Some(spec)) => {
             let chosen = Choice::parse(spec)?;
-            if matches!(chosen, Choice::Ollama { .. } | Choice::Demo) {
+            if matches!(chosen, Choice::Ollama { .. }) || chosen.stays_on_device() {
                 notes.push(format!("model {} from .cipher/config.yaml", chosen.describe()));
                 chosen
             } else {
@@ -329,9 +341,11 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
         ));
     }
 
-    if privacy == Privacy::Paranoid && !matches!(model, Choice::Ollama { .. } | Choice::Demo) {
+    if privacy == Privacy::Paranoid && !(matches!(model, Choice::Ollama { .. }) || model.stays_on_device()) {
         return Err(
-            "paranoid mode runs on-device only; use --model ollama or a different mode".into()
+            "paranoid mode runs on-device only; use a model on this machine (ollama, lmstudio, \
+             llamacpp, vllm) or a different mode"
+                .into(),
         );
     }
 
@@ -494,6 +508,7 @@ fn main() {
         Some("audit") => return show_audit(&options),
         Some("report") => return write_report(&options),
         Some("key") => return key_command(&options),
+        Some("models") => return models_command(&options),
         Some("bench") => return bench(),
         Some("demo") => return demo(&options),
         _ => {}
@@ -668,6 +683,70 @@ fn ask_new_passphrase() -> zeroize::Zeroizing<String> {
         fail("the two passphrases differ; nothing was changed");
     }
     zeroize::Zeroizing::new(first)
+}
+
+/// `cipher models`: every provider CIPHER knows, whether each is ready to use, and storing an
+/// API key where the operating system keeps secrets. A key is never shown back, never put on a
+/// command line and never written to a file by CIPHER.
+fn models_command(options: &Options) {
+    use cipher_model::{keys, presets};
+    let provider = |i: usize| -> &'static presets::Preset {
+        let Some(id) = options.positionals.get(i) else { fail("name a provider, e.g. `cipher models set-key groq`") };
+        let Some(p) = presets::preset(presets::canonical(id)) else {
+            fail(format!("unknown provider '{id}'; `cipher models` lists them"))
+        };
+        if p.key_env.is_none() {
+            fail(format!("{} needs no API key", p.label));
+        }
+        p
+    };
+    match options.positionals.get(1).map(String::as_str) {
+        None | Some("list") => {
+            for (group, title) in [
+                (Group::Local, "On this machine — nothing leaves it"),
+                (Group::FreeTier, "Cloud, with a free tier — sees references only"),
+                (Group::Paid, "Cloud, paid — sees references only"),
+                (Group::Demo, "No AI"),
+            ] {
+                println!("{title}");
+                for p in PRESETS.iter().filter(|p| p.group == group) {
+                    let ready = match p.key_env {
+                        None => "ready".to_string(),
+                        Some(env) => match keys::status(p.id, Some(env)) {
+                            Some(keys::Source::Environment) => format!("key from {env}"),
+                            Some(keys::Source::CredentialStore) => "key stored".to_string(),
+                            None => format!("needs a key: cipher models set-key {}", p.id),
+                        },
+                    };
+                    println!("  {:<11} {:<23} {:<46} {}", p.id, p.label, ready, p.note);
+                }
+                println!();
+            }
+            println!("Use one with --model PROVIDER[:MODEL], e.g. --model groq:llama-3.3-70b-versatile");
+        }
+        Some("set-key") => {
+            let p = provider(2);
+            if let Some(url) = Some(p.get).filter(|u| !u.is_empty()) {
+                println!("  get a key at {url}");
+            }
+            let key = rpassword::prompt_password(format!("{} API key (not shown): ", p.label))
+                .map(zeroize::Zeroizing::new)
+                .unwrap_or_else(|e| fail(format!("could not read the key: {e}")));
+            keys::set(p.id, &key).unwrap_or_else(|e| fail(e));
+            println!("  stored the {} key in Windows Credential Manager (service CIPHER, {}).", p.label, p.id);
+            if let Some(env) = p.key_env.filter(|env| std::env::var_os(env).is_some()) {
+                println!("  note: {env} is set and takes precedence over the stored key.");
+            }
+        }
+        Some("remove-key") => {
+            let p = provider(2);
+            match keys::remove(p.id).unwrap_or_else(|e| fail(e)) {
+                true => println!("  removed the stored {} key.", p.label),
+                false => println!("  no {} key was stored.", p.label),
+            }
+        }
+        Some(other) => fail(format!("unknown `cipher models {other}`; try list, set-key or remove-key")),
+    }
 }
 
 fn key_command(options: &Options) {
@@ -1861,13 +1940,16 @@ fn doctor(options: &Options, settings: &Settings) {
                 None => println!("  FAIL  {host} is not responding — start it with `ollama serve`"),
             }
         }
-        Choice::OpenAi { key_env, .. } | Choice::Anthropic { key_env, .. } => {
-            if std::env::var(key_env).is_ok() {
-                println!("  ok    {key_env} is set");
-            } else {
-                println!("  FAIL  {key_env} is not set");
+        Choice::OpenAi { .. } | Choice::Anthropic { .. } => match settings.model.key_status() {
+            KeyStatus::NotNeeded => println!("  ok    no key needed for a server on this machine"),
+            KeyStatus::Present(KeySource::Environment) => println!("  ok    API key found in the environment"),
+            KeyStatus::Present(KeySource::CredentialStore) => {
+                println!("  ok    API key found in Windows Credential Manager")
             }
-        }
+            KeyStatus::Missing { provider, env } => println!(
+                "  FAIL  no API key — `cipher models set-key {provider}` or set {env}"
+            ),
+        },
         Choice::Demo => println!("  ok    the demo model needs nothing (it is scripted, not AI)"),
     }
 }
