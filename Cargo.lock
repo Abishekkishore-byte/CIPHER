@@ -660,11 +660,13 @@ dependencies = [
 name = "cipher-mcp"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "cipher-core",
  "cipher-tools",
  "serde",
  "serde_json",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]

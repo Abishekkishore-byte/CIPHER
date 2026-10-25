@@ -28,9 +28,8 @@ fn fixture(env: &[&str], timeout_secs: u64) -> Option<ServerConfig> {
         command: py.into(),
         args: vec![script.into()],
         env: env.iter().map(|s| s.to_string()).collect(),
-        risk: None,
-        confirm: true,
         timeout_secs,
+        ..Default::default()
     })
 }
 
@@ -200,4 +199,51 @@ fn inside_the_agent_a_server_can_neither_receive_a_secret_nor_leak_one_to_the_mo
         "a secret returned by the server reached the model:\n{transcript}"
     );
     assert!(transcript.contains("STRIPE_KEY"), "the rest of the server's answer should survive");
+}
+
+#[test]
+fn an_image_from_a_server_is_saved_and_described_not_replayed() {
+    let Some(config) = fixture(&[], 10) else { return };
+    let (accepted, _) = tools(&config);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".cipher")).unwrap();
+    let result = find(&accepted, "picture").call(&json!({}), &mut ToolCx { workspace: dir.path() });
+    assert!(result.ok, "{}", result.content);
+    assert!(result.content.contains("[image from fixture (image/png"), "{}", result.content);
+    assert!(!result.content.contains("iVBORw0KGgo"), "image bytes reached the model");
+    assert_eq!(std::fs::read_dir(dir.path().join(".cipher/media")).unwrap().count(), 1);
+}
+
+#[test]
+fn resources_are_offered_as_two_reading_tools() {
+    let Some(config) = fixture(&[], 10) else { return };
+    let (accepted, _) = tools(&config);
+    let listed = find(&accepted, "list_resources").call(&json!({}), &mut cx());
+    assert!(listed.content.contains("notes://today"), "{}", listed.content);
+    let read = find(&accepted, "read_resource").call(&json!({"uri": "notes://today"}), &mut cx());
+    assert!(read.ok && read.content.contains("ship the release"), "{}", read.content);
+    let missing = find(&accepted, "read_resource").call(&json!({"uri": "notes://nope"}), &mut cx());
+    assert!(!missing.ok);
+}
+
+#[test]
+fn the_owner_can_switch_tools_off_or_let_them_run_without_asking() {
+    let Some(mut config) = fixture(&[], 10) else { return };
+    config.disabled_tools = vec!["env_names".into()];
+    config.auto_approve = vec!["echo".into()];
+    let (accepted, _) = tools(&config);
+    let names: Vec<String> = accepted.iter().map(|t| t.spec().name).collect();
+    assert!(!names.contains(&qualified("fixture", "env_names")), "a disabled tool was offered");
+    assert!(!find(&accepted, "echo").spec().requires_confirmation);
+    assert!(find(&accepted, "picture").spec().requires_confirmation);
+}
+
+#[test]
+fn a_server_secret_comes_from_the_store_not_the_owners_environment() {
+    let Some(mut config) = fixture(&[], 10) else { return };
+    config.secret_env = vec!["FIXTURE_TOKEN".into()];
+    let store = |account: &str| (account == "mcp:fixture:FIXTURE_TOKEN").then(|| "from-the-store".to_string());
+    let (accepted, _) = cipher_mcp::connect_with(&config, &store).unwrap();
+    let seen = find(&accepted, "env_names").call(&json!({}), &mut cx()).content;
+    assert!(seen.contains("FIXTURE_TOKEN"), "{seen}");
 }

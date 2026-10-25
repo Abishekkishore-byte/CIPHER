@@ -10,6 +10,10 @@ description = "MCP tool gateway for CIPHER: third-party tools behind the same ga
 cipher-core = { path = "../core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Remote servers over Streamable HTTP. rustls, not OpenSSL: this builds on mingw-w64 with no MSVC.
+ureq = { version = "2", features = ["tls"] }
+# Images and audio arrive base64-encoded inside tool results.
+base64 = "0.22"
 
 [dev-dependencies]
 cipher-tools = { path = "../tools" }

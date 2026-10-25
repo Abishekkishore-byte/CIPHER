@@ -99,6 +99,8 @@ struct Options {
     forbid: Vec<String>,
     require_passports: bool,
     no_open: bool,
+    /// Skip the owner's connections file for this run.
+    no_connections: bool,
     /// Run under the desktop app: no browser, and exit when the app's end of stdin closes, so
     /// the engine never outlives the window that started it. Not in the usage text.
     hosted: bool,
@@ -144,6 +146,9 @@ USAGE
   cipher serve [--port N]       run as a local HTTP API on 127.0.0.1 (default port 4717)
   cipher key [status|protect|change|plain]
                                 passphrase-protect the key saved sessions are sealed under
+  cipher connections [presets|add|import|remove|enable|disable|secret|test]
+                                apps CIPHER can work with over MCP (Blender, a browser,
+                                GitHub, a database); enabled ones start with every session
   cipher models [set-key|remove-key PROVIDER]
                                 the model providers CIPHER knows and whether each is ready;
                                 store an API key in Windows Credential Manager
@@ -160,6 +165,7 @@ OPTIONS
   --privacy <mode>   standard (default) | strict | paranoid
   --dir <path>       workspace root (default: the current directory)
   --mcp <name>       start an MCP server declared in .cipher/config.yaml (repeatable)
+  --no-connections   do not start the connections from `cipher connections` this time
   --resume[=ID]      continue the latest saved session, or the one named
   --crew             a planner splits the goal between scoped agents (researcher, coder,
                      tester, reviewer), each seeing only its task and its tools
@@ -201,6 +207,7 @@ fn parse_args() -> Result<Options, String> {
     let mut require_passports = false;
     let mut no_open = false;
     let mut hosted = false;
+    let mut no_connections = false;
     let list = |s: String| -> Vec<String> {
         s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
     };
@@ -225,6 +232,7 @@ fn parse_args() -> Result<Options, String> {
             "--require-passports" => require_passports = true,
             "--no-open" => no_open = true,
             "--hosted" => hosted = true,
+            "--no-connections" => no_connections = true,
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
             "--port" => {
@@ -264,6 +272,7 @@ fn parse_args() -> Result<Options, String> {
         require_passports,
         no_open,
         hosted,
+        no_connections,
     })
 }
 
@@ -326,6 +335,24 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
     }
     if privacy == Privacy::Paranoid && !mcp.is_empty() {
         return Err("paranoid mode runs no third-party code; drop --mcp or use another mode".into());
+    }
+    // The owner's connections file lives in their profile, not in any repository, so its
+    // enabled servers start with every session — unless this run says otherwise, or the mode
+    // runs no third-party code at all.
+    if !options.no_connections {
+        let connections = cipher_mcp::connections::Connections::load()?;
+        let enabled: Vec<&cipher_mcp::ServerConfig> = connections.enabled().collect();
+        if !enabled.is_empty() && privacy == Privacy::Paranoid {
+            notes.push(format!("{} connection(s) not started: paranoid mode runs no third-party code", enabled.len()));
+        } else {
+            for server in enabled {
+                if mcp.iter().any(|m: &cipher_mcp::ServerConfig| m.name == server.name) {
+                    notes.push(format!("connection '{}' skipped: the project declares a server with that name", server.name));
+                } else {
+                    mcp.push(server.clone());
+                }
+            }
+        }
     }
     let idle: Vec<&str> = file
         .mcp
@@ -509,6 +536,7 @@ fn main() {
         Some("report") => return write_report(&options),
         Some("key") => return key_command(&options),
         Some("models") => return models_command(&options),
+        Some("connections") => return connections_command(&options),
         Some("bench") => return bench(),
         Some("demo") => return demo(&options),
         _ => {}
@@ -683,6 +711,127 @@ fn ask_new_passphrase() -> zeroize::Zeroizing<String> {
         fail("the two passphrases differ; nothing was changed");
     }
     zeroize::Zeroizing::new(first)
+}
+
+/// `cipher connections`: the apps CIPHER can work with over MCP. The list lives in the owner's
+/// profile; tokens a server needs live in the credential store, never in that file.
+fn connections_command(options: &Options) {
+    use cipher_mcp::connections::{self, Connections};
+    let arg = |i: usize, what: &str| -> String {
+        options.positionals.get(i).cloned().unwrap_or_else(|| fail(format!("name the {what}")))
+    };
+    let mut list = Connections::load().unwrap_or_else(|e| fail(e));
+    let save = |list: &Connections| {
+        let path = list.save().unwrap_or_else(|e| fail(e));
+        println!("  saved {}", path.display());
+    };
+    let store = |secrets: Vec<(String, String)>| {
+        for (account, value) in secrets {
+            cipher_model::keys::set(&account, &value).unwrap_or_else(|e| fail(format!("{account}: {e}")));
+            println!("  stored {account} in Windows Credential Manager");
+        }
+    };
+    match options.positionals.get(1).map(String::as_str) {
+        None | Some("list") => {
+            if list.servers.is_empty() {
+                println!("  no connections yet. `cipher connections presets` lists ready-made ones.");
+            }
+            for s in &list.servers {
+                let how = match &s.url {
+                    Some(url) => url.clone(),
+                    None => format!("{} {}", s.command, s.args.join(" ")),
+                };
+                let state = if s.enabled { "on " } else { "off" };
+                println!("  [{state}] {:<12} {how}", s.name);
+                if let Some(d) = &s.description {
+                    println!("        {d}");
+                }
+            }
+        }
+        Some("presets") => {
+            for p in connections::PRESETS {
+                let needs: Vec<String> = p.params.iter().map(|q| format!("{}=…", q.key)).collect();
+                println!("  {:<9} {:<22} {}", p.id, p.label, p.description);
+                println!("            needs {}{}", p.requires, if needs.is_empty() { String::new() } else { format!("; add with {}", needs.join(" ")) });
+            }
+            println!("\nAdd one with `cipher connections add ID [key=value ...]`.");
+        }
+        Some("add") => {
+            let id = arg(2, "preset (see `cipher connections presets`)");
+            let preset = connections::preset(&id).unwrap_or_else(|| fail(format!("unknown preset '{id}'")));
+            let mut values: std::collections::HashMap<String, String> = options.positionals[3..]
+                .iter()
+                .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+                .collect();
+            let missing: Vec<_> = preset.params.iter().filter(|q| q.secret && !values.contains_key(q.key)).collect();
+            for param in missing {
+                let v = rpassword::prompt_password(format!("{} (not shown): ", param.label))
+                    .unwrap_or_else(|e| fail(format!("could not read it: {e}")));
+                values.insert(param.key.to_string(), v);
+            }
+            let (server, secrets) = connections::from_preset(&id, &values).unwrap_or_else(|e| fail(e));
+            store(secrets);
+            println!("  added {} — needs {}", preset.label, preset.requires);
+            list.upsert(server).unwrap_or_else(|e| fail(e));
+            save(&list);
+        }
+        Some("import") => {
+            let file = arg(2, "file to import (a Claude Desktop or Cursor config)");
+            let text = std::fs::read_to_string(&file).unwrap_or_else(|e| fail(format!("{file}: {e}")));
+            let imported = connections::import(&text).unwrap_or_else(|e| fail(e));
+            store(imported.secrets);
+            for note in &imported.notes {
+                println!("  note: {note}");
+            }
+            for server in imported.servers {
+                println!("  imported {}", server.name);
+                list.upsert(server).unwrap_or_else(|e| fail(e));
+            }
+            save(&list);
+        }
+        Some(verb @ ("enable" | "disable")) => {
+            let name = arg(2, "connection");
+            list.set_enabled(&name, verb == "enable").unwrap_or_else(|e| fail(e));
+            save(&list);
+        }
+        Some("remove") => {
+            let name = arg(2, "connection");
+            if let Some(server) = list.get(&name).cloned() {
+                for var in server.secret_env.iter().map(String::as_str).chain(server.auth.as_deref().map(|_| "TOKEN")) {
+                    let _ = cipher_model::keys::remove(&cipher_mcp::secret_account(&name, var));
+                }
+            }
+            if !list.remove(&name) {
+                fail(format!("no connection named '{name}'"));
+            }
+            save(&list);
+        }
+        Some("secret") => {
+            let name = arg(2, "connection");
+            let var = arg(3, "variable (or TOKEN for a remote server's token)");
+            let value = rpassword::prompt_password(format!("{var} for {name} (not shown): "))
+                .unwrap_or_else(|e| fail(format!("could not read it: {e}")));
+            store(vec![(cipher_mcp::secret_account(&name, &var), value)]);
+        }
+        Some("test") => {
+            let name = arg(2, "connection");
+            let server = list.get(&name).cloned().unwrap_or_else(|| fail(format!("no connection named '{name}'")));
+            match cipher_mcp::connect_with(&server, &stored_secret) {
+                Ok((tools, refused)) => {
+                    println!("  connected: {} tool(s), {} refused", tools.len(), refused.len());
+                    for t in &tools {
+                        let spec = cipher_core::Tool::spec(t);
+                        println!("    {}{}", spec.name, if spec.requires_confirmation { "" } else { "  (runs without asking)" });
+                    }
+                    for r in &refused {
+                        println!("    refused {}: {}", r.tool, r.reason);
+                    }
+                }
+                Err(e) => fail(e),
+            }
+        }
+        Some(other) => fail(format!("unknown `cipher connections {other}`")),
+    }
 }
 
 /// `cipher models`: every provider CIPHER knows, whether each is ready to use, and storing an
@@ -1179,6 +1328,8 @@ fn demo(options: &Options) {
         require_passports: options.require_passports,
         no_open: options.no_open,
         hosted: options.hosted,
+        // The demo is self-contained: it shows the mechanism, not the owner's own apps.
+        no_connections: true,
     };
     let file = config::load(&dir).unwrap_or_else(|e| fail(e));
     let settings = settle(&demo_options, file).unwrap_or_else(|e| fail(e));
@@ -1795,6 +1946,11 @@ fn summarize(event: &cipher_core::Event) -> String {
 
 /// The built-in toolset for the mode, plus the tools of every MCP server the owner started.
 /// Returns the tools refused at connection time and a line per server for the banner.
+/// A server's secret, from the credential store. Never logged and never shown.
+fn stored_secret(account: &str) -> Option<String> {
+    cipher_model::keys::get(account, None).map(|(value, _)| value)
+}
+
 fn build_registry(
     workspace: &Workspace,
     settings: &Settings,
@@ -1807,7 +1963,7 @@ fn build_registry(
     let mut rejected = Vec::new();
     let mut notes = Vec::new();
     for server in &settings.mcp {
-        match cipher_mcp::connect(server) {
+        match cipher_mcp::connect_with(server, &stored_secret) {
             Ok((tools, refused)) => {
                 notes.push(format!(
                     "{}: {} tool(s) registered, {} refused",
@@ -1987,6 +2143,8 @@ mod tests {
             require_passports: false,
             no_open: false,
             hosted: false,
+            // Tests must not read the connections of whoever runs them.
+            no_connections: true,
         }
     }
 
