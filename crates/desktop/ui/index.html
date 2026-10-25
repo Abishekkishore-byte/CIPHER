@@ -57,6 +57,26 @@
     </div>
   </section>
 
+  <section class="apps" aria-labelledby="apps-title">
+    <div class="apps-head">
+      <h2 id="apps-title">Connected apps</h2>
+      <span class="hint">Over MCP. Enabled apps start with the next project you open; their actions ask first unless you allow a tool, and none of them is ever handed your secrets.</span>
+    </div>
+    <ul class="app-list" id="app-list"></ul>
+    <div class="app-add">
+      <label class="field"><span>Add an app</span><select id="app-preset"></select></label>
+      <p class="hint" id="app-desc"></p>
+      <div id="app-params"></div>
+      <button type="button" class="btn small primary" id="app-add">Add</button>
+    </div>
+    <details class="app-import">
+      <summary>Import from Claude Desktop or Cursor</summary>
+      <p class="hint">Paste their <code>mcpServers</code> JSON. Tokens in it are moved to Windows Credential Manager, not kept in a file.</p>
+      <textarea id="app-json" rows="5" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}'></textarea>
+      <button type="button" class="btn small" id="app-import">Import</button>
+    </details>
+  </section>
+
   <section class="recent" id="recent-box" hidden>
     <h2>Recent projects</h2>
     <ul id="recent"></ul>

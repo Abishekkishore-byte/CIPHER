@@ -85,3 +85,28 @@ footer { color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--lin
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+.apps { display: grid; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.apps-head { display: grid; gap: 4px; }
+.apps h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.app-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.app-list li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.app-list li:last-child { border-bottom: 0; }
+.app-list li.empty { color: var(--muted); font-size: 13px; }
+.app-name { display: grid; min-width: 0; flex: 1; }
+.app-name span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-kind { color: var(--violet); font-size: 12px; white-space: nowrap; }
+.switch { position: relative; width: 34px; height: 20px; flex: none; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.switch .track { position: absolute; inset: 0; border-radius: 999px; background: var(--panel-3); border: 1px solid var(--line); transition: background .15s; }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform .15s, background .15s; }
+.switch input:checked + .track { background: color-mix(in srgb, var(--ok) 35%, var(--panel-3)); }
+.switch input:checked + .track::after { transform: translateX(14px); background: var(--ok); }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app-add { display: grid; gap: 8px; }
+#app-params { display: grid; gap: 8px; }
+.app-import summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.app-import { display: grid; gap: 8px; }
+.app-import[open] { padding-bottom: 2px; }
+.app-import textarea { width: 100%; margin: 8px 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--ink); font: 12px/1.5 var(--mono); resize: vertical; }
+@media (prefers-reduced-motion: reduce) { .switch .track, .switch .track::after { transition: none; } }

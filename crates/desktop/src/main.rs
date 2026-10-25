@@ -545,6 +545,79 @@ fn open_link(url: String) -> Result<(), String> {
     }
 }
 
+// ---- connections: the apps the agent can work with ----------------------------------------
+
+use cipher_mcp::connections::{self as conns, Connections};
+
+fn store_secrets(secrets: Vec<(String, String)>) -> Result<(), String> {
+    for (account, value) in secrets {
+        keys::set(&account, &value).map_err(|e| format!("could not store a secret: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn connections_state() -> Result<Value, String> {
+    let list = Connections::load()?;
+    let servers: Vec<Value> = list
+        .servers
+        .iter()
+        .map(|s| {
+            let label = conns::preset(&s.name).map(|p| p.label).unwrap_or(&s.name);
+            json!({
+                "name": s.name, "label": label, "enabled": s.enabled,
+                "description": s.description, "remote": s.url.is_some(),
+                "how": s.url.clone().unwrap_or_else(|| format!("{} {}", s.command, s.args.join(" "))),
+            })
+        })
+        .collect();
+    Ok(json!({"presets": conns::PRESETS, "servers": servers}))
+}
+
+/// Add a ready-made connection. Secret values go straight to the credential store; the
+/// connections file only ever names them.
+#[tauri::command]
+fn connection_add(preset: String, values: std::collections::HashMap<String, String>) -> Result<(), String> {
+    let (server, secrets) = conns::from_preset(&preset, &values)?;
+    let mut list = Connections::load()?;
+    store_secrets(secrets)?;
+    list.upsert(server)?;
+    list.save().map(|_| ())
+}
+
+#[tauri::command]
+fn connection_import(json: String) -> Result<Vec<String>, String> {
+    let imported = conns::import(&json)?;
+    let mut list = Connections::load()?;
+    store_secrets(imported.secrets)?;
+    let mut notes = imported.notes;
+    for server in imported.servers {
+        notes.push(format!("imported {}", server.name));
+        list.upsert(server)?;
+    }
+    list.save()?;
+    Ok(notes)
+}
+
+#[tauri::command]
+fn connection_toggle(name: String, enabled: bool) -> Result<(), String> {
+    let mut list = Connections::load()?;
+    list.set_enabled(&name, enabled)?;
+    list.save().map(|_| ())
+}
+
+#[tauri::command]
+fn connection_remove(name: String) -> Result<(), String> {
+    let mut list = Connections::load()?;
+    if let Some(server) = list.get(&name).cloned() {
+        for var in server.secret_env.iter().map(String::as_str).chain(server.auth.as_deref().map(|_| "TOKEN")) {
+            let _ = keys::remove(&cipher_mcp::secret_account(&name, var));
+        }
+    }
+    list.remove(&name);
+    list.save().map(|_| ())
+}
+
 // ---- menus ------------------------------------------------------------------------------
 
 fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
@@ -684,7 +757,8 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, open_link])
+        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, open_link,
+            connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

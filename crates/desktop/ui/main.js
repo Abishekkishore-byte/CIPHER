@@ -149,5 +149,61 @@
   });
   $("key-get").addEventListener("click", () => { const m = current(); if (m && m.get) invoke("open_link", { url: m.get }).catch(() => {}); });
 
+  // ---- connected apps ----
+  let presets = [];
+
+  function showPreset() {
+    const p = presets.find((x) => x.id === $("app-preset").value);
+    $("app-desc").textContent = p ? `${p.description} Needs ${p.requires}.` : "";
+    $("app-params").replaceChildren(...(p ? p.params : []).map((q) =>
+      h("label", { class: "field" }, h("span", {}, q.label + (q.secret ? " (stored in Windows Credential Manager)" : "")),
+        h("input", { "data-key": q.key, type: q.secret ? "password" : "text", autocomplete: "off", spellcheck: "false" }))));
+  }
+
+  async function refreshApps() {
+    let st;
+    try { st = await invoke("connections_state"); } catch (e) { showError(String(e)); return; }
+    presets = st.presets;
+    const select = $("app-preset");
+    const keep = select.value;
+    select.replaceChildren(...presets.map((p) => h("option", { value: p.id }, p.label)));
+    if (presets.some((p) => p.id === keep)) select.value = keep;
+    showPreset();
+    const list = $("app-list");
+    list.replaceChildren(...st.servers.map((s) => h("li", {},
+      h("label", { class: "switch", title: s.enabled ? "On: starts with the next project" : "Off" },
+        h("input", { type: "checkbox", checked: s.enabled, onchange: async (e) => {
+          try { await invoke("connection_toggle", { name: s.name, enabled: e.target.checked }); } catch (err) { showError(String(err)); }
+          refreshApps();
+        } }),
+        h("span", { class: "track" })),
+      h("div", { class: "app-name" }, h("b", {}, s.label), h("span", {}, s.description || s.how)),
+      h("span", { class: "app-kind" }, s.remote ? "remote" : "on this PC"),
+      h("button", { type: "button", class: "btn small", title: "Remove this app", onclick: async () => {
+        try { await invoke("connection_remove", { name: s.name }); } catch (err) { showError(String(err)); }
+        refreshApps();
+      } }, "Remove"))));
+    if (!st.servers.length) list.append(h("li", { class: "empty" }, "No apps yet. Add Blender, a browser, GitHub and more below."));
+  }
+
+  $("app-preset").addEventListener("change", showPreset);
+  $("app-add").addEventListener("click", async () => {
+    const values = {};
+    $("app-params").querySelectorAll("input").forEach((i) => { values[i.dataset.key] = i.value; });
+    showError("");
+    try { await invoke("connection_add", { preset: $("app-preset").value, values }); } catch (e) { showError(String(e)); }
+    refreshApps();
+  });
+  $("app-import").addEventListener("click", async () => {
+    showError("");
+    try {
+      const notes = await invoke("connection_import", { json: $("app-json").value });
+      $("app-json").value = "";
+      showError(notes.length ? notes.join("\n") : "");
+    } catch (e) { showError(String(e)); }
+    refreshApps();
+  });
+
   refresh();
+  refreshApps();
 })();

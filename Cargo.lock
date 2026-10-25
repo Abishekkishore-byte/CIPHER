@@ -648,6 +648,7 @@ dependencies = [
 name = "cipher-desktop"
 version = "0.3.0"
 dependencies = [
+ "cipher-mcp",
  "cipher-model",
  "rfd",
  "serde",

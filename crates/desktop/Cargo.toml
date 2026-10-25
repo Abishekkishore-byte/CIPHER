@@ -16,3 +16,5 @@ serde_json = { workspace = true }
 rfd = "0.15"
 # The provider list and API-key storage, shared with the engine so the two never disagree.
 cipher-model = { path = "../model" }
+# The owner's connections file and its presets. The app edits the list; only the engine starts servers.
+cipher-mcp = { path = "../mcp" }
