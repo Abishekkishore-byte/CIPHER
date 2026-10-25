@@ -508,6 +508,40 @@ The flagship claim is proven by
 a model reads `config.py`, rewrites it with a fix, the file on disk keeps the real API key
 and database password, and the model's transcript contains neither.
 
+## Bring your own model, and connected apps (v0.4.0)
+
+**Models.**
+- Presets:
+  - this computer: Ollama, LM Studio, llama.cpp, vLLM
+  - free tier: OpenRouter, Groq, Gemini, Mistral, Cerebras
+  - paid: OpenAI, Anthropic, DeepSeek, Together
+  - any OpenAI-compatible endpoint
+- A local preset counts as on-device only at a loopback address. A custom endpoint is always
+  treated as remote, since loopback can be a proxy.
+- Keys come from the environment, else Windows Credential Manager.
+- Providers that reject native tools switch to prompted tool calls.
+
+**Apps over MCP.**
+- Remote servers over Streamable HTTP, with bearer tokens from the credential store.
+- Server secrets from the credential store.
+- Images and audio saved, not replayed. Resources as tools. Per-tool auto-approve and disable.
+- A per-user connections file with eight presets and import from Claude Desktop / Cursor
+  configs, in the CLI (`cipher connections`) and on the app's welcome screen.
+
+**Verified:**
+- Against stand-ins: a stdio fixture server and an in-process HTTP server, plus mock model
+  servers.
+- The Blender preset connected for real on the build machine (`uvx blender-mcp`, 11 tools)
+  without Blender itself running.
+
+**Not verified:**
+- No real model has driven any of this.
+- No real remote MCP server (GitHub's) has been called.
+- No Blender scene was changed.
+- `notifications/tools/list_changed` is not handled: a server whose tools change mid-session
+  shows the old list until the next session.
+- OAuth sign-in for remote servers is not supported; only bearer tokens are.
+
 ## Not verified
 
 - **No live *model* run.** The binary has run end to end over real HTTP, but against a

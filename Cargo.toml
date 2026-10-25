@@ -10,7 +10,7 @@ members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/
 default-members = ["crates/core", "crates/tools", "crates/model", "crates/mcp", "crates/store", "crates/api", "crates/cli"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "UNLICENSED"
 authors = ["Deep Pebble"]

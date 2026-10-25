@@ -66,14 +66,20 @@ cipher                       # or the terminal: an interactive session
 cipher "fix the failing test"
 ```
 
-Pick a model:
+Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
+a key; in a terminal, `cipher models` lists them all and whether each is ready.
 
-| model | how |
-|---|---|
-| on this device (default) | install [Ollama](https://ollama.com), `ollama pull qwen2.5-coder:7b` |
-| OpenAI / DeepSeek / any OpenAI-compatible | `set OPENAI_API_KEY=...` then `cipher ui --model openai:gpt-4o` |
-| Anthropic | `set ANTHROPIC_API_KEY=...` then `cipher ui --model anthropic` |
-| none — the scripted demo | `--model demo` |
+| where it runs | providers | how |
+|---|---|---|
+| this computer | Ollama, LM Studio, llama.cpp, vLLM | start the server; `--model lmstudio:<model>` (`--base-url` for another port) |
+| cloud, free tier | OpenRouter, Groq, Google Gemini, Mistral, Cerebras | `cipher models set-key groq`, then `--model groq` |
+| cloud, paid | OpenAI, Anthropic, DeepSeek, Together | `cipher models set-key openai`, then `--model openai:gpt-4o` |
+| any OpenAI-compatible API | custom | `--model custom:<model> --base-url https://host/v1` |
+| none, the scripted demo | demo | `--model demo` |
+
+Keys are kept in Windows Credential Manager (an environment variable such as `GROQ_API_KEY`
+also works and takes precedence), never in a file. A model that cannot call tools natively, as
+many free ones cannot, is switched to prompted tool calls automatically.
 
 A remote model only ever receives references; the harness refuses to send any request that
 still carries a protected value.
@@ -127,7 +133,26 @@ cipher audit verify all      # re-derive every receipt chain; non-zero exit if o
 cipher report                # .cipher/report.html — the trails as one offline page
 ```
 
-## 6. Programs
+## 6. Connect apps: Blender, a browser, GitHub and more
+
+CIPHER can drive other programs through MCP servers. In the app, use **Connected apps** on the
+welcome screen; in a terminal:
+
+```bash
+cipher connections presets          # Blender, browser, GitHub, folder access, web fetch, SQLite, Windows desktop, memory
+cipher connections add blender       # needs uv and the Blender MCP add-on running inside Blender
+cipher connections add github        # asks for a token and stores it in Windows Credential Manager
+cipher connections import claude_desktop_config.json   # bring the servers you already use
+cipher connections test blender      # connect once and list its tools
+```
+
+Enabled connections start with every session (`--no-connections` skips them for one run;
+paranoid mode never starts them). Remote servers are reached over https. Every rule a
+built-in tool follows still applies: no server is ever handed a protected value, tool
+descriptions are scanned for injected instructions, every call asks first unless you allow
+that tool, and images a server returns are saved to `.cipher/media` rather than replayed.
+
+## 7. Programs
 
 `cipher serve` runs the same harness as a local HTTP API for scripts and other programs
 (tokens in `~/.cipher/api.json`, never printed). See [API.md](API.md), and the Python and Node
