@@ -19,6 +19,7 @@ pub mod keys;
 pub mod ollama;
 pub mod openai;
 pub mod presets;
+pub mod prompted;
 
 use cipher_core::model::ModelProvider;
 
@@ -224,19 +225,21 @@ impl Choice {
             })
         };
         match self {
-            Choice::Ollama { host, model } => {
-                Ok(Box::new(Ollama::new(host.clone(), model.clone())))
-            }
+            Choice::Ollama { host, model } => Ok(Box::new(prompted::Fallback::new(Box::new(
+                Ollama::new(host.clone(), model.clone()),
+            )))),
             Choice::OpenAi { provider, base, model, key_env, on_device } => {
                 let key = match key_env {
                     Some(env) => key_for(provider, env)?,
                     None => String::new(),
                 };
-                Ok(Box::new(
+                // Many free and small models cannot take native tools; the fallback switches
+                // such a session to prompted tool calls the first time the provider says so.
+                Ok(Box::new(prompted::Fallback::new(Box::new(
                     OpenAiCompatible::new(base.clone(), model.clone(), key)
                         .provider(provider)
                         .local(*on_device),
-                ))
+                ))))
             }
             Choice::Anthropic { model, key_env } => {
                 let key = key_for("anthropic", key_env)?;
