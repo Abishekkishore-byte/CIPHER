@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,19 +36,25 @@ use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, Wry};
 
+use cipher_model::presets::{self, Group};
+use cipher_model::{keys, Choice, KeyStatus};
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The models the app offers, in menu order: id (as `--model` takes it), label, and the
-/// environment variable that must hold a key for it.
-const MODELS: [(&str, &str, Option<&str>); 4] = [
-    ("demo", "Demo — scripted, no AI", None),
-    ("ollama", "Ollama — on this device", None),
-    ("openai", "OpenAI", Some("OPENAI_API_KEY")),
-    ("anthropic", "Anthropic", Some("ANTHROPIC_API_KEY")),
-];
+/// A model spec as people read it: "Groq · llama-3.3-70b-versatile".
+fn model_label(spec: &str) -> String {
+    let (id, model) = spec.split_once(':').unwrap_or((spec, ""));
+    let label = presets::preset(presets::canonical(id)).map(|p| p.label).unwrap_or(id);
+    if model.is_empty() || id == "demo" { label.to_string() } else { format!("{label} · {model}") }
+}
 
-fn model_label(id: &str) -> &'static str {
-    MODELS.iter().find(|m| m.0 == id).map(|m| m.1).unwrap_or("model")
+fn provider_of(spec: &str) -> &str {
+    presets::canonical(spec.split(':').next().unwrap_or(spec))
+}
+
+/// Whether a key this provider needs is there. Keys are never read out here, only checked.
+fn has_key(p: &presets::Preset) -> bool {
+    p.key_env.map_or(true, |env| keys::status(p.id, Some(env)).is_some())
 }
 
 // ---- preferences ------------------------------------------------------------------------
@@ -56,6 +63,17 @@ fn model_label(id: &str) -> &'static str {
 struct Recent {
     path: String,
     model: String,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+/// The last model and server address used with one provider, so choosing it again needs no
+/// retyping. Never a key: those live in the credential store.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Pick {
+    model: String,
+    #[serde(default)]
+    base: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -63,6 +81,11 @@ struct Prefs {
     #[serde(default)]
     recent: Vec<Recent>,
     last: Option<String>,
+    /// The provider chosen last on the welcome screen.
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    picks: BTreeMap<String, Pick>,
 }
 
 fn prefs_path() -> Option<PathBuf> {
@@ -99,6 +122,21 @@ fn ollama_running() -> bool {
     std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 11434).into(), Duration::from_millis(250)).is_ok()
 }
 
+/// Whether something is listening at a local server's address. Only loopback addresses are
+/// probed: the welcome screen does not reach out to other machines.
+fn local_server_up(base: &str) -> bool {
+    let rest = base.split("://").nth(1).unwrap_or(base);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().unwrap_or(80)),
+        None => (authority, 80),
+    };
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200)).is_ok()
+}
+
 // ---- the engine -------------------------------------------------------------------------
 
 /// `cipher.exe`, beside this executable.
@@ -129,6 +167,7 @@ struct Engine {
     links: Receiver<String>,
     project: PathBuf,
     model: String,
+    base: Option<String>,
     demo: bool,
     port: u16,
 }
@@ -147,7 +186,7 @@ fn app_url(link: &str) -> Result<Url, String> {
 }
 
 impl Engine {
-    fn start(project: &Path, model: &str, demo: bool) -> Result<(Engine, String), String> {
+    fn start(project: &Path, model: &str, base: Option<&str>, demo: bool) -> Result<(Engine, String), String> {
         let exe = engine_exe()?;
         let mut cmd = Command::new(&exe);
         if demo {
@@ -155,8 +194,13 @@ impl Engine {
         } else {
             cmd.arg("ui").current_dir(project);
         }
-        cmd.args(["--hosted", "--no-open", "--model", model])
-            .stdin(Stdio::piped())
+        cmd.args(["--hosted", "--no-open", "--model", model]);
+        if let Some(base) = base {
+            cmd.args(["--base-url", base]);
+        }
+        // The engine reads an API key from the credential store itself: it never travels on
+        // the command line, where any process on the machine could read it.
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = hidden(&mut cmd).spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
@@ -196,7 +240,7 @@ impl Engine {
             match links.recv_timeout(Duration::from_millis(150)) {
                 Ok(link) => {
                     let port = Url::parse(&link).ok().and_then(|u| u.port()).unwrap_or(0);
-                    let engine = Engine { child, stdin, links, project: project.to_path_buf(), model: model.into(), demo, port };
+                    let engine = Engine { child, stdin, links, project: project.to_path_buf(), model: model.into(), base: base.map(String::from), demo, port };
                     return Ok((engine, link));
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -253,8 +297,9 @@ fn stop_engine(state: &AppState) {
 }
 
 fn set_model_checks(state: &AppState, model: Option<&str>) {
+    let provider = model.map(provider_of);
     for (id, item) in state.model_items.lock().unwrap().iter() {
-        let _ = item.set_checked(Some(id.as_str()) == model);
+        let _ = item.set_checked(Some(id.as_str()) == provider);
     }
 }
 
@@ -285,8 +330,18 @@ fn fail(app: &AppHandle, message: String) {
 }
 
 /// Start the engine on a project and show its console in the window.
-fn open(app: &AppHandle, project: PathBuf, model: String, demo: bool, init: bool) -> Result<(), String> {
+fn open(app: &AppHandle, project: PathBuf, model: String, base: Option<String>, demo: bool, init: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
+    // Check the choice before stopping anything: a missing key is a message, not a dead engine.
+    let base = base.filter(|b| !b.trim().is_empty());
+    let choice = Choice::parse_with_base(&model, base.as_deref())?;
+    if let KeyStatus::Missing { .. } = choice.key_status() {
+        return Err(format!(
+            "{} needs an API key. Add it under Model on the welcome screen, then open the project again.",
+            model_label(&model)
+        ));
+    }
+    let model = choice.spec();
     stop_engine(&state);
     if !demo && !project.is_dir() {
         return Err(format!("{} is not a folder", project.display()));
@@ -299,7 +354,7 @@ fn open(app: &AppHandle, project: PathBuf, model: String, demo: bool, init: bool
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
     }
-    let (engine, link) = Engine::start(&project, &model, demo)?;
+    let (engine, link) = Engine::start(&project, &model, base.as_deref(), demo)?;
     state.port.store(engine.port, Ordering::SeqCst);
     *state.engine.lock().unwrap() = Some(engine);
 
@@ -307,9 +362,14 @@ fn open(app: &AppHandle, project: PathBuf, model: String, demo: bool, init: bool
         let mut prefs = state.prefs.lock().unwrap();
         let path = project.to_string_lossy().to_string();
         prefs.recent.retain(|r| r.path != path);
-        prefs.recent.insert(0, Recent { path: path.clone(), model: model.clone() });
+        prefs.recent.insert(0, Recent { path: path.clone(), model: model.clone(), base: base.clone() });
         prefs.recent.truncate(8);
         prefs.last = Some(path);
+        if !demo {
+            let provider = choice.provider_id().to_string();
+            prefs.picks.insert(provider.clone(), Pick { model: choice.model_name().to_string(), base: base.clone() });
+            prefs.provider = Some(provider);
+        }
         save_prefs(&prefs);
     }
     set_model_checks(&state, Some(&model));
@@ -356,18 +416,29 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
     }
     let prefs = st.prefs.lock().unwrap();
     let ollama = ollama_running();
-    let models: Vec<Value> = MODELS
+    let models: Vec<Value> = presets::PRESETS
         .iter()
-        .map(|(id, label, key)| {
-            let (available, ready, note) = match (*id, key) {
-                ("demo", _) => (true, true, "always available".to_string()),
-                ("ollama", _) if ollama => (true, true, "running on this device".to_string()),
-                ("ollama", _) => (true, false, "not running — install it from ollama.com".to_string()),
-                (_, Some(var)) if std::env::var_os(var).is_some() => (true, true, format!("{var} found")),
-                (_, Some(var)) => (false, false, format!("set {var} to use it")),
-                _ => (false, false, String::new()),
+        .map(|p| {
+            let pick = prefs.picks.get(p.id);
+            let base = pick.and_then(|k| k.base.clone()).unwrap_or_else(|| p.base.to_string());
+            let model = pick.map(|k| k.model.clone()).unwrap_or_else(|| p.default_model.to_string());
+            let key = p.key_env.map(|env| match keys::status(p.id, Some(env)) {
+                Some(keys::Source::Environment) => "environment",
+                Some(keys::Source::CredentialStore) => "stored",
+                None => "missing",
+            });
+            let running = match (p.group, p.id) {
+                (Group::Local, "ollama") => Some(ollama),
+                (Group::Local, _) => Some(local_server_up(&base)),
+                _ => None,
             };
-            json!({"id": id, "label": label, "available": available, "ready": ready, "note": note})
+            json!({
+                "id": p.id, "label": p.label, "group": p.group, "note": p.note, "get": p.get,
+                "model": model, "base": base,
+                // Where the owner may type a server address: local servers and custom endpoints.
+                "edit_base": p.wire == presets::Wire::OpenAi && (p.group == Group::Local || p.id == "custom"),
+                "key": key, "key_env": p.key_env, "running": running,
+            })
         })
         .collect();
     let recent: Vec<Value> = prefs
@@ -379,6 +450,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
                 "path": r.path,
                 "name": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.path.clone()),
                 "model": r.model,
+                "base": r.base,
                 "model_label": model_label(&r.model),
                 "exists": p.is_dir(),
             })
@@ -392,7 +464,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
             .filter(|r| Path::new(&r.path).is_dir())
             .map(|r| {
                 let name = Path::new(&r.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                json!({"path": r.path, "model": r.model, "name": name})
+                json!({"path": r.path, "model": r.model, "base": r.base, "name": name})
             })
     } else {
         None
@@ -400,7 +472,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
     json!({
         "version": VERSION,
         "demo_path": demo_dir().to_string_lossy(),
-        "default_model": if ollama { "ollama" } else { "demo" },
+        "default_model": prefs.provider.clone().unwrap_or_else(|| if ollama { "ollama".into() } else { "demo".into() }),
         "models": models,
         "recent": recent,
         "error": st.error.lock().unwrap().take(),
@@ -410,18 +482,15 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
 
 #[tauri::command]
 async fn open_demo(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open(&app, demo_dir(), "demo".into(), true, false))
+    tauri::async_runtime::spawn_blocking(move || open(&app, demo_dir(), "demo".into(), None, true, false))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn open_project(app: AppHandle, path: String, model: String, init: bool) -> Result<(), String> {
-    if !MODELS.iter().any(|m| m.0 == model) {
-        return Err(format!("unknown model {model}"));
-    }
+async fn open_project(app: AppHandle, path: String, model: String, base: Option<String>, init: bool) -> Result<(), String> {
     let demo = Path::new(&path).join(".cipher").join("demo").exists();
-    tauri::async_runtime::spawn_blocking(move || open(&app, PathBuf::from(path), model, demo, init))
+    tauri::async_runtime::spawn_blocking(move || open(&app, PathBuf::from(path), model, base, demo, init))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -446,9 +515,39 @@ fn forget(app: AppHandle, path: String) {
     save_prefs(&prefs);
 }
 
+/// Store a pasted API key in Windows Credential Manager. The key crosses from the welcome page
+/// to here once, is checked, stored, and dropped; it is never written to a file or a log.
+#[tauri::command]
+fn save_key(app: AppHandle, provider: String, key: String) -> Result<(), String> {
+    let p = presets::preset(&provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
+    keys::set(p.id, &key)?;
+    let _ = build_menu(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_key(app: AppHandle, provider: String) -> Result<bool, String> {
+    let p = presets::preset(&provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
+    let removed = keys::remove(p.id)?;
+    let _ = build_menu(&app);
+    Ok(removed)
+}
+
+/// Open a provider's sign-up or download page. Only the addresses in the provider list are
+/// accepted, so the page cannot use this to open anything else.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    if presets::PRESETS.iter().any(|p| !p.get.is_empty() && p.get == url) {
+        open_external(&url);
+        Ok(())
+    } else {
+        Err("not a provider link".into())
+    }
+}
+
 // ---- menus ------------------------------------------------------------------------------
 
-fn build_menu(app: &tauri::App) -> tauri::Result<()> {
+fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
     let file = SubmenuBuilder::new(app, "File")
         .item(&MenuItemBuilder::with_id("open", "Open Project…").accelerator("CmdOrCtrl+O").build(app)?)
         .item(&MenuItemBuilder::with_id("demo", "Open the Demo Project").build(app)?)
@@ -461,15 +560,25 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
 
     let mut model = SubmenuBuilder::new(app, "Model");
     let mut items = Vec::new();
-    for (id, label, key) in MODELS {
-        let available = key.map_or(true, |k| std::env::var_os(k).is_some());
-        let text = match key {
-            Some(k) if !available => format!("{label}  (set {k})"),
-            _ => label.to_string(),
+    let current = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| e.model.clone());
+    let picks = app.state::<AppState>().prefs.lock().unwrap().picks.clone();
+    let mut last_group = None;
+    for p in presets::PRESETS {
+        if last_group.is_some() && last_group != Some(p.group) {
+            model = model.separator();
+        }
+        last_group = Some(p.group);
+        // A custom endpoint is usable once it has an address and a key.
+        let available = has_key(p) && (p.id != "custom" || picks.get("custom").is_some_and(|k| k.base.is_some()));
+        let text = match (available, p.group) {
+            (false, _) => format!("{}  (add a key on the welcome screen)", p.label),
+            (true, Group::Local) => format!("{}  — on this device", p.label),
+            _ => p.label.to_string(),
         };
-        let item = CheckMenuItemBuilder::with_id(format!("model:{id}"), text).checked(false).enabled(available).build(app)?;
+        let checked = current.as_deref().map(provider_of) == Some(p.id);
+        let item = CheckMenuItemBuilder::with_id(format!("model:{}", p.id), text).checked(checked).enabled(available).build(app)?;
         model = model.item(&item);
-        items.push((id.to_string(), item));
+        items.push((p.id.to_string(), item));
     }
     let model = model.build()?;
     *app.state::<AppState>().model_items.lock().unwrap() = items;
@@ -485,7 +594,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
 
     let menu = MenuBuilder::new(app).items(&[&file, &model, &view, &help]).build()?;
-    app.set_menu(menu)?;
+    app.app_handle().set_menu(menu)?;
     Ok(())
 }
 
@@ -494,11 +603,11 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => in_background(app, |app| {
             let Some(path) = choose_folder() else { return Ok(()) };
-            let model = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| e.model.clone());
-            let model = model.unwrap_or_else(|| if ollama_running() { "ollama".into() } else { "demo".into() });
-            open(app, path, model, false, true)
+            let current = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| (e.model.clone(), e.base.clone()));
+            let (model, base) = current.unwrap_or_else(|| (if ollama_running() { "ollama".into() } else { "demo".into() }, None));
+            open(app, path, model, base, false, true)
         }),
-        "demo" => in_background(app, |app| open(app, demo_dir(), "demo".into(), true, false)),
+        "demo" => in_background(app, |app| open(app, demo_dir(), "demo".into(), None, true, false)),
         "reveal" => {
             if let Some(engine) = state.engine.lock().unwrap().as_ref() {
                 let _ = Command::new("explorer").arg(&engine.project).spawn();
@@ -545,11 +654,15 @@ fn on_menu(app: &AppHandle, id: &str) {
             });
         }
         other => {
-            if let Some(model) = other.strip_prefix("model:") {
-                let model = model.to_string();
+            if let Some(id) = other.strip_prefix("model:") {
+                // The provider's last-used model and address, or its defaults.
+                let pick = state.prefs.lock().unwrap().picks.get(id).cloned();
+                let default = presets::preset(id).map(|p| p.default_model).unwrap_or_default();
+                let model = format!("{id}:{}", pick.as_ref().map_or(default, |k| k.model.as_str()));
+                let base = pick.and_then(|k| k.base);
                 let current = state.engine.lock().unwrap().as_ref().map(|e| (e.project.clone(), e.demo));
                 match current {
-                    Some((project, demo)) => in_background(app, move |app| open(app, project, model, demo, false)),
+                    Some((project, demo)) => in_background(app, move |app| open(app, project, model, base, demo, false)),
                     // No project open: the choice is made when one is opened.
                     None => set_model_checks(&state, None),
                 }
@@ -571,7 +684,7 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget])
+        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, open_link])
         .setup(move |app| {
             build_menu(app)?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -619,9 +732,32 @@ mod tests {
     }
 
     #[test]
-    fn every_model_has_a_label() {
-        for (id, _, _) in MODELS {
-            assert_ne!(model_label(id), "model");
+    fn every_provider_has_a_label_of_its_own() {
+        for p in presets::PRESETS {
+            assert!(model_label(p.id).starts_with(p.label), "{}", p.id);
         }
+    }
+
+    #[test]
+    fn a_model_spec_reads_as_provider_and_model() {
+        assert_eq!(model_label("groq:llama-3.3-70b-versatile"), "Groq · llama-3.3-70b-versatile");
+        assert_eq!(model_label("demo"), "Demo — scripted, no AI");
+        assert_eq!(model_label("ollama"), "Ollama");
+        assert_eq!(provider_of("openrouter:meta-llama/x:free"), "openrouter");
+        assert_eq!(provider_of("local:llama3.1"), "ollama");
+    }
+
+    #[test]
+    fn only_loopback_servers_are_probed() {
+        assert!(!local_server_up("https://api.groq.com/openai/v1"));
+        assert!(!local_server_up("http://192.168.1.5:1234/v1"));
+    }
+
+    #[test]
+    fn preferences_from_before_this_version_still_load() {
+        let old = r#"{"recent":[{"path":"C:\\p","model":"ollama"}],"last":"C:\\p"}"#;
+        let prefs: Prefs = serde_json::from_str(old).unwrap();
+        assert_eq!(prefs.recent[0].base, None);
+        assert!(prefs.picks.is_empty());
     }
 }

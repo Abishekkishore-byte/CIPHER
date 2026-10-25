@@ -14,3 +14,5 @@ tauri = { version = "2", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rfd = "0.15"
+# The provider list and API-key storage, shared with the engine so the two never disagree.
+cipher-model = { path = "../model" }

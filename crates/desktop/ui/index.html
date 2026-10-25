@@ -39,6 +39,18 @@
       <span class="detail">Point CIPHER at any folder. The agent works on the files there and sees each secret only as a reference.</span>
       <fieldset class="models" id="models">
         <legend>Model</legend>
+        <label class="field"><span>Provider</span><select id="provider"></select></label>
+        <p class="where" id="where"></p>
+        <label class="field" id="model-field"><span>Model</span><input id="model-name" spellcheck="false" autocomplete="off"></label>
+        <label class="field" id="base-field" hidden><span>Server address</span><input id="base-url" spellcheck="false" autocomplete="off"></label>
+        <div class="key" id="key-box" hidden>
+          <p class="key-have" id="key-have" hidden><span class="dot ok"></span><span id="key-have-text"></span><button type="button" class="btn small" id="key-remove">Remove</button></p>
+          <div id="key-need" hidden>
+            <div class="key-row"><input type="password" id="key-input" placeholder="Paste your API key" autocomplete="off" spellcheck="false"><button type="button" class="btn small primary" id="key-save">Save key</button></div>
+            <p class="hint">Stored in Windows Credential Manager, never in a file. <button type="button" class="link" id="key-get">Get a key</button></p>
+          </div>
+        </div>
+        <p class="hint" id="provider-note"></p>
       </fieldset>
       <label class="check"><input type="checkbox" id="init" checked> Keep sessions and audit trails in the project (<code>.cipher/</code>)</label>
       <button type="button" class="btn primary" id="open">Choose a folder…</button>
