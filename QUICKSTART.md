@@ -93,14 +93,20 @@ the URL browsers never send anywhere; it works **once, in one tab, for ten minut
 **Enter** in that terminal for a fresh link (for a second tab, or after the browser restarts).
 The console keeps no token in the page and accepts requests only from its own page.
 
-| part | what it is for |
+| page | what it is for |
 |---|---|
-| Conversation | give a goal; every tool call appears as it happens; risky tools wait for *Allow once / Allow for this session / Deny*; *Stop* ends a run |
-| Values & rights | each value's passport, reveal, revoke; the session's sealed intent |
-| Audit trail | every decision, filterable, downloadable as JSONL |
+| Home | a goal box, chats, protected values, changes and apps at a glance |
+| Agent | chat with the agent. Tool steps appear as they happen (files read, edits with their diff, commands with their output), and risky ones wait for *Allow once / Allow for this chat / Deny*. **Enter** sends, **/** opens commands, **@** mentions a file, the model chip switches models, *Crew* splits the goal between scoped agents, the stop button ends a run. Each chat also has *Values & rights* and *Audit* tabs |
+| Files | the project as the agent sees it; never-read files are locked, and secrets are masked by the engine before they reach the page |
+| Changes | git status and diffs (masked the same way), with *Review with the agent* |
+| Connected apps | turn MCP apps on and off, add them from presets, import a Claude Desktop config |
+| Protection | totals across chats, the policy in force, every tool and what it may have restored |
+| Audit trails | earlier chats and whether their receipts still verify |
 | Privacy playground | one sentence, every target, by purpose and workflow stage |
-| Saved trails | earlier sessions and whether their receipts still verify |
-| Project & tools | the model, the policy in force, every tool and what it may have restored |
+| Settings | switch the model, paste an API key, theme, keyboard shortcuts |
+
+**Ctrl K** searches chats, files and commands from anywhere. Each page has its own address
+(`#/files`, `#/agent/<chat>`), so back and forward work.
 
 ## 4. Policy, in `.cipher/config.yaml`
 
