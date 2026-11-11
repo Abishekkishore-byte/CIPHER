@@ -73,6 +73,9 @@ fn serve_store(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui
             std::fs::create_dir_all(&d).unwrap();
             d
         }),
+        files: Some(ws.clone()),
+        models: None,
+        apps: None,
     };
     let running = start(0, tokens.clone(), harness).unwrap();
     Api { running: Some(running), tokens, _dir: dir }

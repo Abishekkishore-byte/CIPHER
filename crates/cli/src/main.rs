@@ -1029,6 +1029,7 @@ fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
         operator: cipher_api::new_token(),
         viewer: cipher_api::new_token(),
     };
+    let registry_names: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
     let harness = cipher_api::Harness {
         provider,
         registry,
@@ -1041,6 +1042,9 @@ fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
         ui: false,
         about: about(settings),
         trails: trails_dir(workspace.root(), settings),
+        files: Some(workspace.clone()),
+        models: Some(Box::new(ConsoleModels { privacy: settings.privacy })),
+        apps: Some(Box::new(ConsoleApps { active: mcp_servers_in(&registry_names) })),
     };
     let running = cipher_api::start(options.port.unwrap_or(4717), tokens.clone(), harness)
         .unwrap_or_else(|e| fail(format!("could not listen: {e}")));
@@ -1100,6 +1104,83 @@ fn rights_of(settings: &Settings) -> cipher_api::Rights {
 }
 
 /// What the console's project page says about how this run was configured.
+/// The MCP servers that have tools registered right now.
+fn mcp_servers_in(tool_names: &[String]) -> Vec<String> {
+    let mut servers: Vec<String> = tool_names
+        .iter()
+        .filter_map(|n| n.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")).map(|(s, _)| s.to_string()))
+        .collect();
+    servers.dedup();
+    servers
+}
+
+/// Model switching for the console: the same presets and keys as `cipher models`, held to the
+/// session's privacy mode (paranoid runs on this machine only).
+struct ConsoleModels {
+    privacy: Privacy,
+}
+
+impl cipher_api::Models for ConsoleModels {
+    fn list(&self) -> serde_json::Value {
+        use cipher_model::{keys, presets};
+        let providers: Vec<serde_json::Value> = presets::PRESETS
+            .iter()
+            .map(|p| {
+                let key = p.key_env.map(|env| match keys::status(p.id, Some(env)) {
+                    Some(keys::Source::Environment) => "environment",
+                    Some(keys::Source::CredentialStore) => "stored",
+                    None => "missing",
+                });
+                let allowed = self.privacy != Privacy::Paranoid || matches!(p.group, Group::Local | Group::Demo);
+                serde_json::json!({
+                    "id": p.id, "label": p.label, "group": p.group, "note": p.note, "get": p.get,
+                    "default_model": p.default_model, "base": p.base, "key": key, "allowed": allowed,
+                    "needs_base": p.id == "custom",
+                })
+            })
+            .collect();
+        serde_json::json!(providers)
+    }
+
+    fn build(&self, spec: &str, base: Option<&str>) -> Result<Box<dyn cipher_core::model::ModelProvider>, String> {
+        let choice = Choice::parse_with_base(spec, base)?;
+        if self.privacy == Privacy::Paranoid && !(matches!(choice, Choice::Ollama { .. }) || choice.stays_on_device()) {
+            return Err("paranoid mode runs on this machine only".into());
+        }
+        if let KeyStatus::Missing { provider, .. } = choice.key_status() {
+            return Err(format!("no API key for {provider}: add one in Settings, or run `cipher models set-key {provider}`"));
+        }
+        choice.build()
+    }
+
+    fn save_key(&self, provider: &str, key: &str) -> Result<(), String> {
+        let p = cipher_model::presets::preset(provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
+        cipher_model::keys::set(p.id, key)
+    }
+}
+
+/// The owner's connected apps, for the console. Secrets go to the credential store.
+struct ConsoleApps {
+    active: Vec<String>,
+}
+
+impl cipher_api::Apps for ConsoleApps {
+    fn list(&self) -> serde_json::Value {
+        cipher_mcp::connections::overview(&self.active)
+            .unwrap_or_else(|e| serde_json::json!({"enabled": true, "error": e, "servers": [], "presets": []}))
+    }
+
+    fn change(&self, request: &serde_json::Value) -> Result<serde_json::Value, String> {
+        cipher_mcp::connections::change(
+            request,
+            &|account, value| cipher_model::keys::store(account, value),
+            &|account| {
+                let _ = cipher_model::keys::remove(account);
+            },
+        )
+    }
+}
+
 fn about(settings: &Settings) -> serde_json::Value {
     serde_json::json!({"privacy": settings.privacy.label(), "notes": settings.notes})
 }
@@ -1151,6 +1232,7 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
     let persisted = store.is_some();
     let trails = trails_dir(workspace.root(), settings);
     let saving_trails = trails.is_some();
+    let registry_names: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
     let harness = cipher_api::Harness {
         provider,
         registry,
@@ -1163,6 +1245,9 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
         ui: true,
         about: about(settings),
         trails,
+        files: Some(workspace.clone()),
+        models: Some(Box::new(ConsoleModels { privacy: settings.privacy })),
+        apps: Some(Box::new(ConsoleApps { active: mcp_servers_in(&registry_names) })),
     };
     let tokens = cipher_api::Tokens { operator: cipher_api::new_token(), viewer: cipher_api::new_token() };
     let running = cipher_api::start(console_port(options.port), tokens, harness)

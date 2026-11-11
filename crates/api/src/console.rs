@@ -376,8 +376,8 @@ pub(crate) fn project(state: &State) -> (u16, Value) {
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "workspace": h.workspace.to_string_lossy().trim_start_matches(r"\\?\"),
-            "model": h.provider.name(),
-            "model_local": h.provider.is_local(),
+            "model": state.provider().name(),
+            "model_local": state.provider().is_local(),
             "about": h.about,
             "tools": tools,
             "rights": {

@@ -4,27 +4,45 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>CIPHER Console</title>
+<title>CIPHER</title>
 <link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/ui/app.css">
 </head>
 <body>
-<div id="app" class="app">
-  <header class="topbar">
-    <div class="brand">
-      <img src="/ui/icon.svg" alt="" width="22" height="22">
-      <span class="wordmark">CIPHER</span>
-      <span class="tagline">information rights runtime</span>
+<div class="shell" id="app">
+  <header class="top">
+    <button class="brand" id="brand" type="button" aria-label="CIPHER home">
+      <img src="/ui/icon.svg" alt="" width="30" height="30">
+      <span class="brand-text"><b>CIPHER</b><span id="brand-sub">loading…</span></span>
+    </button>
+    <button class="search" id="search" type="button" aria-label="Search sessions, files and commands">
+      <span>Search sessions, files, commands…</span>
+      <kbd>Ctrl K</kbd>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    </button>
+    <div class="top-actions">
+      <div class="menu-wrap">
+        <button class="new-btn" id="new-btn" type="button" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="menu" id="new-menu" role="menu" hidden></div>
+      </div>
+      <div class="menu-wrap">
+        <button class="icon-round" id="bell" type="button" aria-label="Activity" aria-haspopup="menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <span class="bell-dot" id="bell-dot" hidden></span>
+        </button>
+        <div class="menu wide" id="bell-menu" role="menu" hidden></div>
+      </div>
+      <span class="avatar" id="avatar" title="This project">··</span>
     </div>
-    <div class="topbar-meta" id="topbar-meta"></div>
-    <button class="icon-btn" id="theme-toggle" type="button" title="Switch light / dark" aria-label="Switch light or dark theme">◐</button>
   </header>
-  <aside class="sidebar" id="sidebar" aria-label="Navigation"></aside>
-  <main class="main" id="main" tabindex="-1">
-    <div class="boot">Starting…</div>
-  </main>
+  <nav class="rail" id="rail" aria-label="Sections"></nav>
+  <main class="stage" id="main" tabindex="-1"><div class="boot">Starting…</div></main>
   <aside class="drawer" id="drawer" aria-label="Value details" hidden></aside>
 </div>
+<div class="overlay" id="palette" hidden></div>
 <div class="modal-backdrop" id="modal" hidden></div>
 <div class="toast-stack" id="toasts" aria-live="polite"></div>
 <script src="/ui/app.js"></script>

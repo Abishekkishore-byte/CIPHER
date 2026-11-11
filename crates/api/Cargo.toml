@@ -9,12 +9,13 @@ description = "A local HTTP API for CIPHER: loopback only, token-scoped, and ret
 [dependencies]
 cipher-core = { path = "../core" }
 cipher-store = { path = "../store" }
+# The same workspace rules the agent's tools use, for the console's file browser.
+cipher-tools = { path = "../tools" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = "0.12"
 getrandom = "0.2"
 
 [dev-dependencies]
-cipher-tools = { path = "../tools" }
 tempfile = "3"
 ureq = { version = "2", features = ["json"] }

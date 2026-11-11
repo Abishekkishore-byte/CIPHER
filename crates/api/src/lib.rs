@@ -52,6 +52,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod browse;
 pub mod console;
 
 use cipher_core::agent::{self, Approver, Budget, Decision, Session};
@@ -71,8 +72,28 @@ use tiny_http::{Header, Method, Request, Response, Server};
 /// and some text. A megabyte is generous and still bounded.
 pub const MAX_BODY: usize = 1024 * 1024;
 
+/// The models the console can switch between. Implemented by whoever starts the server, so
+/// this crate never needs to know how a provider is built or where its key is kept.
+pub trait Models: Send + Sync {
+    /// Every provider, with whether it is ready (a key present, a server running), as JSON.
+    fn list(&self) -> Value;
+    /// Build `spec` (`groq:llama-3.3-70b-versatile`), or say why it cannot be used here.
+    fn build(&self, spec: &str, base: Option<&str>) -> Result<Box<dyn ModelProvider>, String>;
+    /// Store a pasted API key where the operating system keeps secrets.
+    fn save_key(&self, provider: &str, key: &str) -> Result<(), String>;
+}
+
+/// The owner's connected apps (MCP servers). Changes apply to the next session the engine
+/// starts with, because a running registry is not rebuilt underneath live sessions.
+pub trait Apps: Send + Sync {
+    fn list(&self) -> Value;
+    fn change(&self, request: &Value) -> Result<Value, String>;
+}
+
 /// Everything a running server serves with.
 pub struct Harness {
+    /// The model at start. The console may swap it ([`Models`]); a run keeps the one it began
+    /// with.
     pub provider: Box<dyn ModelProvider>,
     pub registry: Registry,
     pub patterns: Vec<Custom>,
@@ -90,6 +111,26 @@ pub struct Harness {
     pub about: Value,
     /// Where each session's trail and receipts are saved (`.cipher/audit`), if anywhere.
     pub trails: Option<PathBuf>,
+    /// The project as the console may browse it, under the tools' own rules. `None`: no file
+    /// browser.
+    pub files: Option<cipher_tools::Workspace>,
+    pub models: Option<Box<dyn Models>>,
+    pub apps: Option<Box<dyn Apps>>,
+}
+
+/// Stands in for the provider moved out of [`Harness`] into the server's swappable slot.
+struct Moved;
+
+impl ModelProvider for Moved {
+    fn name(&self) -> String {
+        "unset".into()
+    }
+    fn is_local(&self) -> bool {
+        false
+    }
+    fn complete(&self, _: &cipher_core::model::ModelRequest) -> Result<cipher_core::model::ModelResponse, cipher_core::model::ModelError> {
+        Err(cipher_core::model::ModelError::Unreachable("no model".into()))
+    }
 }
 
 /// The server's standing rights policy, usually the project's `intent:` and `rights:`.
@@ -133,6 +174,8 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
 
 pub(crate) struct State {
     pub(crate) harness: Harness,
+    /// The model new runs use. Swapped by `POST /model`; a run holds its own clone.
+    provider: std::sync::RwLock<Arc<dyn ModelProvider>>,
     pub(crate) tokens: Tokens,
     hosts: Vec<String>,
     /// The console's own origin, the only browser origin ever accepted (UI mode only).
@@ -192,7 +235,7 @@ impl Links {
 
 /// Start serving on `127.0.0.1:port` (0 picks a free port). Each request is handled on its
 /// own thread, so a long agent run does not block reads of other sessions.
-pub fn start(port: u16, tokens: Tokens, harness: Harness) -> Result<Running, String> {
+pub fn start(port: u16, tokens: Tokens, mut harness: Harness) -> Result<Running, String> {
     let server = Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     let port = server
         .server_addr()
@@ -200,7 +243,9 @@ pub fn start(port: u16, tokens: Tokens, harness: Harness) -> Result<Running, Str
         .map(|a| a.port())
         .ok_or("the listener has no IP address")?;
     let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    let provider: Arc<dyn ModelProvider> = Arc::from(std::mem::replace(&mut harness.provider, Box::new(Moved)));
     let state = Arc::new(State {
+        provider: std::sync::RwLock::new(provider),
         harness,
         tokens,
         origins: hosts.iter().map(|h| format!("http://{h}")).collect(),
@@ -290,6 +335,13 @@ fn door(state: &State, request: &Request) -> Result<(), (u16, Value)> {
     Ok(())
 }
 
+impl State {
+    /// The model a new run should use.
+    pub(crate) fn provider(&self) -> Arc<dyn ModelProvider> {
+        self.provider.read().unwrap().clone()
+    }
+}
+
 pub(crate) fn error(status: u16, message: impl Into<String>) -> (u16, Value) {
     (status, json!({"error": message.into()}))
 }
@@ -300,6 +352,22 @@ fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
         .iter()
         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
         .map(|h| h.value.as_str())
+}
+
+/// Swap the model new runs use. A run already going keeps the one it started with.
+fn switch_model(state: &State, body: &Value) -> (u16, Value) {
+    let Some(models) = &state.harness.models else { return error(404, "the model cannot be changed here") };
+    let Some(spec) = body.get("spec").and_then(Value::as_str) else { return error(400, "\"spec\" is required") };
+    let base = body.get("base").and_then(Value::as_str).filter(|b| !b.trim().is_empty());
+    match models.build(spec, base) {
+        Ok(provider) => {
+            let provider: Arc<dyn ModelProvider> = Arc::from(provider);
+            let reply = json!({"current": provider.name(), "local": provider.is_local()});
+            *state.provider.write().unwrap() = provider;
+            (200, reply)
+        }
+        Err(e) => error(400, e),
+    }
 }
 
 fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
@@ -369,6 +437,50 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             need(Scope::Operator).unwrap_or_else(|| with_session(state, id, console::messages))
         }
         (Method::Get, ["project"]) => console::project(state),
+        (Method::Post, ["files", "list"]) => match &state.harness.files {
+            Some(ws) => browse::list(ws, &body),
+            None => error(404, "file browsing is off"),
+        },
+        (Method::Post, ["files", "read"]) => match &state.harness.files {
+            Some(ws) => browse::read(ws, &state.harness.patterns, &body),
+            None => error(404, "file browsing is off"),
+        },
+        (Method::Get, ["files", "index"]) => match &state.harness.files {
+            Some(ws) => browse::index(ws),
+            None => error(404, "file browsing is off"),
+        },
+        (Method::Get, ["changes"]) => match &state.harness.files {
+            Some(ws) => browse::changes(ws, &state.harness.patterns),
+            None => error(404, "file browsing is off"),
+        },
+        (Method::Get, ["models"]) => {
+            let current = state.provider();
+            let list = state.harness.models.as_ref().map(|m| m.list()).unwrap_or(Value::Null);
+            (200, json!({"current": current.name(), "local": current.is_local(), "providers": list, "switchable": state.harness.models.is_some()}))
+        }
+        (Method::Post, ["model"]) => need(Scope::Operator).unwrap_or_else(|| switch_model(state, &body)),
+        (Method::Post, ["models", "key"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let provider = body.get("provider").and_then(Value::as_str).unwrap_or_default();
+                let key = body.get("key").and_then(Value::as_str).unwrap_or_default();
+                match models.save_key(provider, key) {
+                    Ok(()) => (200, json!({"stored": provider})),
+                    Err(e) => error(400, e),
+                }
+            }
+            None => error(404, "models are not managed here"),
+        }),
+        (Method::Get, ["apps"]) => match &state.harness.apps {
+            Some(apps) => (200, apps.list()),
+            None => (200, json!({"enabled": false})),
+        },
+        (Method::Post, ["apps"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.apps {
+            Some(apps) => match apps.change(&body) {
+                Ok(v) => (200, v),
+                Err(e) => error(400, e),
+            },
+            None => error(404, "connected apps are not managed here"),
+        }),
         (Method::Get, ["saved"]) => console::saved(state),
         (Method::Get, ["trails"]) => console::trails(state),
         (Method::Get, ["trails", id]) => console::trail(state, id),
@@ -390,7 +502,9 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             | ["sessions", _]
             | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "rights"]
             | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
-            | ["project" | "trails" | "inspect" | "saved"]
+            | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
+            | ["files", "list" | "read" | "index"]
+            | ["models", "key"]
             | ["trails", _],
         ) => error(405, "method not allowed here"),
         _ => error(404, "no such endpoint"),
@@ -633,7 +747,7 @@ pub(crate) fn goal_of(body: &Value) -> Option<&str> {
 /// Save what a session has become: sealed to the store, and its trail with receipts.
 pub(crate) fn persist(state: &State, id: &str, session: &mut Session) {
     if let Some(store) = &state.harness.store {
-        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
+        if let Err(e) = store.save_session(id, &state.provider().name(), session) {
             session.audit.record(Event::ExposureDenied { target: "session store".into(), reason: e.to_string() });
         }
     }
@@ -659,10 +773,11 @@ pub(crate) fn run_turn(
     body: &Value,
     approver: &dyn Approver,
 ) -> Value {
+    let provider = state.provider();
     let outcome = if body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
         cipher_core::crew::run_with_roles(
             goal,
-            &*state.harness.provider,
+            &*provider,
             &state.harness.registry,
             approver,
             session,
@@ -674,7 +789,7 @@ pub(crate) fn run_turn(
     } else {
         agent::run(
             goal,
-            &*state.harness.provider,
+            &*provider,
             &state.harness.registry,
             approver,
             session,
@@ -830,7 +945,7 @@ fn revoke(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16,
     let live = session.revoke(&reference);
     // Saved at once: a revocation that only lived in memory would be undone by a restart.
     if let Some(store) = &state.harness.store {
-        if let Err(e) = store.save_session(id, &state.harness.provider.name(), session) {
+        if let Err(e) = store.save_session(id, &state.provider().name(), session) {
             return error(500, format!("revoked in memory, but could not save the session: {e}"));
         }
     }

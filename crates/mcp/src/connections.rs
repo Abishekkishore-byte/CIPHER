@@ -231,6 +231,83 @@ pub fn from_preset(id: &str, values: &HashMap<String, String>) -> Result<(Server
     Ok((server, secrets))
 }
 
+/// The connections and presets as the console and the app show them.
+pub fn overview(active: &[String]) -> Result<Value, String> {
+    let list = Connections::load()?;
+    let servers: Vec<Value> = list
+        .servers
+        .iter()
+        .map(|s| {
+            let label = preset(&s.name).map(|p| p.label).unwrap_or(&s.name);
+            serde_json::json!({
+                "name": s.name, "label": label, "enabled": s.enabled, "description": s.description,
+                "remote": s.url.is_some(), "active": active.contains(&s.name),
+                "how": s.url.clone().unwrap_or_else(|| format!("{} {}", s.command, s.args.join(" "))),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({"enabled": true, "servers": servers, "presets": PRESETS}))
+}
+
+/// Apply one change from the console or the app: `{"action": "add", "preset", "values"}`,
+/// `{"action": "import", "json"}`, `{"action": "toggle", "name", "enabled"}` or
+/// `{"action": "remove", "name"}`. Secrets go through `store`; `forget` removes one.
+pub fn change(
+    request: &Value,
+    store: &dyn Fn(&str, &str) -> Result<(), String>,
+    forget: &dyn Fn(&str),
+) -> Result<Value, String> {
+    let text = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_string);
+    let mut list = Connections::load()?;
+    let mut notes = Vec::new();
+    match text("action").as_deref() {
+        Some("add") => {
+            let id = text("preset").ok_or("\"preset\" is required")?;
+            let values: HashMap<String, String> = request
+                .get("values")
+                .and_then(Value::as_object)
+                .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
+                .unwrap_or_default();
+            let (server, secrets) = from_preset(&id, &values)?;
+            for (account, value) in secrets {
+                store(&account, &value)?;
+            }
+            notes.push(format!("added {}", server.name));
+            list.upsert(server)?;
+        }
+        Some("import") => {
+            let imported = import(&text("json").ok_or("\"json\" is required")?)?;
+            for (account, value) in imported.secrets {
+                store(&account, &value)?;
+            }
+            notes.extend(imported.notes);
+            for server in imported.servers {
+                notes.push(format!("imported {}", server.name));
+                list.upsert(server)?;
+            }
+        }
+        Some("toggle") => {
+            let name = text("name").ok_or("\"name\" is required")?;
+            let enabled = request.get("enabled").and_then(Value::as_bool).ok_or("\"enabled\" is required")?;
+            list.set_enabled(&name, enabled)?;
+        }
+        Some("remove") => {
+            let name = text("name").ok_or("\"name\" is required")?;
+            if let Some(server) = list.get(&name).cloned() {
+                for var in server.secret_env.iter().map(String::as_str).chain(server.auth.as_deref().map(|_| "TOKEN")) {
+                    forget(&secret_account(&name, var));
+                }
+            }
+            if !list.remove(&name) {
+                return Err(format!("no connection named '{name}'"));
+            }
+        }
+        _ => return Err("\"action\" must be add, import, toggle or remove".into()),
+    }
+    list.save()?;
+    Ok(serde_json::json!({"notes": notes}))
+}
+
 /// A name CIPHER accepts, from any name another app used.
 fn sanitize(name: &str) -> String {
     let mut out: String = name

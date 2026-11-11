@@ -55,6 +55,9 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// system prompt.
 const MAX_DESCRIPTION: usize = 1024;
 
+/// How long a server may take to start and list its tools.
+const HANDSHAKE_SECS: u64 = 180;
+
 /// The most a single image, audio clip or resource blob may be once decoded.
 const MAX_MEDIA: usize = 20 * 1024 * 1024;
 
@@ -359,7 +362,9 @@ impl Client {
             name: config.name.clone(),
             transport,
             next_id: 0,
-            timeout: Duration::from_secs(config.timeout_secs.clamp(1, 600)),
+            // Starting can take far longer than a call: `npx` and `uvx` download the server the
+            // first time. The handshake gets its own deadline; calls get the configured one.
+            timeout: Duration::from_secs(config.timeout_secs.clamp(1, 600).max(HANDSHAKE_SECS)),
             capabilities: Value::Null,
         };
         let init = client.request(
@@ -746,6 +751,7 @@ pub fn connect_with(config: &ServerConfig, secrets: Secrets) -> Result<(Vec<McpT
     let mut client = Client::start(config, secrets)?;
     let offered = client.list_tools()?;
     let resources = client.has_resources();
+    client.timeout = Duration::from_secs(config.timeout_secs.clamp(1, 600));
     let client = Arc::new(Mutex::new(client));
 
     let mut accepted = Vec::new();
