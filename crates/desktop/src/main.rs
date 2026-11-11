@@ -551,7 +551,7 @@ use cipher_mcp::connections::{self as conns, Connections};
 
 fn store_secrets(secrets: Vec<(String, String)>) -> Result<(), String> {
     for (account, value) in secrets {
-        keys::set(&account, &value).map_err(|e| format!("could not store a secret: {e}"))?;
+        keys::store(&account, &value)?;
     }
     Ok(())
 }

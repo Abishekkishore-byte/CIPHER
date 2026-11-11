@@ -572,8 +572,13 @@ pub fn qualified(server: &str, tool: &str) -> String {
 /// the owner's project.
 fn media_dir(workspace: &Path) -> PathBuf {
     let own = workspace.join(".cipher");
-    if own.is_dir() {
-        own.join("media")
+    let media = own.join("media");
+    // The project is repository content: a `.cipher` or `.cipher/media` that is a link could
+    // send the files somewhere else, so only real folders are used.
+    let real = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+    let media_ok = real(&media) || std::fs::symlink_metadata(&media).is_err();
+    if real(&own) && media_ok {
+        media
     } else {
         std::env::temp_dir().join("cipher-media")
     }

@@ -352,6 +352,13 @@ mod tests {
     }
 
     #[test]
+    fn imported_values_with_spaces_are_kept_whole() {
+        let json = r#"{"mcpServers": {"db": {"command": "uvx", "args": ["mcp-server-sqlite"], "env": {"DB_PATH": "C:\\My Files\\app.db"}}}}"#;
+        let imported = import(json).unwrap();
+        assert_eq!(imported.secrets, vec![("mcp:db:DB_PATH".to_string(), "C:\\My Files\\app.db".to_string())]);
+    }
+
+    #[test]
     fn the_file_round_trips_and_toggles() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("connections.json");

@@ -65,6 +65,20 @@ pub fn set(provider: &str, key: &str) -> Result<(), String> {
     entry(provider)?.set_password(key).map_err(|e| format!("could not store the key: {e}"))
 }
 
+/// Store any other secret (a token or setting an MCP server needs) under `account`. Looser
+/// than [`set`]: a value may contain spaces, as a path or a connection string can, but not
+/// line breaks.
+pub fn store(account: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("{account}: the value is empty"));
+    }
+    if value.len() > MAX_LEN || value.chars().any(|c| c.is_control()) {
+        return Err(format!("{account}: not a value that can be stored"));
+    }
+    entry(account)?.set_password(value).map_err(|e| format!("could not store {account}: {e}"))
+}
+
 /// Remove the stored key for `provider`. `Ok(false)` if there was none.
 pub fn remove(provider: &str) -> Result<bool, String> {
     match entry(provider)?.delete_credential() {
@@ -103,6 +117,14 @@ mod tests {
         assert_eq!((key.as_str(), source), ("from-env", Source::Environment));
         std::env::remove_var("CIPHER_TEST_KEYS_ENV_ONE");
         assert!(get("cipher-test-one", Some("CIPHER_TEST_KEYS_ENV_ONE")).is_none());
+    }
+
+    #[test]
+    fn a_server_setting_may_contain_spaces_but_not_line_breaks() {
+        use_mock_store();
+        assert!(store("cipher-test-store", "C:\\My Files\\app.db").is_ok());
+        assert!(store("cipher-test-store", "two\nlines").is_err());
+        assert!(store("cipher-test-store", "  ").is_err());
     }
 
     #[test]

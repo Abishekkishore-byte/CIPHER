@@ -292,7 +292,10 @@ pub(crate) mod http {
         body: &Value,
         timeout_secs: u64,
     ) -> Result<Value, ModelError> {
+        // No redirects: an API call has no reason to be sent elsewhere, and a key in a header
+        // ureq does not know is secret (Anthropic's `x-api-key`) would follow it.
         let agent = ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build();
         let mut request = agent.post(url).set("content-type", "application/json");
