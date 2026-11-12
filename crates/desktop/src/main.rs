@@ -748,6 +748,16 @@ fn main() {
     let port = Arc::new(AtomicU16::new(0));
     let guard_port = port.clone();
     tauri::Builder::default()
+        // One CIPHER at a time: opening it again brings the running window forward. A second
+        // copy could not open its window anyway (WebView2 keeps its profile folder locked) and
+        // would otherwise just vanish.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .manage(AppState {
             engine: Mutex::new(None),
             prefs: Mutex::new(load_prefs()),

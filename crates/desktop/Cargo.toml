@@ -18,3 +18,4 @@ rfd = "0.15"
 cipher-model = { path = "../model" }
 # The owner's connections file and its presets. The app edits the list; only the engine starts servers.
 cipher-mcp = { path = "../mcp" }
+tauri-plugin-single-instance = "2"
