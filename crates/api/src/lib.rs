@@ -423,7 +423,10 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
         (Method::Post, ["sessions", id, "tool"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| tool(state, id, s, &body))),
         (Method::Get, ["sessions", id, "live"]) => {
-            need(Scope::Operator).unwrap_or_else(|| console::live_view(state, id))
+            // `?history=1`: also the conversation before this turn, for a page that opens a
+            // session mid-run — the run holds the session's lock, so /messages would wait.
+            let history = request.url().split_once('?').is_some_and(|(_, q)| q.split('&').any(|p| p == "history=1"));
+            need(Scope::Operator).unwrap_or_else(|| console::live_view(state, id, history))
         }
         (Method::Post, ["sessions", id, "approve"]) => {
             need(Scope::Operator).unwrap_or_else(|| console::approve(state, id, &body))
@@ -671,7 +674,7 @@ fn list(state: &State) -> (u16, Value) {
         .iter()
         .map(|(id, s)| match s.try_lock() {
             Ok(s) => info(id, &s).1,
-            Err(_) => json!({"id": id, "busy": true}),
+            Err(_) => json!({"id": id, "busy": true, "title": console::live_title(state, id)}),
         })
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));

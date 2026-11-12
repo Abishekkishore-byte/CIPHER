@@ -123,6 +123,8 @@ struct LiveState {
     pending_id: u64,
     decision: Option<(u64, Decision)>,
     result: Option<Value>,
+    /// The conversation as it stood when the turn began, as `/messages` shows it.
+    history: Value,
 }
 
 impl Live {
@@ -204,6 +206,9 @@ impl Approver for Ask {
     }
 }
 
+/// Told to the model with a plan-mode goal, and taken back out of the conversation afterwards.
+const PLAN_NOTE: &str = "\n\n(Plan mode: read only. Look into it and reply with a plan; nothing will be changed.)";
+
 /// Start a run on its own thread and return at once. The page follows it with
 /// `GET /sessions/{id}/live` and answers approvals with `POST /sessions/{id}/approve`.
 pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Value) {
@@ -220,6 +225,32 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
         live.state.lock().unwrap().running = true;
         runs.insert(id.to_string(), live.clone());
     }
+    {
+        let (_, mut shown) = messages(&session.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        live.state.lock().unwrap().history = shown["messages"].take();
+    }
+    // Permission modes, as the owner picks them in the composer:
+    //   ask         every risky tool waits for the owner (the default)
+    //   auto_edits  file writes and edits go ahead; anything else still asks
+    //   plan        read-only: for this turn the model is offered, and may use, only tools
+    //               that read. Enforced here by narrowing the session's tools, not by asking.
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("ask");
+    let mut named = crate::approve_list(body);
+    if mode == "auto_edits" {
+        named.extend(state.harness.registry.specs().into_iter().filter(|s| s.operation == "write").map(|s| s.name));
+    }
+    let readers: Option<Vec<String>> = (mode == "plan").then(|| {
+        state
+            .harness
+            .registry
+            .specs()
+            .into_iter()
+            .filter(|s| matches!(s.operation.as_str(), "read" | "mcp_read"))
+            .map(|s| s.name)
+            .collect()
+    });
+    let plan = readers.is_some();
+    let goal = if plan { format!("{goal}{PLAN_NOTE}") } else { goal };
     let (state, id, body) = (state.clone(), id.to_string(), body.clone());
     std::thread::spawn(move || {
         let _finish = Finish(live.clone());
@@ -227,8 +258,28 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
         s.cancel = Some(live.cancel.clone());
         let sink = live.clone();
         s.observer = Some(Arc::new(move |step: &agent::Step| sink.push_step(crate::step_json_protected(step))));
-        let ask = Ask { live: live.clone(), named: crate::approve_list(&body) };
+        let saved_tools = s.tools.clone();
+        if let Some(readers) = readers {
+            // Narrow, never widen: an intent or crew allowlist already on the session still holds.
+            let allowed = readers.into_iter().filter(|n| saved_tools.as_ref().map_or(true, |a| a.contains(n))).collect();
+            s.tools = Some(allowed);
+        }
+        let ask = Ask { live: live.clone(), named };
         let result = crate::run_turn(&state, &id, &mut s, &goal, &body, &ask);
+        s.tools = saved_tools;
+        if plan {
+            // The note was for the model, for this turn. The conversation keeps what the owner wrote.
+            let stripped = s.messages.iter_mut().rev().any(|m| match m {
+                cipher_core::model::Message::User { content } if content.ends_with(PLAN_NOTE) => {
+                    content.truncate(content.len() - PLAN_NOTE.len());
+                    true
+                }
+                _ => false,
+            });
+            if stripped {
+                crate::persist(&state, &id, &mut s);
+            }
+        }
         s.observer = None;
         s.cancel = None;
         drop(s);
@@ -237,13 +288,27 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
     (202, json!({"live": true}))
 }
 
-pub(crate) fn live_view(state: &State, id: &str) -> (u16, Value) {
+/// What a working session is called — its first message, as the model saw it — from the
+/// snapshot its run took. The session itself is locked until the run ends.
+pub(crate) fn live_title(state: &State, id: &str) -> Option<String> {
+    let runs = state.live.lock().unwrap();
+    let st = runs.get(id)?.state.lock().unwrap();
+    let first = st.history.as_array()?.iter().find(|m| m["role"] == "user")?;
+    let title = first["content"].as_str().map(|c| c.chars().take(80).collect());
+    title
+}
+
+pub(crate) fn live_view(state: &State, id: &str, history: bool) -> (u16, Value) {
     let runs = state.live.lock().unwrap();
     let Some(live) = runs.get(id) else {
         return (200, json!({"running": false, "steps": [], "pending": null, "result": null}));
     };
     let st = live.state.lock().unwrap();
-    (200, json!({"running": st.running, "steps": st.steps, "pending": st.pending, "result": st.result}))
+    let mut view = json!({"running": st.running, "steps": st.steps, "pending": st.pending, "result": st.result});
+    if history {
+        view["history"] = st.history.clone();
+    }
+    (200, view)
 }
 
 pub(crate) fn approve(state: &State, id: &str, body: &Value) -> (u16, Value) {

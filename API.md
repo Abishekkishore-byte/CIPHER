@@ -83,11 +83,17 @@ change, and nothing else:
   terminal prints a new one. `cipher ui` writes no `api.json`.
 
 The console's runs are **live**: `POST /sessions/{id}/run` with `"interactive": true` returns
-`202` at once; the run happens on its own thread.
+`202` at once; the run happens on its own thread. A live run also takes `"mode"`:
+
+| mode | what the run may do |
+|---|---|
+| `ask` (default) | every tool at or above the floor waits for an answer |
+| `auto_edits` | tools whose operation is `write` (file writes and edits) are approved; everything else still waits |
+| `plan` | for this turn the model is offered, and may use, only tools that read (`read`, `mcp_read`), narrowed further by any intent or allowlist already on the session. The goal is sent with a note asking for a plan; the note is removed from the stored conversation afterwards |
 
 | method | path | body | returns |
 |---|---|---|---|
-| GET | `/sessions/{id}/live` | — | `{running, steps, pending, result}` — steps so far (references only), the approval waiting, the final result |
+| GET | `/sessions/{id}/live` | — | `{running, steps, pending, result}` — steps so far (references only), the approval waiting, the final result. With `?history=1`, also `history`: the conversation as it stood when the turn began, as `/messages` shows it (the run holds the session, so `/messages` waits until it ends) |
 | POST | `/sessions/{id}/approve` | `{"approval": id, "decision": "once" \| "session" \| "deny"}` | `200`; `404` unless that approval is the one waiting |
 | POST | `/sessions/{id}/cancel` | `{}` | stops the run at the next step; a waiting approval resolves to deny |
 

@@ -739,6 +739,79 @@ fn a_denied_or_cancelled_approval_does_not_run_the_tool() {
 }
 
 #[test]
+fn plan_mode_offers_only_reading_tools_and_refuses_a_write() {
+    let api = console(vec![
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", json!({"path": "config.py", "content": "TIMEOUT = 99\n"})),
+        reply("Here is the plan."),
+    ]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    let run = api.url(&format!("/sessions/{id}/run"));
+    send("POST", &run, Some(&token), Some(json!({"goal": "raise the timeout", "interactive": true, "mode": "plan"})));
+    let done = follow(&api, &token, &id);
+    assert_eq!(done["running"], false, "plan mode never stops to ask: {done}");
+    let steps = done["result"]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["permitted"], true, "reading is allowed");
+    assert_eq!(steps[1]["permitted"], false, "the write is refused, not asked about: {done}");
+    assert!(std::fs::read_to_string(api._dir.path().join("config.py")).unwrap().contains("TIMEOUT = 3\n"));
+    // The plan-mode note was for the model: the conversation keeps only what the owner wrote.
+    let (_, messages) = send("GET", &api.url(&format!("/sessions/{id}/messages")), Some(&token), None);
+    assert_eq!(messages["messages"][0]["content"], "raise the timeout", "{messages}");
+
+    // The next turn in ask mode has every tool back.
+    let api2 = console(vec![call("write_file", json!({"path": "config.py", "content": "x"})), reply("asked")]);
+    let token2 = sign_in(&api2);
+    let id2 = new_session(&api2, &token2);
+    send("POST", &api2.url(&format!("/sessions/{id2}/run")), Some(&token2), Some(json!({"goal": "edit", "interactive": true, "mode": "ask"})));
+    assert_eq!(follow(&api2, &token2, &id2)["pending"]["tool"], "write_file");
+}
+
+#[test]
+fn a_page_opening_a_session_mid_turn_gets_the_conversation_so_far() {
+    let api = console(vec![reply("first answer"), call("write_file", json!({"path": "config.py", "content": "x"})), reply("done")]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    let run = api.url(&format!("/sessions/{id}/run"));
+    send("POST", &run, Some(&token), Some(json!({"goal": "hello", "interactive": true})));
+    assert_eq!(follow(&api, &token, &id)["running"], false);
+    send("POST", &run, Some(&token), Some(json!({"goal": "edit it", "interactive": true})));
+    assert_eq!(follow(&api, &token, &id)["pending"]["tool"], "write_file");
+
+    // The run holds the session, so the page asks the live view for what came before it.
+    let (_, plain) = send("GET", &api.url(&format!("/sessions/{id}/live")), Some(&token), None);
+    assert!(plain.get("history").is_none(), "only on request: {plain}");
+    let (status, view) = send("GET", &api.url(&format!("/sessions/{id}/live?history=1")), Some(&token), None);
+    assert_eq!(status, 200);
+    let history = view["history"].as_array().expect("history");
+    assert_eq!(history.len(), 2, "{view}");
+    assert_eq!(history[0]["content"], "hello");
+    assert_eq!(history[1]["content"], "first answer");
+    // The session list names it by its first message even while it is locked.
+    let (_, list) = send("GET", &api.url("/sessions"), Some(&token), None);
+    let me = list["sessions"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
+    assert_eq!((me["busy"].clone(), me["title"].clone()), (json!(true), json!("hello")), "{list}");
+    send("POST", &api.url(&format!("/sessions/{id}/cancel")), Some(&token), Some(json!({})));
+}
+
+#[test]
+fn auto_accept_edits_writes_without_asking() {
+    let api = console(vec![
+        call("write_file", json!({"path": "config.py", "content": "API_KEY = \"CREDENTIAL_01\"\nTIMEOUT = 30\n"})),
+        reply("Done."),
+    ]);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/tool")), Some(&token), Some(json!({"tool": "read_file", "arguments": {"path": "config.py"}})));
+    send("POST", &api.url(&format!("/sessions/{id}/run")), Some(&token), Some(json!({"goal": "edit", "interactive": true, "mode": "auto_edits"})));
+    let done = follow(&api, &token, &id);
+    assert_eq!(done["running"], false, "{done}");
+    assert_eq!(done["result"]["steps"][0]["permitted"], true, "{done}");
+    let on_disk = std::fs::read_to_string(api._dir.path().join("config.py")).unwrap();
+    assert!(on_disk.contains("TIMEOUT = 30") && on_disk.contains(KEY), "{on_disk}");
+}
+
+#[test]
 fn revealing_a_value_shows_it_to_the_owner_and_records_the_exposure() {
     let api = console(vec![]);
     let token = sign_in(&api);
