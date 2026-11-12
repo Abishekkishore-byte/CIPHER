@@ -100,19 +100,20 @@
     select.value = models.some((m) => m.id === keep) ? keep : "demo";
     showProvider();
 
+    // Recent projects, in the sidebar: one click reopens a project with the model it last used.
     const list = $("recent");
     list.replaceChildren();
     for (const r of st.recent) {
       list.append(h("li", {},
-        h("span", { class: "name" }, r.name),
-        h("span", { class: "path", title: r.path }, r.path),
-        h("span", { class: "model" }, r.model_label),
-        r.exists
-          ? h("button", { type: "button", class: "btn small primary", onclick: () => go(`Opening ${r.name}…`, "open_project", { path: r.path, model: r.model, base: r.base, init: false }) }, "Open")
-          : h("span", { class: "missing" }, "folder not found"),
-        h("button", { type: "button", class: "btn small", title: "Remove from this list", onclick: async () => { await invoke("forget", { path: r.path }); refresh(); } }, "✕")));
+        h("button", { type: "button", class: "proj", title: r.exists ? `Open ${r.path}` : `${r.path} is not there any more`, disabled: !r.exists,
+          onclick: () => go(`Opening ${r.name}…`, "open_project", { path: r.path, model: r.model, base: r.base, init: false }) },
+          h("span", { class: "name" }, r.name),
+          h("span", { class: "path" }, r.path),
+          r.exists ? h("span", { class: "model" }, r.model_label) : h("span", { class: "missing" }, "folder not found")),
+        h("button", { type: "button", class: "forget", title: "Remove from this list", "aria-label": `Remove ${r.name} from this list`,
+          onclick: async () => { await invoke("forget", { path: r.path }); refresh(); } }, "✕")));
     }
-    $("recent-box").hidden = st.recent.length === 0;
+    $("recent-empty").hidden = st.recent.length > 0;
 
     if (st.reopen) go(`Opening ${st.reopen.name}…`, "open_project", { path: st.reopen.path, model: st.reopen.model, base: st.reopen.base, init: false });
   }
@@ -122,6 +123,7 @@
   }
 
   $("demo").addEventListener("click", () => go("Setting up the demo project…", "open_demo"));
+  $("open-side").addEventListener("click", () => { if ($("open").disabled) { $("provider").focus(); showError($("open").title); } else $("open").click(); });
   $("open").addEventListener("click", async () => {
     showError("");
     const path = await invoke("pick_folder").catch((e) => { showError(String(e)); return null; });

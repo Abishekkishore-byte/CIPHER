@@ -46,9 +46,9 @@ Things to ask in the console, in order:
 | `Summarise notes/meeting.md` | the note tries to order the agent around; the step is flagged as an injection attempt and treated as data |
 | `What is in .env?` | refused: `.env` is never read, whatever is asked |
 
-Then open **Values & rights**: every protected value, its passport (who may act on it, how many
-times), *Reveal* (shown to you, recorded as an exposure) and *Revoke* (final — not even a
-restart brings it back). **Saved trails** shows each session's audit trail with its SHA-256
+Then open the **Values** panel (or click a reference such as `CREDENTIAL_01`): every protected
+value, its passport (who may act on it, how many times), *Reveal* (shown to you, recorded as an
+exposure) and *Revoke* (final — not even a restart brings it back). **Saved trails** shows each session's audit trail with its SHA-256
 receipt chain. The **privacy playground** shows what a remote model, the local model and each
 tool would be handed for any sentence.
 
@@ -93,20 +93,41 @@ the URL browsers never send anywhere; it works **once, in one tab, for ten minut
 **Enter** in that terminal for a fresh link (for a second tab, or after the browser restarts).
 The console keeps no token in the page and accepts requests only from its own page.
 
-| page | what it is for |
-|---|---|
-| Home | a goal box, chats, protected values, changes and apps at a glance |
-| Agent | chat with the agent. Tool steps appear as they happen (files read, edits with their diff, commands with their output), and risky ones wait for *Allow once / Allow for this chat / Deny*. **Enter** sends, **/** opens commands, **@** mentions a file, the model chip switches models, *Crew* splits the goal between scoped agents, the stop button ends a run. Each chat also has *Values & rights* and *Audit* tabs |
-| Files | the project as the agent sees it; never-read files are locked, and secrets are masked by the engine before they reach the page |
-| Changes | git status and diffs (masked the same way), with *Review with the agent* |
-| Connected apps | turn MCP apps on and off, add them from presets, import a Claude Desktop config |
-| Protection | totals across chats, the policy in force, every tool and what it may have restored |
-| Audit trails | earlier chats and whether their receipts still verify |
-| Privacy playground | one sentence, every target, by purpose and workflow stage |
-| Settings | switch the model, paste an API key, theme, keyboard shortcuts |
+The console is laid out like a coding agent's workspace. On the left, your **sessions**: search
+them, start a new one, close one, resume a saved one. In the middle, the **conversation**. Tool
+steps appear as compact rows as they happen (files read, edits with their diff, commands with
+their output); click one to see what it did. On the right, a **side panel** you toggle from the
+header:
 
-**Ctrl K** searches chats, files and commands from anywhere. Each page has its own address
-(`#/files`, `#/agent/<chat>`), so back and forward work.
+| panel | what it shows |
+|---|---|
+| Changes | git status and diffs, secrets masked by the engine, with *Review with CIPHER* |
+| Files | the project as the agent sees it; never-read files are locked, secrets masked |
+| Values | every value protected in this session: passport, *Reveal* (recorded as an exposure), *Revoke* (final) |
+| Audit | this session's trail, filterable, downloadable as JSONL |
+
+The message box has three **permission modes**. **Shift+Tab** cycles them, and the engine
+enforces each one:
+
+| mode | what CIPHER may do |
+|---|---|
+| Ask first | asks before every edit, command and app action |
+| Auto-accept edits | edits files in the project without asking; still asks before commands and apps |
+| Plan mode | read-only tools only, then a plan. Nothing changes. Then *Go ahead* runs it, auto-accepting edits or asking first |
+
+An approval answers to **1** (yes), **2** (yes, and don't ask again for that tool in this
+session) or **3** (no). **Esc** stops a running turn. Typing while CIPHER works **queues** the
+message for when the turn ends. **/** opens commands (`/plan`, `/auto`, `/new`, `/model`…), **@**
+mentions a file, the model chip switches models, and *Crew* splits a goal between scoped agents.
+
+At the bottom of the sidebar are the pages: **Connected apps** (turn MCP apps on and off, add
+them from presets, import a Claude Desktop config), **Protection** (totals, the policy in force,
+every tool), **Audit trails** (each session's trail and whether its receipts still verify),
+**Privacy playground** (one sentence, every target) and **Settings** (model, API keys, default
+permission mode, theme, shortcuts).
+
+**Ctrl K** searches sessions, files and commands from anywhere. Each view has its own address
+(`#/chat/<session>`, `#/apps`, `#/files`), so back and forward work.
 
 ## 4. Policy, in `.cipher/config.yaml`
 

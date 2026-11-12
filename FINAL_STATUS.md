@@ -1,14 +1,15 @@
-# CIPHER — Status (2026-10-11, phase 15: the desktop app)
+# CIPHER — Status (2026-11-12, v0.4.0: models, connected apps, the workspace console)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test` at the workspace root (core, tools, model, mcp, store, api, cli): **377 passed, 0 failed.**
+`cargo test --workspace --exclude cipher-desktop` (core, tools, model, mcp, store, api, cli):
+**427 passed, 0 failed** (2026-11-12).
 
 | suite | tests |
 |---|---|
-| cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts) | 104 |
+| cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts) | 113 |
 | core `agent_loop` (scripted model; progress observer, cancel) | 15 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
@@ -16,15 +17,16 @@ What is real, what is not, and what was not verified.
 | cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
 | tools `end_to_end` (real files, real tools) | 10 |
 | tools `crew` (planner + scoped workers, built-in and project roles, sealed intent) | 5 |
-| cipher-model unit (incl. the demo model) | 39 |
-| model `wire` (real HTTP to a local stand-in server) | 4 |
-| cipher-mcp unit | 3 |
-| mcp `gateway` (a real MCP server process over stdio) | 11 |
+| cipher-model unit (incl. the demo model, presets, prompted tool calls) | 58 |
+| model `wire` (real HTTP to a local stand-in server) | 5 |
+| cipher-mcp unit (incl. connections and presets) | 12 |
+| mcp `gateway` (a real MCP server process over stdio) | 15 |
+| mcp `http` (Streamable HTTP against an in-process server) | 2 |
 | cipher-store unit (sealing, tamper, expiry, removal, key wrapping, trails + receipts) | 29 |
 | store `resume` (a session across a simulated restart; a revocation surviving one) | 2 |
-| cipher-api unit | 4 |
-| api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, reveal, playground, trails, resume) | 30 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project) | 37 |
+| cipher-api unit | 6 |
+| api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, permission modes, mid-turn history, reveal, playground, trails, resume, files, changes, models, apps) | 33 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project) | 38 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
 (not a default member): 2 passed.
@@ -528,9 +530,24 @@ and database password, and the model's transcript contains neither.
 - A per-user connections file with eight presets and import from Claude Desktop / Cursor
   configs, in the CLI (`cipher connections`) and on the app's welcome screen.
 
+**The console as a coding-agent workspace.**
+- Sessions sidebar (search, new, close, resume), a centred conversation with tool steps as
+  compact expandable rows, and a side panel for Changes, Files, Values and Audit.
+- Permission modes, enforced by the engine (`mode` on a live run): *Ask first*; *Auto-accept
+  edits* (write tools are approved, everything else still asks); *Plan mode* (the session's
+  tools are narrowed to read-only ones for that turn, and the plan-mode note given to the model
+  is removed from the conversation afterwards). Shift+Tab cycles them.
+- Approvals answer to 1/2/3, Esc stops a turn, a message typed while CIPHER works is queued.
+- The desktop welcome screen uses the same layout: recent projects in a sidebar.
+- Fixed on the way: *Stop* sent no request body and was refused with 415; a masked secret in
+  the file viewer showed as `[object HTMLSpanElement]`.
+
 **Verified:**
 - Against stand-ins: a stdio fixture server and an in-process HTTP server, plus mock model
   servers.
+- The console, in a browser against the demo model: an approval answered with `1`, a plan-mode
+  turn (read only, the write refused), *Go ahead* with auto-accept, the Changes, Files and
+  Values panels, light and dark, phone width.
 - The Blender preset connected for real on the build machine (`uvx blender-mcp`, 11 tools)
   without Blender itself running.
 
