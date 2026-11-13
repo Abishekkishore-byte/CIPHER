@@ -432,7 +432,7 @@
     if (!goal) return;
     if (goal.startsWith("/")) return slash(goal);
     if (S.view !== "chat") { S.view = "chat"; mark(); renderAll(); }
-    if (running()) { S.queue.push(goal); syncComposer(); toast("Queued. It is sent when this turn finishes."); return; }
+    if (running()) { S.queue.push(goal); syncComposer(); return; }
     S.planned = null;
     if (!S.current) return startChat(goal);
     runGoal(goal);
@@ -490,10 +490,10 @@
   }
   async function decide(approval, decision) { await attempt(() => api("POST", `/sessions/${S.current}/approve`, { approval, decision })); }
   function setMode(id) { S.mode = modeOf(id).id; local("cipher.mode", S.mode); syncComposer(); }
+  // The mode button shows the mode, and its tooltip says what it means: no toast on each press.
   function cycleMode() {
     const i = MODES.findIndex((m) => m.id === S.mode);
     setMode(MODES[(i + 1) % MODES.length].id);
-    toast(`${modeOf(S.mode).label}. ${modeOf(S.mode).note}`);
   }
 
   // ---- the frame ----------------------------------------------------------------------
@@ -521,12 +521,15 @@
       renderAll();
       return true;
     }
+    // Pages first: `#/audit` is the Audit trails page, not the session's audit panel.
+    if (PAGES.includes(v)) {
+      S.view = v;
+      if (v === "audit") { S.trail = null; loadTrails(); }
+      renderAll();
+      return true;
+    }
     if (PANELS.some(([p]) => p === v)) { S.view = "chat"; S.panel = v; renderAll(); return true; }
-    if (!PAGES.includes(v)) return false;
-    S.view = v;
-    if (v === "audit") loadTrails();
-    renderAll();
-    return true;
+    return false;
   }
   function renderAll() { renderSessions(); renderSideFoot(); renderMain(); renderPanel(); }
   function isDark() { return document.documentElement.dataset.theme === "dark"; }
