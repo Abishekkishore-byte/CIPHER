@@ -456,26 +456,40 @@ pub(crate) fn project(state: &State) -> (u16, Value) {
     )
 }
 
-/// Sessions sealed to disk, from their plaintext headers — no key needed, nothing decrypted.
-/// `open` says whether one is already loaded on this server.
+/// Sessions sealed to disk, from their plaintext headers. `open` says whether one is already
+/// loaded on this server. The title — the first thing asked, as the model saw it — is not in
+/// the header (that would put conversation text on disk unencrypted): it is read by unsealing
+/// the most recent sessions with this engine's key, and nothing is written back.
 pub(crate) fn saved(state: &State) -> (u16, Value) {
     let Some(store) = &state.harness.store else {
         return (200, json!({"enabled": false, "sessions": []}));
     };
-    let open = state.sessions.lock().unwrap();
+    let open: std::collections::HashSet<String> = state.sessions.lock().unwrap().keys().cloned().collect();
     let mut headers = store.list();
     headers.sort_by(|a, b| b.updated.cmp(&a.updated));
     let shown: Vec<Value> = headers
         .iter()
         .take(100)
-        .map(|h| {
+        .enumerate()
+        .map(|(i, h)| {
+            let expired = store.is_expired(h);
+            let title = (i < 30 && !expired)
+                .then(|| store.load(&h.id).ok())
+                .flatten()
+                .and_then(|loaded| {
+                    loaded.messages.iter().find_map(|m| match m {
+                        Message::User { content } => Some(content.chars().take(80).collect::<String>()),
+                        _ => None,
+                    })
+                });
             json!({
                 "id": h.id,
+                "title": title,
                 "messages": h.messages,
                 "updated": h.updated,
                 "model": h.model,
-                "expired": store.is_expired(h),
-                "open": open.contains_key(&h.id),
+                "expired": expired,
+                "open": open.contains(&h.id),
             })
         })
         .collect();

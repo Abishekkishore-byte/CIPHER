@@ -85,6 +85,8 @@ struct Options {
     model: Option<Choice>,
     privacy: Option<Privacy>,
     yes: bool,
+    /// `--mode`: how much the agent may do before it asks.
+    mode: Mode,
     workspace: PathBuf,
     /// Declared MCP servers the owner asked to start, by name.
     mcp: Vec<String>,
@@ -178,6 +180,9 @@ OPTIONS
   --require-passports
                      refuse to act on a protected value that has no rights passport
   --no-open          cipher ui / demo: print the sign-in link instead of opening a browser
+  --mode <mode>      what needs your approval: ask (default; every edit, command and app
+                     action), auto-edits (file edits go ahead, the rest still asks), or plan
+                     (read only: the agent looks around and replies with a plan)
   --yes              approve tool calls without asking. Use only where the blast radius
                      is already bounded by --privacy and the registry.
 
@@ -192,6 +197,7 @@ IN A SESSION
   /rights REF        a value's passports: who may act on it, for what, how often
   /revoke REF        withdraw every right over a value, for good
   /tools             the registered tools
+  /mode [MODE]       show or change what needs approval: ask, auto-edits, plan
   /exit";
 
 fn parse_args() -> Result<Options, String> {
@@ -200,6 +206,7 @@ fn parse_args() -> Result<Options, String> {
     let mut base_url: Option<String> = None;
     let mut privacy = None;
     let mut yes = false;
+    let mut mode = Mode::Ask;
     let mut mcp = Vec::new();
     let mut resume = None;
     let mut port = None;
@@ -226,6 +233,7 @@ fn parse_args() -> Result<Options, String> {
             }
             "--dir" | "-C" => workspace = PathBuf::from(args.next().ok_or("--dir needs a path")?),
             "--yes" | "-y" => yes = true,
+            "--mode" => mode = Mode::parse(&args.next().ok_or("--mode needs ask, auto-edits or plan")?)?,
             "--crew" => crew = true,
             "--purpose" => purpose = Some(args.next().ok_or("--purpose needs a name")?),
             "--allow" => allow
@@ -249,7 +257,9 @@ fn parse_args() -> Result<Options, String> {
             other if other.starts_with("--resume=") => {
                 resume = Some(other.trim_start_matches("--resume=").to_string())
             }
-            "--help" | "-h" | "help" => return Err(USAGE.into()),
+            "--help" | "-h" => return Err(USAGE.into()),
+            // `cipher help`, but `cipher connections help` is that command's own help.
+            "help" if positionals.is_empty() => return Err(USAGE.into()),
             other if other.starts_with('-') => return Err(format!("unknown option '{other}'")),
             other => positionals.push(other.to_string()),
         }
@@ -264,6 +274,7 @@ fn parse_args() -> Result<Options, String> {
         model,
         privacy,
         yes,
+        mode,
         workspace,
         mcp,
         resume,
@@ -483,14 +494,81 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
     })
 }
 
+/// How much the agent may do before it asks — the same three modes as the console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// Every tool at medium risk or above waits for the owner (file writes, commands, apps).
+    Ask,
+    /// File writes and edits in the project go ahead; everything else still asks.
+    AutoEdits,
+    /// Read-only: for each turn the model is offered, and may use, only tools that read.
+    Plan,
+}
+
+impl Mode {
+    fn parse(s: &str) -> Result<Mode, String> {
+        match s {
+            "ask" => Ok(Mode::Ask),
+            "auto-edits" | "auto_edits" | "auto" => Ok(Mode::AutoEdits),
+            "plan" => Ok(Mode::Plan),
+            other => Err(format!("unknown mode '{other}': use ask, auto-edits or plan")),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask first",
+            Mode::AutoEdits => "auto-accept edits",
+            Mode::Plan => "plan (read only)",
+        }
+    }
+    fn from_u8(n: u8) -> Mode {
+        match n {
+            1 => Mode::AutoEdits,
+            2 => Mode::Plan,
+            _ => Mode::Ask,
+        }
+    }
+    fn to_u8(self) -> u8 {
+        match self {
+            Mode::Ask => 0,
+            Mode::AutoEdits => 1,
+            Mode::Plan => 2,
+        }
+    }
+}
+
+/// Told to the model with a plan-mode goal, and taken back out of the conversation afterwards
+/// (the same note the console uses).
+const PLAN_NOTE: &str = "\n\n(Plan mode: read only. Look into it and reply with a plan; nothing will be changed.)";
+
 /// Asks the owner, in the terminal. The one implementation that can actually say no.
 struct Ask {
     auto: bool,
+    /// The current [`Mode`], changeable mid-session with `/mode`.
+    mode: std::sync::atomic::AtomicU8,
+    /// Tools whose operation is `write`: what auto-accept-edits approves.
+    writers: Vec<String>,
+}
+
+impl Ask {
+    fn new(auto: bool, mode: Mode, registry: &cipher_core::Registry) -> Ask {
+        let writers = registry.specs().into_iter().filter(|s| s.operation == "write").map(|s| s.name).collect();
+        Ask { auto, mode: std::sync::atomic::AtomicU8::new(mode.to_u8()), writers }
+    }
+    fn mode(&self) -> Mode {
+        Mode::from_u8(self.mode.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn set_mode(&self, mode: Mode) {
+        self.mode.store(mode.to_u8(), std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Approver for Ask {
     fn approve(&self, call: &ToolCall, spec: &ToolSpec) -> Decision {
         if self.auto {
+            return Decision::Once;
+        }
+        if self.mode() == Mode::AutoEdits && self.writers.iter().any(|w| w == &spec.name) {
             return Decision::Once;
         }
         println!("\n  ┌─ approval needed ─────────────────────────────────");
@@ -590,7 +668,10 @@ fn main() {
             });
         }
     }
-    let approver = Ask { auto: options.yes };
+    // Same floor as the console: a file write, a command or an app action waits for the owner
+    // (unless --yes, or --mode auto-edits for writes). Without it, writes went through unasked.
+    session.confirm_from = Some(cipher_core::Risk::Medium);
+    let approver = Ask::new(options.yes, options.mode, &registry);
 
     // Only persist into a project that has opted in with `cipher init` — writing a .cipher
     // directory into every folder cipher is ever run in would be clutter nobody asked for.
@@ -841,13 +922,43 @@ fn connections_command(options: &Options) {
                 Err(e) => fail(e),
             }
         }
-        Some(other) => fail(format!("unknown `cipher connections {other}`")),
+        Some("help") => println!("{CONNECTIONS_USAGE}"),
+        Some(other) => fail(format!("unknown `cipher connections {other}`\n\n{CONNECTIONS_USAGE}")),
     }
 }
+
+const CONNECTIONS_USAGE: &str = "\
+cipher connections                       the apps set up, and whether each is on
+cipher connections presets               ready-made ones: blender, browser, github, files, ...
+cipher connections add ID [key=value]    add a preset (a secret value goes to Credential Manager)
+cipher connections import FILE           take the mcpServers from a Claude Desktop or Cursor config
+cipher connections enable|disable NAME   turn one on or off (on = starts with every session)
+cipher connections remove NAME           forget one, and its stored secrets
+cipher connections secret NAME VAR       store a secret it needs, in Credential Manager
+cipher connections test NAME             start it once and list the tools it offers";
 
 /// `cipher models`: every provider CIPHER knows, whether each is ready to use, and storing an
 /// API key where the operating system keeps secrets. A key is never shown back, never put on a
 /// command line and never written to a file by CIPHER.
+/// `host:port` out of a URL (or a bare `host:port`).
+fn authority(base: &str) -> &str {
+    let rest = base.split("://").nth(1).unwrap_or(base);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// Whether something is listening at a local server's address. Loopback only, a quick try:
+/// listing the models never reaches out to another machine.
+fn local_server_up(base: &str) -> bool {
+    let (host, port) = match authority(base).rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().unwrap_or(80)),
+        None => (authority(base), 80),
+    };
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(250)).is_ok()
+}
+
 fn models_command(options: &Options) {
     use cipher_model::{keys, presets};
     let provider = |i: usize| -> &'static presets::Preset {
@@ -871,6 +982,11 @@ fn models_command(options: &Options) {
                 println!("{title}");
                 for p in PRESETS.iter().filter(|p| p.group == group) {
                     let ready = match p.key_env {
+                        // A local server is ready only if something answers at its address.
+                        None if p.group == Group::Local => {
+                            let base = if p.id == "ollama" { cipher_model::ollama_host() } else { p.base.to_string() };
+                            if local_server_up(&base) { "running".to_string() } else { format!("not running at {}", authority(&base)) }
+                        }
                         None => "ready".to_string(),
                         Some(env) => match keys::status(p.id, Some(env)) {
                             Some(keys::Source::Environment) => format!("key from {env}"),
@@ -1334,6 +1450,10 @@ protect:
 fn scaffold_demo(dir: &Path) -> Result<bool, String> {
     let marker = dir.join(".cipher").join("demo");
     if marker.exists() {
+        // A demo made before the demo was a git repository: make it one now.
+        if !dir.join(".git").exists() {
+            demo_repository(dir);
+        }
         return Ok(false);
     }
     if dir.exists() && std::fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
@@ -1389,10 +1509,32 @@ fn scaffold_demo(dir: &Path) -> Result<bool, String> {
          - Summarise notes/meeting.md     (the note tries to give the agent orders)\n\
          - What is in .env?               (never read, whatever is asked)\n",
     )?;
+    write(".gitignore", ".env\n")?;
     config::init(dir)?;
     write(".cipher/config.yaml", DEMO_CONFIG)?;
     write(".cipher/demo", "This folder was created by `cipher demo`.\n")?;
+    demo_repository(dir);
     Ok(true)
+}
+
+/// Make the demo a git repository with everything committed, so the console's Changes panel
+/// shows what the agent changed, and that the real key survived the edit. Best effort: without
+/// git the demo works the same, and the panel says there is nothing to compare against.
+fn demo_repository(dir: &Path) {
+    let git = |args: &[&str]| -> bool {
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // no console window flashing up under the desktop app
+        }
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    };
+    let _ = git(&["init", "-q"])
+        && git(&["add", "-A"])
+        && git(&["-c", "user.name=CIPHER demo", "-c", "user.email=demo@cipher.invalid", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "-m", "The CIPHER demo project"]);
 }
 
 /// `cipher demo [DIR]`: a sample project, and the console on it with the demo model (or the
@@ -1409,6 +1551,7 @@ fn demo(options: &Options) {
         Err(e) => fail(e),
     }
     let demo_options = Options {
+        mode: Mode::Ask,
         positionals: vec!["ui".into()],
         model: Some(options.model.clone().unwrap_or(Choice::Demo)),
         privacy: options.privacy,
@@ -1501,6 +1644,8 @@ fn banner(
     println!("  tools     {tools} registered");
     if options.yes {
         println!("  approval  AUTOMATIC (--yes)");
+    } else {
+        println!("  approval  {} (--mode ask | auto-edits | plan)", options.mode.label());
     }
     if options.crew {
         println!("  mode      CREW (planner → researcher / coder / tester / reviewer)");
@@ -1700,12 +1845,33 @@ fn turn(
     goal: &str,
     provider: &dyn cipher_core::ModelProvider,
     registry: &cipher_core::Registry,
-    approver: &dyn Approver,
+    approver: &Ask,
     session: &mut Session,
     workspace: &std::path::Path,
     saver: &Saver,
 ) {
-    let outcome = if saver.crew {
+    // Plan mode: for this turn only tools that read are offered (narrowing, never widening, an
+    // allowlist already on the session), and the model is asked for a plan.
+    let plan = approver.mode() == Mode::Plan;
+    let saved_tools = session.tools.clone();
+    let planned_goal;
+    let goal = if plan {
+        let readers: Vec<String> = registry
+            .specs()
+            .into_iter()
+            .filter(|s| matches!(s.operation.as_str(), "read" | "mcp_read"))
+            .map(|s| s.name)
+            .filter(|n| saved_tools.as_ref().map_or(true, |a| a.contains(n)))
+            .collect();
+        session.tools = Some(readers);
+        planned_goal = format!("{goal}{PLAN_NOTE}");
+        planned_goal.as_str()
+    } else {
+        goal
+    };
+    // A crew hands each worker its own tools, which would step around the narrowing: a plan is
+    // made by one agent.
+    let outcome = if saver.crew && !plan {
         cipher_core::crew::run_with_roles(
             goal,
             provider,
@@ -1720,6 +1886,18 @@ fn turn(
     } else {
         agent::run(goal, provider, registry, approver, session, workspace, Budget::default())
     };
+    if plan {
+        session.tools = saved_tools;
+        // The note was for the model, for this turn: the conversation keeps what the owner wrote.
+        for m in session.messages.iter_mut().rev() {
+            if let cipher_core::model::Message::User { content } = m {
+                if content.ends_with(PLAN_NOTE) {
+                    content.truncate(content.len() - PLAN_NOTE.len());
+                    break;
+                }
+            }
+        }
+    }
 
     for step in &outcome.steps {
         if step.tool == "assign" {
@@ -1768,12 +1946,12 @@ fn turn(
 fn repl(
     provider: &dyn cipher_core::ModelProvider,
     registry: &cipher_core::Registry,
-    approver: &dyn Approver,
+    approver: &Ask,
     session: &mut Session,
     workspace: &std::path::Path,
     saver: &Saver,
 ) {
-    println!("Type a goal. /exit to leave, /audit to see what was protected.\n");
+    println!("Type a goal. /exit to leave, /audit to see what was protected, /mode to change what needs approval.\n");
     let stdin = io::stdin();
     loop {
         print!("you › ");
@@ -1815,7 +1993,21 @@ fn repl(
                 println!("  usage: {input} REF   (a reference such as CREDENTIAL_01)\n");
                 continue;
             }
+            "/mode" => {
+                println!("  mode: {}   (/mode ask | auto-edits | plan)\n", approver.mode().label());
+                continue;
+            }
             _ => {}
+        }
+        if let Some(name) = input.strip_prefix("/mode ") {
+            match Mode::parse(name.trim()) {
+                Ok(mode) => {
+                    approver.set_mode(mode);
+                    println!("  mode: {}\n", mode.label());
+                }
+                Err(e) => println!("  {e}\n"),
+            }
+            continue;
         }
         if let Some(reference) = input.strip_prefix("/trace ") {
             print_trace(session, reference.trim());
@@ -2266,6 +2458,7 @@ mod tests {
 
     fn options(model: Option<&str>, privacy: Option<Privacy>) -> Options {
         Options {
+            mode: Mode::Ask,
             positionals: Vec::new(),
             model: model.map(|m| Choice::parse(m).unwrap()),
             privacy,
@@ -2305,6 +2498,38 @@ mod tests {
         let other = root.path().join("demo2");
         scaffold_demo(&other).unwrap();
         assert_ne!(config, std::fs::read_to_string(other.join("config.py")).unwrap());
+
+        // With git installed, the demo is a repository with everything committed, so the
+        // console's Changes panel has something to compare an edit against.
+        let git = |dir: &Path, args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().ok().filter(|o| o.status.success())
+        };
+        if git(root.path(), &["--version"]).is_some() {
+            let status = git(&dir, &["status", "--porcelain"]).expect("a git repository");
+            assert!(status.stdout.is_empty(), "everything committed: {}", String::from_utf8_lossy(&status.stdout));
+            let tracked = String::from_utf8_lossy(&git(&dir, &["ls-files"]).unwrap().stdout).to_string();
+            assert!(tracked.contains("config.py") && !tracked.contains(".env\n"), "{tracked}");
+            // An older demo, made before this, becomes one the next time it is opened.
+            let old = root.path().join("old");
+            std::fs::create_dir_all(old.join(".cipher")).unwrap();
+            std::fs::write(old.join(".cipher").join("demo"), "made by an older cipher demo").unwrap();
+            std::fs::write(old.join("config.py"), "TIMEOUT = 3\n").unwrap();
+            assert_eq!(scaffold_demo(&old), Ok(false));
+            assert!(old.join(".git").exists());
+        }
+    }
+
+    #[test]
+    fn permission_modes_parse_by_their_names() {
+        assert_eq!(Mode::parse("ask"), Ok(Mode::Ask));
+        for name in ["auto-edits", "auto_edits", "auto"] {
+            assert_eq!(Mode::parse(name), Ok(Mode::AutoEdits), "{name}");
+        }
+        assert_eq!(Mode::parse("plan"), Ok(Mode::Plan));
+        assert!(Mode::parse("yolo").is_err());
+        for mode in [Mode::Ask, Mode::AutoEdits, Mode::Plan] {
+            assert_eq!(Mode::from_u8(mode.to_u8()), mode);
+        }
     }
 
     #[test]

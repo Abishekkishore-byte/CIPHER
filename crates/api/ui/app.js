@@ -361,6 +361,17 @@
     return changesLoading;
   }
   async function loadIndex() { if (!S.index) { const r = await attempt(() => api("GET", "/files/index")); S.index = r ? r.files : []; } return S.index; }
+  /** Files matching a query, best first: the name starting with it, then the name containing it,
+   *  then anywhere in the path; shorter paths first within each. */
+  function rankFiles(files, query) {
+    const q = query.toLowerCase();
+    const score = (f) => {
+      const path = f.toLowerCase();
+      const name = path.split(/[\\/]/).pop();
+      return name.startsWith(q) ? 0 : name.includes(q) ? 1 : path.includes(q) ? 2 : 3;
+    };
+    return files.map((f) => [score(f), f]).filter(([s]) => s < 3).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || a[1].localeCompare(b[1])).map(([, f]) => f);
+  }
   const isDemo = () => !!(S.project && /^demo/.test((S.models && S.models.current) || S.project.model));
   const totals = () => S.sessions.reduce((t, s) => {
     const p = s.privacy || {};
@@ -731,9 +742,8 @@
       const at = /(^|\s)@([\w./\\-]*)$/.exec(before);
       if (at) {
         const files = await loadIndex();
-        const q = at[2].toLowerCase();
         sel = 0;
-        return showPop(files.filter((f) => f.toLowerCase().includes(q)).slice(0, 40).map((f) => [f, null, f]), (path) => {
+        return showPop(rankFiles(files, at[2]).slice(0, 40).map((f) => [f, null, f]), (path) => {
           input.value = before.slice(0, before.length - at[2].length) + path + " " + v.slice(caret);
           hidePop(); input.focus(); syncComposer();
         });
@@ -1276,7 +1286,8 @@
     if (!r.enabled) body.append(h("div", { class: "notice" }, "Sessions are not saved for this project. Run `cipher init` in it to keep them, sealed with your vault key."));
     else if (!r.sessions.length) body.append(h("div", { class: "muted" }, "No saved sessions yet."));
     else body.append(h("div", { class: "box" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Session"), h("th", {}, "Messages"), h("th", {}, "Last used"), h("th", {}, ""))),
-      h("tbody", {}, r.sessions.map((s) => h("tr", {}, h("td", {}, new Date(stampOf(s.id) || s.updated * 1000).toLocaleString()), h("td", {}, String(s.messages)),
+      h("tbody", {}, r.sessions.map((s) => h("tr", {}, h("td", {}, h("div", {}, s.title || "Untitled session"),
+        h("div", { class: "muted small" }, new Date(stampOf(s.id) || s.updated * 1000).toLocaleString())), h("td", {}, String(s.messages)),
         h("td", {}, ago(s.updated * 1000)),
         h("td", {}, s.expired ? h("span", { class: "pill" }, "expired") : s.open ? h("button", { type: "button", class: "btn small", onclick: () => { closeModal(); openSession(s.id); } }, "Open")
           : h("button", { type: "button", class: "btn small primary", onclick: async () => {
@@ -1542,7 +1553,7 @@
       const match = (s) => !q || s.toLowerCase().includes(q);
       add("Sessions", S.sessions.filter((s) => match(titleOf(s))).slice(0, q ? 8 : 5).map((s) => [s.busy ? "spark" : "history", titleOf(s), ago(stampOf(s.id)), () => openSession(s.id)]));
       add("Commands", commands.filter(([, l]) => match(l)).slice(0, q ? 8 : 6).map(([ic, l, fn]) => [ic, l, null, fn]));
-      if (q) add("Files", files.filter((f) => f.toLowerCase().includes(q)).slice(0, 8).map((f) => ["file", f, null, () => showFile(f)]));
+      if (q) add("Files", rankFiles(files, q).slice(0, 8).map((f) => ["file", f, null, () => showFile(f)]));
       if (q) add("Ask CIPHER", [["spark", `“${input.value.trim()}”`, "send as a message", () => submitGoal(input.value.trim())]]);
       if (sel >= rows.length) sel = Math.max(0, rows.length - 1);
     }

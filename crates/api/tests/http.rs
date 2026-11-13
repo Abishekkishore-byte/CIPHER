@@ -875,6 +875,19 @@ fn trails_are_saved_with_receipts_and_an_edit_shows() {
 }
 
 #[test]
+fn saved_sessions_are_listed_by_their_first_message_which_stays_encrypted_on_disk() {
+    let api = serve_store(Box::new(Scripted::new(vec![reply("hi")])), &cipher_api::Rights::default(), true, true);
+    let token = sign_in(&api);
+    let id = new_session(&api, &token);
+    send("POST", &api.url(&format!("/sessions/{id}/run")), Some(&token), Some(json!({"goal": "tidy the orders module"})));
+    let (_, saved) = send("GET", &api.url("/saved"), Some(&token), None);
+    let me = saved["sessions"].as_array().unwrap().iter().find(|s| s["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(me["title"], "tidy the orders module", "{saved}");
+    let sealed = std::fs::read(api._dir.path().join(".cipher").join("sessions").join(format!("{id}.session"))).unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("orders module"), "the title must not be on disk in the clear");
+}
+
+#[test]
 fn a_resumed_session_continues_its_trail_instead_of_replacing_it() {
     let api = serve_store(Box::new(Scripted::new(vec![])), &cipher_api::Rights::default(), true, true);
     let token = sign_in(&api);
