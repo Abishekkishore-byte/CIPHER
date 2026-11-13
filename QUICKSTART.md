@@ -33,7 +33,8 @@ engine as a command for the terminal — everything below works there too.
 In the app: **Try the demo**. In a terminal: `cipher demo`.
 
 This creates a small project with generated, fake secrets in it (`cipher-demo` in your home
-folder from the app; `./cipher-demo` from the terminal) and opens the console with the **demo
+folder from the app; `./cipher-demo` from the terminal), committed to a fresh git repository when
+git is installed so the **Changes** panel shows every edit, and opens the console with the **demo
 model** — a scripted stand-in, clearly labelled, that needs no AI. Everything around it is real:
 the files, the tools, the gate, approvals, intents, passports and the audit trail.
 
@@ -65,6 +66,12 @@ cipher ui                    # the console, opened in your browser
 cipher                       # or the terminal: an interactive session
 cipher "fix the failing test"
 ```
+
+The terminal asks before every edit, command and app action, like the console. `--mode
+auto-edits` lets file edits through and still asks about the rest; `--mode plan` only reads and
+replies with a plan. In a session, `/mode` shows or changes it. `--yes` approves everything: use
+it only where `--privacy` and the tools already bound what can happen. The terminal is yours, so
+the reply it prints has the real values restored; the model was only ever sent references.
 
 Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
 a key; in a terminal, `cipher models` lists them all and whether each is ready.

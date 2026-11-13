@@ -40,7 +40,7 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
 | GET | `/sessions/{id}/messages` | operator | — | the conversation as the model saw it (references only, fences removed) |
 | POST | `/sessions/{id}/reveal` | operator | `{"reference"}` | `{reference, value}` — recorded as an exposure |
 | GET | `/project` | viewer | — | version, model, tools (risk, what each may restore), policy |
-| GET | `/saved` | viewer | — | sessions sealed to disk (plaintext headers only) |
+| GET | `/saved` | viewer | — | sessions sealed to disk, from their plaintext headers; the 30 most recent also carry a `title` (their first message, references only), read by unsealing them with the engine's key — the title is never written to disk in the clear |
 | GET | `/trails`, `/trails/{id}` | viewer | — | saved trails with their receipt check (`intact`, `differs`, `broken`, `no_receipts`) |
 | POST | `/inspect` | operator | `{"text", "purpose"?, "stage"?}` | the playground: entities, and what each target would be handed; nothing kept |
 

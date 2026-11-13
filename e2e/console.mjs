@@ -1,0 +1,327 @@
+// End-to-end suite for the web console: every feature driven in headless Edge against a real
+// engine on a fresh demo project, each checked against what actually happened on disk.
+import { launch } from "./cdp.mjs";
+import { WORK, BIN, FIXTURE } from "./paths.mjs";
+import { spawn, execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, rmSync, existsSync, mkdirSync } from "node:fs";
+import http from "node:http";
+
+const A = `${WORK}/console`;
+const S = A;
+const PROJ = `${A}/proj`;
+const CONN = `${A}/conn.json`;
+const env = { ...process.env, CIPHER_HOME: `${A}/home`, CIPHER_CONNECTIONS: CONN, NO_COLOR: "1" };
+const results = [];
+const check = (name, ok, detail = "") => { results.push({ area: "console", name, ok: !!ok, detail: String(detail).slice(0, 500) }); console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : "  -- " + String(detail).slice(0, 300)}`); };
+
+rmSync(PROJ, { recursive: true, force: true });
+rmSync(`${A}/home`, { recursive: true, force: true });
+mkdirSync(A, { recursive: true });
+writeFileSync(CONN, JSON.stringify({ servers: [{ name: "notes", command: "python", args: [FIXTURE], confirm: true, timeout_secs: 60, enabled: true }] }));
+
+// A fake local model server (OpenAI format), for switching models from the console.
+const fakeRequests = [];
+let fakeStep = 0;
+const fake = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    if (req.method === "POST") fakeRequests.push(body);
+    const msg = fakeStep++ % 2 === 0
+      ? { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "config.py" }) } }] }
+      : { role: "assistant", content: "The fake local model read it." };
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ index: 0, message: msg, finish_reason: msg.tool_calls ? "tool_calls" : "stop" }] }));
+  });
+});
+await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+const fakeBase = `http://127.0.0.1:${fake.address().port}/v1`;
+
+// The engine: `cipher demo` on a fresh folder, as a new user would start it.
+const engine = spawn(BIN, ["demo", PROJ, "--no-open", "--port", String(4810 + Math.floor(Math.random() * 80))], { env, stdio: ["pipe", "pipe", "pipe"] });
+let log = "";
+engine.stdout.on("data", (d) => (log += d));
+engine.stderr.on("data", (d) => (log += d));
+const links = () => [...log.matchAll(/http:\/\/127\.0\.0\.1:\d+\/#code=[0-9a-f]+/g)].map((m) => m[0]);
+const freshLink = async () => { const n = links().length; engine.stdin.write("\n"); for (let i = 0; i < 50 && links().length === n; i++) await new Promise((r) => setTimeout(r, 100)); return links().pop(); };
+for (let i = 0; i < 100 && !links().length; i++) await new Promise((r) => setTimeout(r, 200));
+const first = links()[0];
+const base = first.split("/#")[0];
+const config = () => readFileSync(`${PROJ}/config.py`, "utf8");
+const key = /API_KEY = "([^"]+)"/.exec(config())[1];
+check("cipher demo makes the sample project a git repository", existsSync(`${PROJ}/.git`), log.slice(0, 300));
+
+rmSync(`${S}/cdpprof-audit`, { recursive: true, force: true });
+const p = await launch({ profile: `${S}/cdpprof-audit`, port: 9344 });
+rmSync(`${S}/cdpprof-audit2`, { recursive: true, force: true });
+const js = (code) => p.eval(code);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (cond, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await js(`return !!(${cond})`)) return true; } catch { /* navigating */ } await sleep(200); } return false; };
+const idle = () => waitFor(`document.querySelector('#thread') && !document.querySelector('#thread .working, #thread .ask-card')`);
+const asking = () => waitFor(`document.querySelector('#thread .ask-card')`);
+const send = async (text) => { await js(`document.getElementById('goal').focus()`); await p.type(text); await p.key("Enter"); await sleep(500); };
+const click = (sel, text) => js(`const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => ${text ? `e.textContent.includes(${JSON.stringify(text)})` : "true"}); if (!el) return false; el.click(); return true;`);
+const text = (sel) => js(`return [...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent).join('\\n')`);
+const toasts = () => text("#toasts .toast");
+
+try {
+  // ---- signing in ----------------------------------------------------------------------
+  await p.go(base + "/", 1500);
+  check("without a sign-in link the console asks for one", (await text("#main")).includes("Sign in to CIPHER"));
+  await p.go(base + "/#code=" + "0".repeat(32), 1500);
+  check("a wrong code is refused with a message", /not accepted|invalid|expired|unknown/i.test(await text("#main")), await text("#main"));
+  await p.go(first + "&theme=light", 2500);
+  check("the sign-in link opens the workspace", (await text(".side-title")).includes("CIPHER") && (await text(".start h2")).includes("What are we working on"));
+  await p.go(first + "&theme=light", 2500);
+  check("opening the same (spent) link again keeps this tab signed in", (await text(".side-title")).includes("CIPHER"), await text("#main"));
+
+  // ---- the composer --------------------------------------------------------------------
+  await js(`document.getElementById('goal').focus()`);
+  await p.type("/pla");
+  await sleep(300);
+  await p.key("Enter");
+  await sleep(300);
+  check("/plan switches to plan mode", (await text(".composer .c-foot")).includes("Plan mode"));
+  await js(`document.getElementById('goal').focus()`);
+  await p.type("/ask");
+  await sleep(300);
+  await p.key("Enter");
+  check("/ask switches back", (await text(".composer .c-foot")).includes("Ask first"));
+  await js(`document.getElementById('goal').focus()`);
+  await p.type("Explain @conf");
+  await sleep(700);
+  await p.key("Enter");
+  check("@ mention completes a file path", (await js(`return document.getElementById('goal').value`)).includes("config.py"));
+  await js(`const t = document.getElementById('goal'); t.value=''; t.dispatchEvent(new Event('input'))`);
+
+  // ---- a conversation ------------------------------------------------------------------
+  await send("What is in config.py?");
+  await idle();
+  check("a reply shows protected values as reference chips", (await text("#thread .ref")).includes("CREDENTIAL_01"));
+  check("the session appears in the sidebar under its first message", (await text("#sessions .session .t")).includes("What is in config.py?"));
+  check("no raw secret anywhere on the page", !(await text("body")).includes(key));
+
+  await send("Set TIMEOUT to 30 in config.py");
+  check("a write waits for approval", await asking());
+  await p.key("3", { text: "3" });
+  await idle();
+  check("3 denies: the step is refused and the file is unchanged", (await text("#thread .step.refused")).includes("Write") && config().includes("TIMEOUT = 3\n"));
+  await send("Set TIMEOUT to 30 in config.py");
+  await asking();
+  await p.key("2", { text: "2" });
+  await idle();
+  check("2 allows it", config().includes("TIMEOUT = 30") && config().includes(key));
+  await send("Set RETRIES to 4 in config.py");
+  await sleep(1500);
+  await idle();
+  check("…and does not ask again for that tool in this session", config().includes("RETRIES = 4"), await text("#thread .ask-card"));
+
+  // ---- Esc on a waiting approval, in a new session --------------------------------------
+  await click(".new-session");
+  await sleep(500);
+  await send("Set TIMEOUT to 32 in config.py");
+  await asking();
+  await js(`document.getElementById('goal').focus()`);
+  await p.key("Escape");
+  await idle();
+  check("Esc while an approval waits stops the turn, and nothing is written", !config().includes("TIMEOUT = 32") && /Stopp/.test(await toasts()), await toasts());
+
+  // ---- the side panel ------------------------------------------------------------------
+  await click(".head .toggle", "Changes");
+  await waitFor(`document.querySelector('#panel .diff-file')`);
+  await click("#panel .diff-file .file-row");
+  await sleep(500);
+  const diff = await text("#panel .diff");
+  check("Changes shows the git diff of the edit", diff.includes("TIMEOUT = 30") && diff.includes("RETRIES = 4"), diff);
+  check("…with secrets masked, never the value", (await js(`return document.querySelectorAll('#panel .diff .lock').length`)) >= 1 && !(await text("#panel")).includes(key));
+  await click("#panel .tab", "Files");
+  await waitFor(`[...document.querySelectorAll('#panel .file-row')].some(b => b.textContent.trim() === 'notes')`);
+  await js(`[...document.querySelectorAll('#panel .file-row')].find(b => b.textContent.trim() === 'notes').click()`);
+  await sleep(600);
+  check("Files expands a folder", (await text("#panel .tree")).includes("meeting.md"));
+  await js(`[...document.querySelectorAll('#panel .file-row')].find(b => b.textContent.trim() === '.env').click()`);
+  await sleep(300);
+  check(".env is locked: never read, not even by this view", /never read/.test(await toasts()) && (await js(`return [...document.querySelectorAll('#panel .file-row.denied')].some(b => b.textContent.includes('.env'))`)));
+  await js(`[...document.querySelectorAll('#panel .file-row')].find(b => b.textContent.trim() === 'config.py').click()`);
+  await waitFor(`document.querySelector('#panel pre.lines')`);
+  check("a file opens with its secrets masked", (await js(`return document.querySelectorAll('#panel pre.lines .lock').length`)) === 2 && !(await text("#panel")).includes(key));
+  await click("#panel .btn", "Mention");
+  check("Mention puts the file in the message box", (await js(`return document.getElementById('goal').value`)).includes("@config.py"));
+  await js(`const t = document.getElementById('goal'); t.value=''; t.dispatchEvent(new Event('input'))`);
+
+  // Values: reveal and revoke, in the first session (it read the file).
+  await click("#sessions .session", "What is in config.py?");
+  await idle();
+  await click("#panel .tab", "Values");
+  await waitFor(`document.querySelector('#panel .stats')`);
+  await click("#panel .file-row", "CREDENTIAL_01");
+  await sleep(500);
+  await click("#panel .btn", "Reveal");
+  await waitFor(`document.querySelector('#panel .secret')`);
+  check("Reveal shows the owner the real value", (await text("#panel .secret")) === key, await text("#panel .secret"));
+  await click("#panel .tab", "Audit");
+  await waitFor(`document.querySelector('#panel .timeline')`);
+  check("…and the reveal is recorded in the audit trail", /resolved CREDENTIAL_01 for (the )?(user|owner)/i.test(await text("#panel .timeline")), (await text("#panel .timeline")).slice(-600));
+  await click("#panel .tab", "Values");
+  await waitFor(`document.querySelector('#panel .stats')`);
+  await click("#panel .file-row", "CREDENTIAL_02");
+  await sleep(400);
+  await click("#panel .btn.danger", "Revoke");
+  await sleep(300);
+  await click("#modal .btn.danger", "Revoke for good");
+  await sleep(1000);
+  check("Revoke withdraws every right over a value", (await text("#panel")).includes("Revoked"), await text("#panel"));
+
+  // ---- crew, queue, plan ---------------------------------------------------------------
+  await click(".new-session");
+  await sleep(400);
+  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[2].click()`);
+  await send("Set TIMEOUT to 33 in config.py");
+  for (let i = 0; i < 8; i++) {
+    await waitFor(`document.querySelector('#thread .ask-card') || (document.querySelector('#thread') && !document.querySelector('#thread .working'))`, 20000);
+    if (!(await js(`return !!document.querySelector('#thread .ask-card')`))) break;
+    await p.key("1", { text: "1" });
+    await sleep(800);
+  }
+  await idle();
+  check("Crew: a planner delegates to a worker", (await text("#thread .step-row b")).includes("Delegate"), await text("#thread"));
+  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[2].click()`);
+  await js(`document.getElementById('goal').focus()`);
+  await p.key("Tab", { shift: true });
+  await p.key("Tab", { shift: true });
+  await send("Set RETRIES to 6 in config.py");
+  await idle();
+  check("plan mode: a read, no write, and the go-ahead choices", !config().includes("RETRIES = 6") && (await waitFor(`document.querySelector('.plan-next')`, 3000)));
+  await click(".plan-next .btn", "Keep planning");
+  await sleep(300);
+  check("Keep planning dismisses the choices", !(await js(`return !!document.querySelector('.plan-next')`)));
+  await js(`document.getElementById('goal').focus()`);
+  await p.key("Tab", { shift: true });
+  check("Shift+Tab cycles back to ask first", (await text(".composer .c-foot")).includes("Ask first"));
+
+  // ---- sessions: search, close, resume --------------------------------------------------
+  const before = await js(`return document.querySelectorAll('#sessions .session').length`);
+  await js(`const i = document.querySelector('.side-search input'); i.value = 'What is in'; i.dispatchEvent(new Event('input'))`);
+  check("searching filters the sessions", (await js(`return document.querySelectorAll('#sessions .session').length`)) < before);
+  await js(`const i = document.querySelector('.side-search input'); i.value = ''; i.dispatchEvent(new Event('input'))`);
+  const victim = await js(`return [...document.querySelectorAll('#sessions .session')].pop().getAttribute('title')`);
+  await js(`[...document.querySelectorAll('#sessions .session')].pop().querySelector('.close').click()`);
+  await sleep(800);
+  check("closing a session removes it from the list", (await js(`return document.querySelectorAll('#sessions .session').length`)) === before - 1, victim);
+  await click(".side-label .icon-btn");
+  await waitFor(`!document.getElementById('modal').hidden && document.querySelector('#modal table')`);
+  check("saved sessions are listed by their first message", (await text("#modal tbody")).includes("What is in config.py?"), (await text("#modal tbody")).slice(0, 300));
+  const resumable = await js(`return [...document.querySelectorAll('#modal .btn')].filter(b => b.textContent === 'Resume').length`);
+  await click("#modal .btn", "Resume");
+  await sleep(1500);
+  check("Resume brings a saved session back", resumable > 0 && (await js(`return document.querySelectorAll('#thread .u-msg').length`)) > 0, `${resumable} resumable`);
+
+  // ---- search palette ------------------------------------------------------------------
+  await p.key("k", { ctrl: true });
+  await sleep(300);
+  await p.type("meeting");
+  await sleep(600);
+  await p.key("Enter");
+  await waitFor(`document.querySelector('#panel pre.lines')`);
+  check("Ctrl+K finds a file and opens it in the Files panel", (await text("#panel .p-sub .path")).includes("meeting.md"));
+
+  // ---- connected apps ------------------------------------------------------------------
+  await js(`location.hash = '#/apps'`);
+  await waitFor(`document.querySelector('.app-card')`);
+  await js(`[...document.querySelectorAll('.app-card')].find(c => c.textContent.includes('notes')).querySelector('.switch input').click()`);
+  await sleep(1000);
+  check("an app can be switched off", JSON.parse(readFileSync(CONN, "utf8")).servers.find((s) => s.name === "notes").enabled === false);
+  await js(`[...document.querySelectorAll('.app-card')].find(c => c.textContent.includes('notes')).querySelector('.switch input').click()`);
+  await sleep(1000);
+  check("…and on again", JSON.parse(readFileSync(CONN, "utf8")).servers.find((s) => s.name === "notes").enabled === true);
+  await js(`[...document.querySelectorAll('.app-card')].find(c => c.querySelector('h3')?.textContent === 'Web fetch').querySelector('.btn.primary').click()`);
+  await sleep(1000);
+  check("an app can be added from a preset", JSON.parse(readFileSync(CONN, "utf8")).servers.some((s) => s.name === "fetch"));
+  await js(`[...document.querySelectorAll('.app-card')].find(c => c.querySelector('h3')?.textContent === 'Web fetch' && c.querySelector('.switch')).querySelector('.btn.danger').click()`);
+  await sleep(1000);
+  check("…and removed", !JSON.parse(readFileSync(CONN, "utf8")).servers.some((s) => s.name === "fetch"));
+  await js(`const t = document.querySelector('.box textarea'); t.value = JSON.stringify({ mcpServers: { memo: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] } } });`);
+  await click(".box .btn", "Import");
+  await sleep(1000);
+  check("a Claude Desktop config can be imported", JSON.parse(readFileSync(CONN, "utf8")).servers.some((s) => s.name === "memo"));
+
+  // ---- settings: switch the model to a local server, and back ---------------------------
+  await js(`location.hash = '#/settings'`);
+  await waitFor(`document.querySelector('select[aria-label="Provider"] option[value="lmstudio"]')`);
+  await js(`const s = document.querySelector('select[aria-label="Provider"]'); s.value = 'lmstudio'; s.dispatchEvent(new Event('change'));`);
+  await js(`const b = document.querySelector('input[aria-label="Server address"]'); b.value = ${JSON.stringify(fakeBase)};`);
+  await click(".btn.primary", "Use this model");
+  await sleep(1200);
+  check("the model can be switched to a local server", /Model:.*lmstudio/i.test(await toasts()), await toasts());
+  await click(".new-session");
+  await sleep(400);
+  await send("What is in config.py?");
+  await idle();
+  check("…and the next message goes to it", fakeRequests.length >= 2 && (await text("#thread .a-msg")).includes("fake local model"), `${fakeRequests.length} requests`);
+  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[3].click()`);
+  await sleep(400);
+  await js(`[...document.querySelectorAll('.composer .pop button')].find(b => b.textContent.includes('Demo')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+  await sleep(1200);
+  check("the model picker switches back to the demo", (await text(".side-meta .model")).includes("demo"), await text(".side-meta"));
+
+  // ---- a key, stored and removed (Windows Credential Manager) ---------------------------
+  const status = () => execFileSync(BIN, ["models"], { env, encoding: "utf8" }).split("\n").find((l) => l.trim().startsWith("cerebras")) || "";
+  if (/needs a key/.test(status())) {
+    await js(`location.hash = '#/settings'`);
+    await waitFor(`document.querySelector('select[aria-label="Provider"] option[value="cerebras"]')`);
+    await js(`const s = document.querySelector('select[aria-label="Provider"]'); s.value = 'cerebras'; s.dispatchEvent(new Event('change'));`);
+    await js(`document.querySelector('input[type=password]').value = 'csk-audit-test-not-a-real-key';`);
+    await click(".btn", "Save key");
+    await sleep(1200);
+    const stored = status();
+    check("an API key is stored in Credential Manager, and never shown again", /key stored/.test(stored) && !(await text("body")).includes("csk-audit-test"), stored);
+    execFileSync(BIN, ["models", "remove-key", "cerebras"], { env, encoding: "utf8" });
+    check("…and removed again (test cleanup)", /needs a key/.test(status()), status());
+  } else {
+    check("API key storage (skipped: a cerebras key already exists here, not touched)", true);
+  }
+
+  // ---- pages -----------------------------------------------------------------------------
+  await js(`location.hash = '#/audit'`);
+  await waitFor(`document.querySelector('.box td .linkish')`);
+  check("#/audit is the Audit trails page", (await text(".head h1")) === "Audit trails");
+  await click(".box td .linkish");
+  await waitFor(`document.querySelector('.timeline')`);
+  check("a trail's receipts verify", (await text(".pill.ok")).includes("receipts intact"));
+  await js(`location.hash = '#/playground'`);
+  await waitFor(`document.querySelector('.box textarea')`);
+  await js(`const t = document.querySelector('.box textarea'); t.value = 'Email anita@example.com the invoice';`);
+  await click(".box .btn.primary", "Analyse");
+  await waitFor(`document.querySelector('.targets')`);
+  check("the playground finds an email and shows each target's view", (await text(".box")).includes("EMAIL_01"));
+  await js(`location.hash = '#/protection'`);
+  await sleep(800);
+  check("Protection lists every tool with its risk", (await js(`return document.querySelectorAll('.box tbody tr').length`)) >= 12);
+  await js(`history.back()`);
+  await sleep(800);
+  check("back returns to the previous view", (await text(".head h1")) === "Privacy playground", await text(".head h1"));
+
+  // ---- theme, persisted -----------------------------------------------------------------
+  await click(".side-meta .icon-btn");
+  const after = await js(`return document.documentElement.dataset.theme`);
+  const fresh = await freshLink();
+  await p.go(fresh, 2500);
+  check("the theme choice survives a reload", (await js(`return document.documentElement.dataset.theme`)) === after, after);
+  await click(".side-meta .icon-btn");
+
+  // ---- a second browser tab with a used code -------------------------------------------
+  const q = await launch({ profile: `${S}/cdpprof-audit2`, port: 9345 });
+  await q.go(fresh, 2000);
+  check("a sign-in link works once: a second browser cannot reuse it", (await q.eval(`return document.getElementById('main').textContent`)).includes("Sign in"));
+  await q.close();
+} catch (e) {
+  check("console audit crashed", false, e.stack || e.message);
+  await p.shot(S, "console-audit-failure").catch(() => {});
+} finally {
+  await p.close();
+  engine.stdin.end();
+  engine.kill();
+  fake.close();
+  writeFileSync(`${A}/results.json`, JSON.stringify(results, null, 1));
+  console.log(`\n${results.filter((r) => r.ok).length}/${results.length} passed`);
+}

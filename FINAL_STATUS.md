@@ -4,8 +4,9 @@ What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test --workspace --exclude cipher-desktop` (core, tools, model, mcp, store, api, cli):
-**427 passed, 0 failed** (2026-11-12).
+`cargo test --workspace` (core, tools, model, mcp, store, api, cli, desktop): **434 passed, 0
+failed** (2026-11-13). The end-to-end suites in `e2e/` drive the shipped binaries on top of that;
+see AUDIT.md.
 
 | suite | tests |
 |---|---|
@@ -25,8 +26,9 @@ What is real, what is not, and what was not verified.
 | cipher-store unit (sealing, tamper, expiry, removal, key wrapping, trails + receipts) | 29 |
 | store `resume` (a session across a simulated restart; a revocation surviving one) | 2 |
 | cipher-api unit | 6 |
-| api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, permission modes, mid-turn history, reveal, playground, trails, resume, files, changes, models, apps) | 33 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project) | 38 |
+| api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, permission modes, mid-turn history, reveal, playground, trails, resume and saved-session titles, files, changes, models, apps) | 34 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project and its git repository, permission modes) | 39 |
+| cipher-desktop unit | 5 |
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
 (not a default member): 2 passed.
