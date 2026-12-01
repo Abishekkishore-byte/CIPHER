@@ -454,6 +454,7 @@
     const id = S.current;
     // Show the message at once; the engine confirms the run a moment later.
     S.live = { goal, running: true, steps: [], pending: null, result: null, mode: S.mode, started: Date.now() };
+    S.failed = null;
     S.goals.set(id, goal);
     refreshThread(true);
     const started = await attempt(() => api("POST", `/sessions/${id}/run`, { goal, interactive: true, crew: S.crew, mode: S.mode }));
@@ -481,8 +482,14 @@
     const result = v.result || {};
     const mode = S.live.mode;
     S.live = null; S.choose = null;
-    if (result.error) toast(result.error, true);
-    else if (result.stopped && result.stopped !== "done") toast(`Stopped: ${String(result.stopped).replace(/_/g, " ")}`);
+    // A turn that ended badly says why in the conversation, not only in a toast that fades:
+    // "model error" alone left the owner guessing that their API key had been refused.
+    S.failed = null;
+    if (result.error) { toast(result.error, true); S.failed = { id, stopped: result.stopped || "error", text: result.error }; }
+    else if (result.stopped && result.stopped !== "done") {
+      toast(`Stopped: ${String(result.stopped).replace(/_/g, " ")}`);
+      if (result.stopped !== "cancelled") S.failed = { id, stopped: result.stopped, text: result.reply || "" };
+    }
     else if (mode === "plan") S.planned = id;
     await attempt(loadSession);
     await attempt(loadSessions);
@@ -889,7 +896,16 @@
       h("span", {}, S.live.mode === "plan" ? "Planning…" : "Working…"), h("span", { class: "faint", id: "elapsed" }, elapsedText()),
       h("span", { class: "faint" }, "· Esc to interrupt")));
     else if (S.planned && S.planned === S.current) frag.append(planNext());
+    else if (S.failed && S.failed.id === S.current) frag.append(failedNotice(S.failed));
     return frag;
+  }
+  function failedNotice(f) {
+    const why = { model_error: "The model could not answer", step_budget: "Stopped at the step limit", tool_budget: "Stopped at the tool-call limit",
+      failure_budget: "Stopped after repeated failures", repeat_guard: "Stopped: the same call kept repeating" }[f.stopped] || "Stopped";
+    return h("div", { class: "notice bad", role: "alert" }, h("strong", {}, why + ". "), f.text || "",
+      f.stopped === "model_error" ? h("div", { class: "row small" },
+        h("button", { type: "button", class: "linkish", onclick: () => go("settings") }, "Open Settings to change the model or its key"),
+        h("button", { type: "button", class: "linkish", onclick: () => openModelPopover() }, "Switch model")) : null);
   }
   function planNext() {
     const proceed = (mode) => { setMode(mode); S.planned = null; submitGoal("Go ahead with the plan."); };
