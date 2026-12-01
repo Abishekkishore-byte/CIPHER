@@ -37,6 +37,12 @@ fn path_arg(ws: &Workspace, arguments: &Value, name: &str) -> Result<PathBuf, St
     ws.resolve(raw).map_err(|e| format!("{raw}: {e}"))
 }
 
+/// [`path_arg`] for a path about to be changed: protected files are refused as well.
+fn write_arg(ws: &Workspace, arguments: &Value, name: &str) -> Result<PathBuf, String> {
+    let raw = arg(arguments, name)?;
+    ws.resolve_write(raw).map_err(|e| format!("{raw}: {e}"))
+}
+
 pub struct ReadFile {
     ws: Workspace,
 }
@@ -121,7 +127,7 @@ impl Tool for WriteFile {
     }
 
     fn call(&self, arguments: &Value, _cx: &mut ToolCx) -> ToolResult {
-        let path = match path_arg(&self.ws, arguments, "path") {
+        let path = match write_arg(&self.ws, arguments, "path") {
             Ok(p) => p,
             Err(e) => return ToolResult::err("write_file", e),
         };
@@ -178,7 +184,7 @@ impl Tool for EditFile {
     }
 
     fn call(&self, arguments: &Value, _cx: &mut ToolCx) -> ToolResult {
-        let path = match path_arg(&self.ws, arguments, "path") {
+        let path = match write_arg(&self.ws, arguments, "path") {
             Ok(p) => p,
             Err(e) => return ToolResult::err("edit_file", e),
         };

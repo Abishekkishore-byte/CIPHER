@@ -103,6 +103,8 @@ struct Options {
     no_open: bool,
     /// Skip the owner's connections file for this run.
     no_connections: bool,
+    /// `--unprotect`: built-in write-protected patterns the owner lifts for this run.
+    unprotect: Vec<String>,
     /// Run under the desktop app: no browser, and exit when the app's end of stdin closes, so
     /// the engine never outlives the window that started it. Not in the usage text.
     hosted: bool,
@@ -183,8 +185,11 @@ OPTIONS
   --mode <mode>      what needs your approval: ask (default; every edit, command and app
                      action), auto-edits (file edits go ahead, the rest still asks), or plan
                      (read only: the agent looks around and replies with a plan)
-  --yes              approve tool calls without asking. Use only where the blast radius
-                     is already bounded by --privacy and the registry.
+  --yes              approve tool calls without asking. Needs a sealed intent (--purpose
+                     with --allow, or the project's intent:) so that everything is bounded.
+  --unprotect <pat>  let tools change a write-protected file this run (AGENTS.md, .vscode/,
+                     .git/ ...). Hooks, agent settings and CIPHER's policy are protected
+                     because something else runs them later without asking.
 
   .cipher/config.yaml can make a project stricter than these defaults, never looser.
   Loosening — a remote model, a weaker mode — takes the flag.
@@ -218,6 +223,7 @@ fn parse_args() -> Result<Options, String> {
     let mut no_open = false;
     let mut hosted = false;
     let mut no_connections = false;
+    let mut unprotect = Vec::new();
     let list = |s: String| -> Vec<String> {
         s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
     };
@@ -244,6 +250,7 @@ fn parse_args() -> Result<Options, String> {
             "--no-open" => no_open = true,
             "--hosted" => hosted = true,
             "--no-connections" => no_connections = true,
+            "--unprotect" => unprotect.extend(list(args.next().ok_or("--unprotect needs a pattern, e.g. AGENTS.md")?)),
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
             "--port" => {
@@ -287,7 +294,20 @@ fn parse_args() -> Result<Options, String> {
         no_open,
         hosted,
         no_connections,
+        unprotect,
     })
+}
+
+/// Whether a run may approve everything without asking: only inside a sealed intent.
+fn unattended_lock(yes: bool, sealed: bool) -> Result<(), String> {
+    if yes && !sealed {
+        return Err("--yes approves every tool call unattended, so it needs a sealed intent that \
+                    bounds what that means: add --purpose NAME, ideally with --allow TOOL,TOOL \
+                    (or an intent: in .cipher/config.yaml). This is how hijacked agent CLIs were driven in the \
+                    2025 Nx supply-chain attack."
+            .into());
+    }
+    Ok(())
 }
 
 /// Merge the command line over the project file under the tighten-only rule.
@@ -636,6 +656,7 @@ fn main() {
     let workspace = Workspace::new(&options.workspace)
         .map_err(|e| format!("cannot use {}: {e}", options.workspace.display()))
         .and_then(|w| w.deny(&settings.never_read))
+        .and_then(|w| w.unprotect(&options.unprotect))
         .unwrap_or_else(|e| fail(e));
 
     match options.positionals.first().map(String::as_str) {
@@ -659,6 +680,12 @@ fn main() {
     };
     session.patterns = settings.patterns.clone();
     let intent_lines = apply_rights(&mut session, &settings, &registry);
+    // `--yes` is how a supply-chain attack drives an agent CLI (the Nx "s1ngularity" malware
+    // ran installed agents with their checks switched off). Approving everything is only
+    // allowed when what "everything" means has been sealed first.
+    if let Err(e) = unattended_lock(options.yes, session.intent.is_some()) {
+        fail(e);
+    }
     // A tool refused for a poisoned description is recorded like any other injection attempt.
     for r in &rejected {
         if !r.signals.is_empty() {
@@ -1569,6 +1596,7 @@ fn demo(options: &Options) {
         hosted: options.hosted,
         // The demo is self-contained: it shows the mechanism, not the owner's own apps.
         no_connections: true,
+        unprotect: Vec::new(),
     };
     let file = config::load(&dir).unwrap_or_else(|e| fail(e));
     let settings = settle(&demo_options, file).unwrap_or_else(|e| fail(e));
@@ -2476,7 +2504,16 @@ mod tests {
             hosted: false,
             // Tests must not read the connections of whoever runs them.
             no_connections: true,
+            unprotect: Vec::new(),
         }
+    }
+
+    #[test]
+    fn approving_everything_needs_a_sealed_intent() {
+        assert!(unattended_lock(false, false).is_ok(), "asking needs nothing sealed");
+        assert!(unattended_lock(true, true).is_ok());
+        let refused = unattended_lock(true, false).unwrap_err();
+        assert!(refused.contains("--purpose"), "{refused}");
     }
 
     #[test]
