@@ -1042,7 +1042,13 @@ fn authority(base: &str) -> &str {
 
 /// Whether something is listening at a local server's address. Loopback only, a quick try:
 /// listing the models never reaches out to another machine.
-fn local_server_up(base: &str) -> bool {
+///
+/// Something listening on the port is not enough: another program may own it (on one machine
+/// a Python web app on port 8000 made vLLM look "running"). So the server is asked for its model
+/// list, the way each kind answers it — Ollama at `/api/tags`, the OpenAI-compatible servers at
+/// `{base}/models` — and only a 200 with that shape counts.
+fn local_server_up(base: &str, ollama: bool) -> bool {
+    use std::io::{Read, Write};
     let (host, port) = match authority(base).rsplit_once(':') {
         Some((h, p)) => (h, p.parse().unwrap_or(80)),
         None => (authority(base), 80),
@@ -1050,7 +1056,24 @@ fn local_server_up(base: &str) -> bool {
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
         return false;
     }
-    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(250)).is_ok()
+    let timeout = std::time::Duration::from_millis(400);
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let base_path = base.split("://").nth(1).unwrap_or(base).split_once('/').map_or("", |(_, p)| p).trim_end_matches('/');
+    let path = if ollama { "/api/tags".to_string() } else { format!("/{base_path}/models").replace("//", "/") };
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = Vec::new();
+    let _ = stream.take(256 * 1024).read_to_end(&mut reply);
+    let reply = String::from_utf8_lossy(&reply);
+    let ok = reply.lines().next().is_some_and(|status| status.split_whitespace().nth(1) == Some("200"));
+    let shaped = if ollama { reply.contains("\"models\"") } else { reply.contains("\"data\"") };
+    ok && shaped
 }
 
 fn models_command(options: &Options) {
@@ -1079,7 +1102,11 @@ fn models_command(options: &Options) {
                         // A local server is ready only if something answers at its address.
                         None if p.group == Group::Local => {
                             let base = if p.id == "ollama" { cipher_model::ollama_host() } else { p.base.to_string() };
-                            if local_server_up(&base) { "running".to_string() } else { format!("not running at {}", authority(&base)) }
+                            if local_server_up(&base, p.id == "ollama") {
+                                "running".to_string()
+                            } else {
+                                format!("not running at {}", authority(&base))
+                            }
                         }
                         None => "ready".to_string(),
                         Some(env) => match keys::status(p.id, Some(env)) {

@@ -203,9 +203,58 @@ impl std::fmt::Display for ModelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ModelError::Unreachable(e) => write!(f, "the model could not be reached: {e}"),
-            ModelError::Protocol(e) => write!(f, "the model replied in a form we could not read: {e}"),
+            ModelError::Protocol(e) => match http_status(e) {
+                Some((code, said)) => f.write_str(&explain_http(code, &said)),
+                None => write!(f, "the model replied in a form we could not read: {e}"),
+            },
             ModelError::Refused(leak) => write!(f, "refused to send: {leak}"),
         }
+    }
+}
+
+/// `HTTP 403: {...}` as the adapters report a provider's error status: the code, and the
+/// provider's own message pulled out of its JSON when there is one.
+fn http_status(e: &str) -> Option<(u16, String)> {
+    let rest = e.strip_prefix("HTTP ")?;
+    let (code, detail) = rest.split_once(':').unwrap_or((rest, ""));
+    let code: u16 = code.trim().parse().ok()?;
+    let detail = detail.trim();
+    let parsed: Option<serde_json::Value> = serde_json::from_str(detail.trim_start_matches('[').trim_end_matches(']'))
+        .ok()
+        .or_else(|| serde_json::from_str(detail).ok());
+    let message = parsed.as_ref().and_then(|v| {
+        let v = if v.is_array() { v.get(0)? } else { v };
+        let err = v.get("error").unwrap_or(v);
+        err.get("message").or_else(|| err.get("detail")).and_then(|m| m.as_str()).map(str::to_string)
+            .or_else(|| err.as_str().map(str::to_string))
+    });
+    let reason = parsed.as_ref().and_then(|v| {
+        let v = if v.is_array() { v.get(0)? } else { v };
+        v.pointer("/error/details/0/reason").and_then(|r| r.as_str()).map(str::to_string)
+    });
+    let mut said = message.unwrap_or_else(|| detail.chars().take(200).collect());
+    if let Some(reason) = reason {
+        said.push_str(&format!(" ({reason})"));
+    }
+    Some((code, said))
+}
+
+/// What an HTTP status from a model provider means for the person reading it.
+fn explain_http(code: u16, said: &str) -> String {
+    let what = match code {
+        401 | 403 => "the provider refused the API key: it is wrong, expired, or not allowed to use this API. \
+                     Store a working one with `cipher models set-key PROVIDER` (or in Settings)",
+        404 => "the provider does not know this model or address: check the model name",
+        408 | 504 => "the provider timed out",
+        429 => "the provider's rate limit or quota is reached: wait, or use another model",
+        400 => "the provider rejected the request",
+        500..=599 => "the provider had an error of its own: try again shortly",
+        _ => "the provider returned an error",
+    };
+    if said.is_empty() {
+        format!("{what} (HTTP {code})")
+    } else {
+        format!("{what} (HTTP {code}). It said: {said}")
     }
 }
 
@@ -310,5 +359,26 @@ mod tests {
         let request =
             ModelRequest::new("you will see refs like CREDENTIAL_01 or PERSON_02", Target::RemoteModel);
         assert_eq!(request.reference_count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod http_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_key_is_said_plainly_with_the_providers_reason() {
+        let raw = r#"HTTP 403: [{"error": {"code": 403, "message": "Requests to this API are blocked.", "status": "PERMISSION_DENIED", "details": [{"reason": "API_KEY_SERVICE_BLOCKED"}]}}]"#;
+        let shown = ModelError::Protocol(raw.into()).to_string();
+        assert!(shown.starts_with("the provider refused the API key"), "{shown}");
+        assert!(shown.contains("Requests to this API are blocked. (API_KEY_SERVICE_BLOCKED)"), "{shown}");
+        assert!(!shown.contains("could not read"), "{shown}");
+    }
+
+    #[test]
+    fn other_statuses_get_their_own_meaning() {
+        assert!(ModelError::Protocol(r#"HTTP 429: {"error": {"message": "quota"}}"#.into()).to_string().contains("rate limit"));
+        assert!(ModelError::Protocol("HTTP 404: model not found".into()).to_string().contains("does not know this model"));
+        assert!(ModelError::Protocol("unexpected end of JSON".into()).to_string().contains("could not read"));
     }
 }

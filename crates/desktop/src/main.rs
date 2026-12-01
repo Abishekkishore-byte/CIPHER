@@ -119,14 +119,23 @@ fn demo_dir() -> PathBuf {
 }
 
 fn ollama_running() -> bool {
-    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 11434).into(), Duration::from_millis(250)).is_ok()
+    local_server_answers("http://127.0.0.1:11434", true)
 }
 
-/// Whether something is listening at a local server's address. Only loopback addresses are
-/// probed: the welcome screen does not reach out to other machines.
+/// Whether a local model server answers at its address. Only loopback addresses are probed:
+/// the welcome screen does not reach out to other machines.
 fn local_server_up(base: &str) -> bool {
+    local_server_answers(base, false)
+}
+
+/// Something listening on the port is not enough — another program may own it (a Python web
+/// app on port 8000 made vLLM look available). The server is asked for its model list the way
+/// its kind answers (Ollama: `/api/tags`; OpenAI-compatible: `{base}/models`), and only a 200 of
+/// that shape counts.
+fn local_server_answers(base: &str, ollama: bool) -> bool {
+    use std::io::{Read, Write};
     let rest = base.split("://").nth(1).unwrap_or(base);
-    let authority = rest.split('/').next().unwrap_or(rest);
+    let (authority, base_path) = rest.split_once('/').unwrap_or((rest, ""));
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse().unwrap_or(80)),
         None => (authority, 80),
@@ -134,7 +143,26 @@ fn local_server_up(base: &str) -> bool {
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
         return false;
     }
-    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200)).is_ok()
+    let timeout = Duration::from_millis(400);
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let path = if ollama { "/api/tags".to_string() } else { format!("/{}/models", base_path.trim_end_matches('/')).replace("//", "/") };
+    let request = format!("GET {path} HTTP/1.0
+Host: {host}:{port}
+Accept: application/json
+
+");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = Vec::new();
+    let _ = stream.take(256 * 1024).read_to_end(&mut reply);
+    let reply = String::from_utf8_lossy(&reply);
+    let ok = reply.lines().next().is_some_and(|status| status.split_whitespace().nth(1) == Some("200"));
+    ok && reply.contains(if ollama { "\"models\"" } else { "\"data\"" })
 }
 
 // ---- the engine -------------------------------------------------------------------------
