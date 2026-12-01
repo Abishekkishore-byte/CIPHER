@@ -14,6 +14,8 @@ serde_json = { workspace = true }
 ureq = { version = "2", features = ["tls"] }
 # Images and audio arrive base64-encoded inside tool results.
 base64 = "0.22"
+# Tool pinning fingerprints.
+sha2 = "0.10"
 
 [dev-dependencies]
 cipher-tools = { path = "../tools" }

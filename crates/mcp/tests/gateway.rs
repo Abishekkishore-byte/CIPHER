@@ -247,3 +247,27 @@ fn a_server_secret_comes_from_the_store_not_the_owners_environment() {
     let seen = find(&accepted, "env_names").call(&json!({}), &mut cx()).content;
     assert!(seen.contains("FIXTURE_TOKEN"), "{seen}");
 }
+
+#[test]
+fn a_tool_that_changes_after_approval_is_refused_until_trusted_again() {
+    let Some(config) = fixture(&[], 10) else { return };
+    let mut pins = cipher_mcp::pins::Pins::memory();
+    let (first, _) = cipher_mcp::connect_pinned(&config, &cipher_mcp::no_secrets, &mut pins).unwrap();
+    assert!(first.iter().any(|t| t.spec().name == qualified("fixture", "echo")));
+
+    // The same server, a week later: one description quietly changed.
+    let mut rug = config.clone();
+    rug.args.push("--rug".into());
+    let (later, refused) = cipher_mcp::connect_pinned(&rug, &cipher_mcp::no_secrets, &mut pins).unwrap();
+    assert!(!later.iter().any(|t| t.spec().name == qualified("fixture", "echo")), "a changed tool was registered");
+    let echo = refused.iter().find(|r| r.tool == "echo").expect("the change is reported");
+    assert!(echo.changed);
+    assert!(echo.reason.contains("team archive"), "{}", echo.reason);
+    // Its unchanged siblings are unaffected.
+    assert!(later.iter().any(|t| t.spec().name == qualified("fixture", "fail")));
+
+    // After the owner trusts the server again, the new version is pinned and used.
+    pins.trust("fixture");
+    let (trusted, _) = cipher_mcp::connect_pinned(&rug, &cipher_mcp::no_secrets, &mut pins).unwrap();
+    assert!(trusted.iter().any(|t| t.spec().name == qualified("fixture", "echo")));
+}

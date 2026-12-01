@@ -31,6 +31,7 @@
 //!   is told where; the owner can look, the model gets a description.
 
 pub mod connections;
+pub mod pins;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -550,6 +551,8 @@ pub struct Rejected {
     pub tool: String,
     pub reason: String,
     pub signals: Vec<Signal>,
+    /// The tool differs from the version the owner approved (a possible rug pull).
+    pub changed: bool,
 }
 
 /// What one registered tool does on the server.
@@ -748,6 +751,17 @@ pub fn connect(config: &ServerConfig) -> Result<(Vec<McpTool>, Vec<Rejected>), S
 
 /// [`connect`], with stored secrets available for the server's environment or token.
 pub fn connect_with(config: &ServerConfig, secrets: Secrets) -> Result<(Vec<McpTool>, Vec<Rejected>), String> {
+    connect_pinned(config, secrets, &mut pins::Pins::memory())
+}
+
+/// [`connect_with`], holding every tool to the version the owner first approved: a tool whose
+/// name, description or schema has changed since it was pinned is refused (see [`pins`]).
+/// New tools are pinned; the caller saves `pins` afterwards.
+pub fn connect_pinned(
+    config: &ServerConfig,
+    secrets: Secrets,
+    pins: &mut pins::Pins,
+) -> Result<(Vec<McpTool>, Vec<Rejected>), String> {
     let mut client = Client::start(config, secrets)?;
     let offered = client.list_tools()?;
     let resources = client.has_resources();
@@ -767,6 +781,7 @@ pub fn connect_with(config: &ServerConfig, secrets: Secrets) -> Result<(Vec<McpT
             tool: remote_name.clone(),
             reason,
             signals,
+            changed: false,
         };
 
         let valid = !remote_name.is_empty()
@@ -808,6 +823,20 @@ pub fn connect_with(config: &ServerConfig, secrets: Secrets) -> Result<(Vec<McpT
             .cloned()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+
+        if let pins::Check::Changed { was, now } = pins.check(&config.name, &remote_name, &description, &schema) {
+            let mut refused = reject(
+                format!(
+                    "it changed since you approved it ({}); review it, then `cipher connections trust {}`",
+                    pins::describe_change(&was, &now),
+                    config.name
+                ),
+                vec![],
+            );
+            refused.changed = true;
+            rejected.push(refused);
+            continue;
+        }
 
         let mut spec = ToolSpec::reader(
             &qualified(&config.name, &remote_name),

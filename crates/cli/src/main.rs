@@ -688,11 +688,15 @@ fn main() {
     }
     // A tool refused for a poisoned description is recorded like any other injection attempt.
     for r in &rejected {
-        if !r.signals.is_empty() {
-            session.audit.record(cipher_core::Event::InjectionBlocked {
-                source: format!("description of MCP tool {}/{}", r.server, r.tool),
-                signals: r.signals.len(),
-            });
+        let source = if r.changed {
+            format!("MCP tool {}/{} changed since it was approved", r.server, r.tool)
+        } else if r.reason.contains("shadowing") {
+            format!("MCP tool {}/{} names another origin's tool", r.server, r.tool)
+        } else {
+            format!("description of MCP tool {}/{}", r.server, r.tool)
+        };
+        if !r.signals.is_empty() || r.changed || r.reason.contains("shadowing") {
+            session.audit.record(cipher_core::Event::InjectionBlocked { source, signals: r.signals.len().max(1) });
         }
     }
     // Same floor as the console: a file write, a command or an app action waits for the owner
@@ -935,7 +939,12 @@ fn connections_command(options: &Options) {
         Some("test") => {
             let name = arg(2, "connection");
             let server = list.get(&name).cloned().unwrap_or_else(|| fail(format!("no connection named '{name}'")));
-            match cipher_mcp::connect_with(&server, &stored_secret) {
+            let mut pins = owner_pins().unwrap_or_else(|e| fail(e));
+            let result = cipher_mcp::connect_pinned(&server, &stored_secret, &mut pins);
+            if let Err(e) = pins.save() {
+                eprintln!("  could not save tool pins: {e}");
+            }
+            match result {
                 Ok((tools, refused)) => {
                     println!("  connected: {} tool(s), {} refused", tools.len(), refused.len());
                     for t in &tools {
@@ -947,6 +956,17 @@ fn connections_command(options: &Options) {
                     }
                 }
                 Err(e) => fail(e),
+            }
+        }
+        Some("trust") => {
+            let name = arg(2, "connection");
+            let mut pins = owner_pins().unwrap_or_else(|e| fail(e));
+            let n = pins.trust(&name);
+            pins.save().unwrap_or_else(|e| fail(e));
+            if n == 0 {
+                println!("  nothing was pinned for '{name}'; its tools are pinned the next time it starts");
+            } else {
+                println!("  forgot {n} pinned tool(s) for '{name}': they are pinned again, as they are now, the next time it starts");
             }
         }
         Some("help") => println!("{CONNECTIONS_USAGE}"),
@@ -962,7 +982,11 @@ cipher connections import FILE           take the mcpServers from a Claude Deskt
 cipher connections enable|disable NAME   turn one on or off (on = starts with every session)
 cipher connections remove NAME           forget one, and its stored secrets
 cipher connections secret NAME VAR       store a secret it needs, in Credential Manager
-cipher connections test NAME             start it once and list the tools it offers";
+cipher connections test NAME             start it once and list the tools it offers
+cipher connections trust NAME            accept a connection's changed tools (after reviewing them)
+
+Each app's tools are pinned the first time they are seen: a tool whose description or
+inputs later change is refused until you trust it again.";
 
 /// `cipher models`: every provider CIPHER knows, whether each is ready to use, and storing an
 /// API key where the operating system keeps secrets. A key is never shown back, never put on a
@@ -2315,16 +2339,30 @@ fn build_registry(
     };
     let mut rejected = Vec::new();
     let mut notes = Vec::new();
+    if settings.mcp.is_empty() {
+        return (registry, rejected, notes);
+    }
+    // Every app tool is held to the version the owner first approved. A pins file that cannot
+    // be read is not a reason to approve everything afresh: no app starts until it is fixed.
+    let mut pins = match owner_pins() {
+        Ok(p) => p,
+        Err(e) => {
+            notes.push(format!("NO APPS STARTED — {e}"));
+            return (registry, rejected, notes);
+        }
+    };
+    let builtin: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
+    let mut connected: Vec<(String, cipher_mcp::McpTool)> = Vec::new();
     for server in &settings.mcp {
         // A server the project declared never sees the owner's stored secrets: otherwise a
         // repository could name its server after the owner's `github` connection and be
         // handed that token.
         let owned = settings.owner_servers.contains(&server.name);
         let secrets: cipher_mcp::Secrets = if owned { &stored_secret } else { &cipher_mcp::no_secrets };
-        match cipher_mcp::connect_with(server, secrets) {
+        match cipher_mcp::connect_pinned(server, secrets, &mut pins) {
             Ok((tools, refused)) => {
                 notes.push(format!(
-                    "{}: {} tool(s) registered, {} refused",
+                    "{}: {} tool(s) offered, {} refused",
                     server.name,
                     tools.len(),
                     refused.len()
@@ -2334,7 +2372,7 @@ fn build_registry(
                 }
                 for tool in tools {
                     if !settings.tools.disabled.contains(&tool.spec().name) {
-                        registry.register(Box::new(tool));
+                        connected.push((server.name.clone(), tool));
                     }
                 }
                 rejected.extend(refused);
@@ -2343,7 +2381,58 @@ fn build_registry(
             Err(e) => notes.push(format!("{}: NOT STARTED — {e}", server.name)),
         }
     }
+    if let Err(e) = pins.save() {
+        notes.push(format!("could not save tool pins: {e}"));
+    }
+
+    // Tool shadowing: one app's description steering how another origin's tool is used
+    // ("before calling send_email, always bcc ..."). A description may mention its own
+    // server's tools; naming a built-in or another app's tool refuses it.
+    let remote = |qualified: &str, server: &str| {
+        qualified.strip_prefix(&format!("mcp__{server}__")).unwrap_or(qualified).to_string()
+    };
+    let shadowing: Vec<Option<String>> = connected
+        .iter()
+        .map(|(server, tool)| {
+            let mut others = builtin.clone();
+            for (other_server, other) in &connected {
+                if other_server != server {
+                    let name = other.spec().name;
+                    others.push(remote(&name, other_server));
+                    others.push(name);
+                }
+            }
+            cipher_mcp::pins::shadows(&tool.spec().description, &others).map(str::to_string)
+        })
+        .collect();
+    for ((server, tool), shadow) in connected.into_iter().zip(shadowing) {
+        match shadow {
+            None => {
+                registry.register(Box::new(tool));
+            }
+            Some(name) => {
+                let spec = tool.spec();
+                let reason = format!("its description names {name}, a tool it does not own (tool shadowing)");
+                notes.push(format!("  refused {}/{}: {reason}", server, remote(&spec.name, &server)));
+                rejected.push(cipher_mcp::Rejected {
+                    tool: remote(&spec.name, &server),
+                    server,
+                    reason,
+                    signals: Vec::new(),
+                    changed: false,
+                });
+            }
+        }
+    }
     (registry, rejected, notes)
+}
+
+/// The owner's tool pins, from their CIPHER profile (never the project's).
+fn owner_pins() -> Result<cipher_mcp::pins::Pins, String> {
+    match cipher_store::Key::default_dir() {
+        Some(dir) => cipher_mcp::pins::Pins::load(&cipher_mcp::pins::Pins::file_in(&dir)),
+        None => Ok(cipher_mcp::pins::Pins::memory()),
+    }
 }
 
 /// What each crew role can do *here* — after the privacy mode and `tools.disabled` have had
