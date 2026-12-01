@@ -66,7 +66,9 @@ try {
   check("…and removed", !readFileSync(`${A}/conn-desktop.json`, "utf8").includes('"fetch"'));
 
   // ---- opening a project ---------------------------------------------------------------
-  await js(`window.__TAURI__.core.invoke('open_project', { path: ${JSON.stringify(PROJ.replace(/\//g, "\\"))}, model: 'demo', base: null, init: false }).catch(e => window.__err = String(e)); return true;`);
+  // Started a moment later so this evaluation returns before the page navigates away: an
+  // evaluation the navigation interrupts never answers.
+  await js(`setTimeout(() => window.__TAURI__.core.invoke('open_project', { path: ${JSON.stringify(PROJ.replace(/\//g, "\\"))}, model: 'demo', base: null, init: false }).catch(e => window.__err = String(e)), 200); return true;`);
   let inConsole = false;
   for (let i = 0; i < 60 && !inConsole; i++) {
     await sleep(500);
