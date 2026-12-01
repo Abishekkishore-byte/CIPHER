@@ -333,6 +333,12 @@ pub fn scan_with(text: &str, custom: &[Custom]) -> Vec<Found> {
         }
     }
 
+    // National and payment identifiers that prove themselves with a check digit (see
+    // `identifiers`): an Aadhaar number, a PAN or GSTIN, a card number, a UPI address.
+    for f in crate::identifiers::scan(text) {
+        claim(f, &mut found);
+    }
+
     // A key wrapped across `"…" + "…"`: every piece is protected, because each one is part of
     // the key and any one of them left in the clear is a fragment of it.
     for chain in CONCATENATION.find_iter(text) {

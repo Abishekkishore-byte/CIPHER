@@ -24,6 +24,7 @@ pub mod context_ir;
 pub mod crew;
 pub mod engine;
 pub mod firewall;
+pub mod identifiers;
 pub mod gate;
 pub mod intent_lock;
 pub mod memory;

@@ -52,6 +52,12 @@ pub enum EntityKind {
     Document,
     Credential,
     Health,
+    /// A tax identifier: India's PAN, or the PAN inside a GSTIN.
+    TaxId,
+    /// A payment card number (Luhn-valid).
+    Card,
+    /// A UPI payment address (`name@okaxis`).
+    Upi,
     Other(String),
 }
 
@@ -73,6 +79,9 @@ impl EntityKind {
             EntityKind::Document => "DOCUMENT".into(),
             EntityKind::Credential => "CREDENTIAL".into(),
             EntityKind::Health => "HEALTH".into(),
+            EntityKind::TaxId => "TAX_ID".into(),
+            EntityKind::Card => "CARD".into(),
+            EntityKind::Upi => "UPI".into(),
             EntityKind::Other(name) => name.to_uppercase(),
         }
     }
@@ -81,10 +90,14 @@ impl EntityKind {
     /// raise it, never silently lowers it.
     pub fn base_sensitivity(&self) -> Sensitivity {
         match self {
-            EntityKind::Aadhaar | EntityKind::Credential | EntityKind::BankAccount => {
+            EntityKind::Aadhaar | EntityKind::Credential | EntityKind::BankAccount | EntityKind::Card => {
                 Sensitivity::Critical
             }
-            EntityKind::Address | EntityKind::Phone | EntityKind::Health => Sensitivity::High,
+            EntityKind::Address
+            | EntityKind::Phone
+            | EntityKind::Health
+            | EntityKind::TaxId
+            | EntityKind::Upi => Sensitivity::High,
             EntityKind::Person | EntityKind::Email | EntityKind::Location => Sensitivity::Medium,
             EntityKind::Organization
             | EntityKind::Amount
