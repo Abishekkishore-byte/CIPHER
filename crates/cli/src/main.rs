@@ -105,6 +105,8 @@ struct Options {
     no_connections: bool,
     /// `--unprotect`: built-in write-protected patterns the owner lifts for this run.
     unprotect: Vec<String>,
+    /// `--sandbox` / `--no-sandbox`: run commands in the Windows sandbox, or not.
+    sandbox: Option<bool>,
     /// Run under the desktop app: no browser, and exit when the app's end of stdin closes, so
     /// the engine never outlives the window that started it. Not in the usage text.
     hosted: bool,
@@ -187,6 +189,9 @@ OPTIONS
                      (read only: the agent looks around and replies with a plan)
   --yes              approve tool calls without asking. Needs a sealed intent (--purpose
                      with --allow, or the project's intent:) so that everything is bounded.
+  --sandbox          run commands in the Windows sandbox: they may write this project and
+                     nothing else (`cipher sandbox` shows its state; `--no-sandbox` overrides
+                     a project that asks for it)
   --unprotect <pat>  let tools change a write-protected file this run (AGENTS.md, .vscode/,
                      .git/ ...). Hooks, agent settings and CIPHER's policy are protected
                      because something else runs them later without asking.
@@ -225,6 +230,7 @@ fn parse_args() -> Result<Options, String> {
     let mut hosted = false;
     let mut no_connections = false;
     let mut unprotect = Vec::new();
+    let mut sandbox = None;
     let list = |s: String| -> Vec<String> {
         s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
     };
@@ -251,6 +257,8 @@ fn parse_args() -> Result<Options, String> {
             "--no-open" => no_open = true,
             "--hosted" => hosted = true,
             "--no-connections" => no_connections = true,
+            "--sandbox" => sandbox = Some(true),
+            "--no-sandbox" => sandbox = Some(false),
             "--unprotect" => unprotect.extend(list(args.next().ok_or("--unprotect needs a pattern, e.g. AGENTS.md")?)),
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
@@ -296,6 +304,7 @@ fn parse_args() -> Result<Options, String> {
         hosted,
         no_connections,
         unprotect,
+        sandbox,
     })
 }
 
@@ -488,6 +497,7 @@ fn settle(options: &Options, file: Option<config::File>) -> Result<Settings, Str
             timeout_secs,
             disabled: file.tools.disabled,
             patterns: patterns.clone(),
+            sandbox: None,
         },
         never_read: file.protect.never_read,
         patterns,
@@ -674,12 +684,23 @@ fn main() {
     }
 
     let file = config::load(&options.workspace).unwrap_or_else(|e| fail(e));
-    let settings = settle(&options, file).unwrap_or_else(|e| fail(e));
+    let sandbox_from_file = file.as_ref().and_then(|f| f.tools.terminal.sandbox) == Some(true);
+    let mut settings = settle(&options, file).unwrap_or_else(|e| fail(e));
     let workspace = Workspace::new(&options.workspace)
         .map_err(|e| format!("cannot use {}: {e}", options.workspace.display()))
         .and_then(|w| w.deny(&settings.never_read))
         .and_then(|w| w.unprotect(&options.unprotect))
         .unwrap_or_else(|e| fail(e));
+    if options.positionals.first().map(String::as_str) == Some("sandbox") {
+        return sandbox_command(&options, &workspace);
+    }
+    // The sandbox: the project file may ask for it; the command line decides. A sandbox that
+    // was asked for and cannot be set up stops the run rather than running unconfined.
+    if options.sandbox.unwrap_or(sandbox_from_file) {
+        let sandbox = cipher_tools::sandbox::Sandbox::prepare(workspace.root())
+            .unwrap_or_else(|e| fail(format!("the sandbox could not be set up, so nothing was run: {e}")));
+        settings.tools.sandbox = Some(sandbox);
+    }
 
     match options.positionals.first().map(String::as_str) {
         Some("tools") => return print_tools(&workspace, &settings),
@@ -1646,6 +1667,7 @@ fn demo(options: &Options) {
         // The demo is self-contained: it shows the mechanism, not the owner's own apps.
         no_connections: true,
         unprotect: Vec::new(),
+        sandbox: None,
     };
     let file = config::load(&dir).unwrap_or_else(|e| fail(e));
     let settings = settle(&demo_options, file).unwrap_or_else(|e| fail(e));
@@ -1726,6 +1748,9 @@ fn banner(
     }
     if options.crew {
         println!("  mode      CREW (planner → researcher / coder / tester / reviewer)");
+    }
+    if settings.tools.sandbox.is_some() {
+        println!("  sandbox   ON — commands may write this project and nothing else (network not restricted)");
     }
     if let Some(trail) = trail {
         let shown = trail.to_string_lossy();
@@ -2238,6 +2263,31 @@ fn erase(session: &mut Session, reference: &str, saver: &Saver) {
     );
 }
 
+/// `cipher sandbox [status|remove]`: whether this project is prepared for the sandbox, and
+/// taking the sandbox's permissions off it again.
+fn sandbox_command(options: &Options, workspace: &Workspace) {
+    use cipher_tools::sandbox::{Sandbox, SID};
+    let root = workspace.root();
+    match options.positionals.get(1).map(String::as_str) {
+        None | Some("status") => {
+            let prepared = Sandbox::is_prepared(root);
+            println!("  project   {}", workspace.display_root());
+            println!("  sandbox   {}", if prepared { "prepared" } else { "not prepared (it is set up the first time a run uses --sandbox)" });
+            println!("  identity  {SID} — the only identity a sandboxed command may write as");
+            println!("\n  Use it: cipher --sandbox …, or tools.terminal.sandbox: true in .cipher/config.yaml.");
+            println!("  A sandboxed command may write this project and its own temp folder, never");
+            println!("  .git/hooks, .git/config or .cipher, and nothing else on this computer.");
+            println!("  It can still reach the network: blocking that needs a one-time administrator setup.");
+        }
+        Some("remove") => match Sandbox::remove(root) {
+            Ok(0) => println!("  nothing to remove: this project was not prepared"),
+            Ok(n) => println!("  removed the sandbox's permissions from {n} path(s)"),
+            Err(e) => fail(e),
+        },
+        Some(other) => fail(format!("unknown `cipher sandbox {other}`: use status or remove")),
+    }
+}
+
 fn print_audit(session: &Session) {
     for record in session.audit.records() {
         println!("  {}", summarize(&record.event));
@@ -2640,6 +2690,7 @@ mod tests {
             // Tests must not read the connections of whoever runs them.
             no_connections: true,
             unprotect: Vec::new(),
+            sandbox: None,
         }
     }
 

@@ -160,13 +160,15 @@ pub struct RunCommand {
     /// reported back to the model as refused-pending-approval rather than executed.
     ceiling: Risk,
     timeout_secs: u64,
+    /// Run every command inside this sandbox (Windows), so the OS refuses writes outside it.
+    sandbox: Option<crate::sandbox::Sandbox>,
 }
 
 impl RunCommand {
     /// Default ceiling: anything that only touches the project may run; anything that reaches
     /// past it waits for a human.
     pub fn new(ws: Workspace) -> Self {
-        Self { ws, ceiling: Risk::Medium, timeout_secs: 120 }
+        Self { ws, ceiling: Risk::Medium, timeout_secs: 120, sandbox: None }
     }
 
     pub fn ceiling(mut self, ceiling: Risk) -> Self {
@@ -176,6 +178,11 @@ impl RunCommand {
 
     pub fn timeout(mut self, secs: u64) -> Self {
         self.timeout_secs = secs.max(1);
+        self
+    }
+
+    pub fn sandbox(mut self, sandbox: Option<crate::sandbox::Sandbox>) -> Self {
+        self.sandbox = sandbox;
         self
     }
 }
@@ -237,7 +244,11 @@ impl Tool for RunCommand {
         // A command can change a hook or an agent's settings without naming the file, so the
         // protected files are checked by result: recorded now, compared after, put back.
         let protected = self.ws.snapshot_protected();
-        let run = run_bounded(command, self.ws.root(), self.timeout_secs);
+        // In the sandbox, a command that cannot be started is not run unsandboxed instead.
+        let run = match &self.sandbox {
+            Some(sandbox) => sandbox.run(command, self.timeout_secs),
+            None => run_bounded(command, self.ws.root(), self.timeout_secs),
+        };
         let tampered = self.ws.restore_protected(&protected);
         if !tampered.is_empty() {
             let list: Vec<String> = tampered
@@ -324,12 +335,12 @@ fn names_denied_path(ws: &Workspace, command: &str) -> Option<String> {
 /// and every byte of it would be tokenized, protected and replayed on each later turn.
 const MAX_OUTPUT: usize = 64 * 1024;
 
-struct Bounded {
-    stdout: String,
-    stderr: String,
-    code: Option<i32>,
-    timed_out: bool,
-    truncated: bool,
+pub(crate) struct Bounded {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) code: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) truncated: bool,
 }
 
 /// Run a shell command with a deadline.
@@ -368,25 +379,6 @@ fn run_bounded(
     }
     let mut child = builder.spawn()?;
 
-    fn drain(pipe: Option<Box<dyn Read + Send>>) -> std::thread::JoinHandle<(String, bool)> {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let mut truncated = false;
-            if let Some(mut pipe) = pipe {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    let room = MAX_OUTPUT.saturating_sub(buf.len());
-                    buf.extend_from_slice(&chunk[..n.min(room)]);
-                    // Keep reading past the cap so the child is never blocked on a full pipe.
-                    truncated |= n > room;
-                }
-            }
-            (String::from_utf8_lossy(&buf).into_owned(), truncated)
-        })
-    }
     let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
 
@@ -412,6 +404,27 @@ fn run_bounded(
         code: if timed_out { None } else { status.and_then(|s| s.code()) },
         timed_out,
         truncated: t1 || t2,
+    })
+}
+
+/// Read a pipe to its end on its own thread, keeping at most [`MAX_OUTPUT`] bytes. Reading goes
+/// on past the cap so the child is never blocked on a full pipe.
+pub(crate) fn drain(pipe: Option<Box<dyn std::io::Read + Send>>) -> std::thread::JoinHandle<(String, bool)> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut truncated = false;
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let room = MAX_OUTPUT.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..n.min(room)]);
+                truncated |= n > room;
+            }
+        }
+        (String::from_utf8_lossy(&buf).into_owned(), truncated)
     })
 }
 

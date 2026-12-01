@@ -18,6 +18,7 @@
 
 pub mod fs;
 pub mod git;
+pub mod sandbox;
 pub mod search;
 pub mod terminal;
 pub mod workspace;
@@ -39,11 +40,13 @@ pub struct ToolConfig {
     pub disabled: Vec<String>,
     /// Owner-declared secret shapes, applied by the pre-commit scan.
     pub patterns: Vec<Custom>,
+    /// When set, `run_command` runs every command in this sandbox (see [`sandbox`]).
+    pub sandbox: Option<sandbox::Sandbox>,
 }
 
 impl Default for ToolConfig {
     fn default() -> Self {
-        Self { ceiling: Risk::Medium, timeout_secs: 120, disabled: Vec::new(), patterns: Vec::new() }
+        Self { ceiling: Risk::Medium, timeout_secs: 120, disabled: Vec::new(), patterns: Vec::new(), sandbox: None }
     }
 }
 
@@ -72,7 +75,8 @@ pub fn configured_set(ws: Workspace, config: &ToolConfig) -> Registry {
         Box::new(
             terminal::RunCommand::new(ws)
                 .ceiling(config.ceiling)
-                .timeout(config.timeout_secs),
+                .timeout(config.timeout_secs)
+                .sandbox(config.sandbox.clone()),
         ),
     ];
     let mut registry = Registry::new();

@@ -48,8 +48,20 @@ Items 1–5 and 8 are built; none needs a live model.
 | 4 | **Information flow / Rule of Two.** Untrusted content = what a connected app returns, or a result with instruction-shaped text. Once a session holds untrusted content and protected values, `run_command` and MCP calls need a person's answer (`Approver::approve_forced`, default deny: `--yes`, auto-accept and API allowlists refuse). A destination (URL, host, email) seen only in untrusted content cannot be used without that answer. Recorded as `flow_guarded`; crew workers carry the flow state. | `core/flow.rs`, `core/agent.rs` |
 | 5 | **Passports finished (part).** Saved with the session, spent acts included (a resume no longer re-issues a full passport); `basis` (consent or contract reference) on rules, passports and the API; erasure: `Session::erase`, `/erase REF`, `POST /sessions/{id}/erase`. | `core/rights.rs`, `core/vault.rs`, store, cli, api |
 
-Not done from that list yet: the Windows sandbox with egress control (#6: creates Windows users
-and firewall rules, needs the owner's go-ahead), the published policy language and safe-action
+**#6, the Windows sandbox — write half built (2026-12-01).** `cipher --sandbox` (or
+`tools.terminal.sandbox: true`) runs each command under a write-restricted copy of the owner's
+token whose restricting SIDs are CIPHER's sandbox SID (`S-1-9-1-3263826473-1717656659-2024-1201`),
+the logon SID and Everyone (NUL grants write only to Everyone). The project folder and a private
+`%TEMP%` grant the sandbox SID write; `.git/hooks`, `.git/config`, `.cipher` and agent/editor
+config deny it. Each command runs in a kill-on-close Job object. No administrator needed;
+`cipher sandbox [status|remove]`. Verified through the real CLI: git, cargo and pip work inside;
+writes to the profile, another folder and a git hook are refused by Windows. Not done: the
+network half (a dedicated local account plus a firewall rule, one-time admin setup); a folder
+that grants Everyone write stays writable; first preparation of a very large tree is slow
+(Windows copies the entry onto every file); not on by default; no switch in the desktop app yet
+(the project file's setting applies there).
+
+Not done from that list yet: the network half of #6, the published policy language and safe-action
 auto-approval (#7), checkpoints/worktrees (#9), AGENTS.md/skills/hooks interop (#10), evidence
 packaging and split retention (#11), the adversarial leak-test suite (#12), TPM/Hello vault key
 (#13), surrogates (#14), headless/ACP (#15), DPDP breach templates (#16), the cost meter (#17).

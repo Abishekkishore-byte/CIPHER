@@ -160,6 +160,9 @@ pub struct Tools {
 pub struct Terminal {
     pub ceiling: Option<String>,
     pub timeout_secs: Option<u64>,
+    /// Run commands in the Windows sandbox. The file may turn it on; only `--no-sandbox` on
+    /// the command line turns it off.
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -260,6 +263,8 @@ tools:
     # The riskiest command that may run without refusal: safe | low | medium.
     # ceiling: medium
     timeout_secs: 120
+    # Run commands in the Windows sandbox: they may write this project and nothing else.
+    # sandbox: true
 
 protect:
   # Paths that are never read at all — not by the file tools, not by search, not by a shell

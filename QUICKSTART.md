@@ -89,6 +89,15 @@ Three things hold whatever the mode:
 - **Untrusted content cannot pick destinations.** A URL or address that only an app's reply
   mentioned cannot be sent to without your explicit answer.
 
+**The sandbox** (Windows): `cipher --sandbox …`, or `tools: terminal: sandbox: true` in
+`.cipher/config.yaml`, runs every command so that Windows itself refuses any write outside the
+project: not your profile, not other projects, not `.git/hooks`, `.git/config` or `.cipher`.
+Reading is unchanged, so git, cargo, npm, python and the rest still work; caches they keep in
+your profile cannot be written from inside it. The first sandboxed run adds a permission entry
+for CIPHER's sandbox identity to the project folder (no administrator needed);
+`cipher sandbox` shows the state and `cipher sandbox remove` takes it off. It does **not** block
+the network yet: that needs a one-time administrator setup, not built.
+
 Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
 a key; in a terminal, `cipher models` lists them all and whether each is ready.
 
