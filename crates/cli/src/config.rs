@@ -160,9 +160,34 @@ pub struct Tools {
 pub struct Terminal {
     pub ceiling: Option<String>,
     pub timeout_secs: Option<u64>,
-    /// Run commands in the Windows sandbox. The file may turn it on; only `--no-sandbox` on
-    /// the command line turns it off.
-    pub sandbox: Option<bool>,
+    /// Run commands in the Windows sandbox: `true` or `write` (writes confined), `offline`
+    /// (no network as well). The file may turn it on; only `--no-sandbox` on the command line
+    /// turns it off.
+    pub sandbox: Option<SandboxSetting>,
+}
+
+/// `sandbox: true`, or `sandbox: write | offline`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum SandboxSetting {
+    On(bool),
+    Mode(String),
+}
+
+impl SandboxSetting {
+    /// The mode asked for: `write`, `offline`, or none.
+    pub fn mode(&self) -> Result<Option<&'static str>, String> {
+        match self {
+            SandboxSetting::On(true) => Ok(Some("write")),
+            SandboxSetting::On(false) => Ok(None),
+            SandboxSetting::Mode(m) => match m.as_str() {
+                "write" | "on" => Ok(Some("write")),
+                "offline" => Ok(Some("offline")),
+                "off" => Ok(None),
+                other => Err(format!("tools.terminal.sandbox: '{other}' is not one of true, write, offline")),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -264,7 +289,8 @@ tools:
     # ceiling: medium
     timeout_secs: 120
     # Run commands in the Windows sandbox: they may write this project and nothing else.
-    # sandbox: true
+    # `offline` takes the network away as well.
+    # sandbox: true            # or: offline
 
 protect:
   # Paths that are never read at all — not by the file tools, not by search, not by a shell

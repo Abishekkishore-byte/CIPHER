@@ -289,6 +289,15 @@ impl Tool for RunCommand {
         if run.truncated {
             body.push_str(&format!("\n… output truncated at {MAX_OUTPUT} bytes"));
         }
+        // Git for Windows opens the NUL device for writing as it starts, which an AppContainer may
+        // not do; CIPHER's own git tools run outside the shell and are the way to use git here.
+        let offline = self.sandbox.as_ref().is_some_and(|s| s.mode() == crate::sandbox::Mode::Offline);
+        if offline && body.contains("could not open '/dev/null'") {
+            body.push_str(
+                "\n[note] git cannot start inside the offline sandbox. Use the git_status, git_diff, \
+                 git_log, git_add and git_commit tools instead.",
+            );
+        }
 
         if run.timed_out {
             return ToolResult::err(

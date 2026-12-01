@@ -34,11 +34,17 @@
 //! which on a very large tree takes a while) and needs no administrator: an owner may change the
 //! permissions of their own files. `cipher sandbox remove` takes it out again.
 //!
-//! **What it does not do: network.** Blocking a command's outbound connections needs a firewall
-//! rule tied to an identity the firewall can tell apart, which means a dedicated local account
-//! created once with administrator rights. That is the second half of the Codex design and is
-//! not done here; a sandboxed command can still reach the network. Rule of Two
-//! ([`cipher_core::flow`]) is what stands between untrusted content and an outbound command.
+//! **Offline mode** ([`Mode::Offline`], `--sandbox=offline`) also takes the network away. The
+//! command runs in an *AppContainer*, the isolation Windows gives Store apps, created with no
+//! capabilities at all: no internet, no private network, not even loopback. No administrator
+//! and no extra account are needed (the Codex design uses a dedicated account and a firewall
+//! rule for this; an AppContainer gets there without either). Git for Windows cannot start in it:
+//! it opens the NUL device for writing, and NUL grants that only to Everyone, which does not
+//! include AppContainers; CIPHER's own git tools run outside the shell. An AppContainer may only touch
+//! what is granted to it, so preparing a folder for offline mode also grants the container
+//! *read* access to the toolchains on the owner's `PATH` that live in their profile (Python,
+//! cargo and rustup, npm, MinGW…) and to `~/.gitconfig`. Everything under Program Files and
+//! Windows is already readable to AppContainers. Writes are confined exactly as in write mode.
 
 use std::path::{Path, PathBuf};
 
@@ -47,11 +53,52 @@ use std::path::{Path, PathBuf};
 /// permissions as this SID; `cipher sandbox remove` takes it out.
 pub const SID: &str = "S-1-9-1-3263826473-1717656659-2024-1201";
 
+/// The AppContainer offline mode runs in. Its SID is derived from this name by Windows.
+pub const CONTAINER: &str = "cipher.sandbox.offline";
+
+/// How tightly commands are held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Writes confined to the project; the network is untouched.
+    Write,
+    /// Writes confined to the project, and no network at all.
+    Offline,
+}
+
 /// A prepared workspace: commands run through [`Sandbox::run`] may write here and nowhere else.
 #[derive(Clone, Debug)]
 pub struct Sandbox {
     root: PathBuf,
     temp: PathBuf,
+    mode: Mode,
+}
+
+/// What an offline sandbox must be able to read that AppContainers cannot by default: the
+/// directories on `PATH` inside the owner's profile (where per-user installs of Python, cargo,
+/// npm and MinGW live), rustup's toolchains, and git's per-user config. Never the profile as a
+/// whole, and never a folder that holds the profile.
+pub fn toolchain_reads() -> Vec<PathBuf> {
+    let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return Vec::new() };
+    let profile_l = profile.to_string_lossy().to_lowercase();
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        let l = p.to_string_lossy().to_lowercase();
+        let inside = l.starts_with(&profile_l) && l.len() > profile_l.len() + 1;
+        // The WindowsApps folder holds app-execution aliases, not files to grant.
+        if inside && p.exists() && !l.contains("\\microsoft\\windowsapps") && !out.iter().any(|o| l.starts_with(&o.to_string_lossy().to_lowercase())) {
+            out.retain(|o| !o.to_string_lossy().to_lowercase().starts_with(&l));
+            out.push(p);
+        }
+    };
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            add(dir);
+        }
+    }
+    for extra in [".rustup", ".cargo", ".gitconfig"] {
+        add(profile.join(extra));
+    }
+    out
 }
 
 /// `root` without the `\\?\` prefix `canonicalize` adds on Windows: `cmd.exe` cannot start in a
@@ -84,16 +131,37 @@ impl Sandbox {
     /// Grant the sandbox write access to `root` and its private temp folder, and deny it the
     /// protected paths. Idempotent: a folder already prepared is left as it is.
     pub fn prepare(root: &Path) -> Result<Sandbox, String> {
+        Self::prepare_mode(root, Mode::Write)
+    }
+
+    /// [`prepare`](Self::prepare) for either mode. Offline mode also grants the container
+    /// read access to [`toolchain_reads`]; a toolchain folder that cannot be granted is skipped
+    /// (its tools will then fail inside the sandbox, which is visible, rather than run outside it).
+    pub fn prepare_mode(root: &Path, mode: Mode) -> Result<Sandbox, String> {
+        let reads = if mode == Mode::Offline { toolchain_reads() } else { Vec::new() };
+        Self::prepare_with_reads(root, mode, &reads)
+    }
+
+    fn prepare_with_reads(root: &Path, mode: Mode, reads: &[PathBuf]) -> Result<Sandbox, String> {
         let root = plain(root);
         let temp = temp_for(&root);
         std::fs::create_dir_all(&temp).map_err(|e| format!("cannot create {}: {e}", temp.display()))?;
-        imp::prepare(&root, &temp, &denied_paths(&root))?;
-        Ok(Sandbox { root, temp })
+        imp::prepare(mode, &root, &temp, &denied_paths(&root), reads)?;
+        Ok(Sandbox { root, temp, mode })
     }
 
-    /// Whether `root` carries the sandbox's grant.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Whether `root` carries the grant for `mode`.
     pub fn is_prepared(root: &Path) -> bool {
-        imp::is_granted(&plain(root))
+        imp::is_granted(Mode::Write, &plain(root))
+    }
+
+    /// Whether `root` carries the grant for offline mode.
+    pub fn is_prepared_offline(root: &Path) -> bool {
+        imp::is_granted(Mode::Offline, &plain(root))
     }
 
     /// Take the sandbox's grant and denials off `root` and its temp folder. Returns how many
@@ -106,7 +174,10 @@ impl Sandbox {
         if temp.exists() {
             paths.push(temp.clone());
         }
-        let n = imp::revoke(&paths)?;
+        let mut n = imp::revoke(Mode::Write, &paths)?;
+        // Offline mode's grants, including its reads of the toolchains, and its container.
+        paths.extend(toolchain_reads());
+        n += imp::revoke(Mode::Offline, &paths)?;
         let _ = std::fs::remove_dir_all(&temp);
         Ok(n)
     }
@@ -117,7 +188,10 @@ impl Sandbox {
 
     /// Run `command` under `cmd.exe` inside the sandbox, with a deadline.
     pub(crate) fn run(&self, command: &str, timeout_secs: u64) -> std::io::Result<crate::terminal::Bounded> {
-        imp::run(command, &self.root, &self.temp, timeout_secs)
+        match self.mode {
+            Mode::Write => imp::run(command, &self.root, &self.temp, timeout_secs),
+            Mode::Offline => imp::run_offline(command, &self.root, &self.temp, timeout_secs),
+        }
     }
 }
 
@@ -125,16 +199,20 @@ impl Sandbox {
 mod imp {
     use std::path::{Path, PathBuf};
     const NO: &str = "the sandbox is only available on Windows so far";
-    pub fn prepare(_: &Path, _: &Path, _: &[PathBuf]) -> Result<(), String> {
+    use super::Mode;
+    pub fn prepare(_: Mode, _: &Path, _: &Path, _: &[PathBuf], _: &[PathBuf]) -> Result<(), String> {
         Err(NO.into())
     }
-    pub fn is_granted(_: &Path) -> bool {
+    pub fn is_granted(_: Mode, _: &Path) -> bool {
         false
     }
-    pub fn revoke(_: &[PathBuf]) -> Result<usize, String> {
+    pub fn revoke(_: Mode, _: &[PathBuf]) -> Result<usize, String> {
         Err(NO.into())
     }
     pub fn run(_: &str, _: &Path, _: &Path, _: u64) -> std::io::Result<crate::terminal::Bounded> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, NO))
+    }
+    pub fn run_offline(_: &str, _: &Path, _: &Path, _: u64) -> std::io::Result<crate::terminal::Bounded> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, NO))
     }
 }
@@ -170,11 +248,16 @@ mod imp {
         TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
+    use windows_sys::Win32::Security::{FreeSid, SECURITY_CAPABILITIES};
     use windows_sys::Win32::System::Threading::{
-        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread,
-        WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOW,
+        CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+        InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread, UpdateProcThreadAttribute, WaitForSingleObject,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+        PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
     };
+    use super::Mode;
 
     const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
 
@@ -216,6 +299,46 @@ mod imp {
             return Err(last_error("cannot build the sandbox's identity"));
         }
         Ok(LocalSid(sid))
+    }
+
+    /// The AppContainer's SID, freed with FreeSid. Creating the profile the first time is what
+    /// registers the container with Windows; later calls derive the same SID.
+    struct ContainerSid(PSID);
+    impl Drop for ContainerSid {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeSid(self.0) };
+            }
+        }
+    }
+
+    fn container_sid() -> Result<ContainerSid, String> {
+        let name = wide(std::ffi::OsStr::new(super::CONTAINER));
+        let display = wide(std::ffi::OsStr::new("CIPHER offline sandbox"));
+        let mut sid: PSID = null_mut();
+        let hr = unsafe { CreateAppContainerProfile(name.as_ptr(), display.as_ptr(), display.as_ptr(), null(), 0, &mut sid) };
+        if hr >= 0 && !sid.is_null() {
+            return Ok(ContainerSid(sid));
+        }
+        let hr = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+        if hr < 0 || sid.is_null() {
+            return Err(format!("cannot create the offline sandbox's container: HRESULT {hr:#x}"));
+        }
+        Ok(ContainerSid(sid))
+    }
+
+    /// Run `f` with the SID for `mode`.
+    fn with_sid<T>(mode: Mode, f: impl FnOnce(PSID) -> Result<T, String>) -> Result<T, String> {
+        match mode {
+            Mode::Write => {
+                let sid = capability_sid()?;
+                f(sid.0)
+            }
+            Mode::Offline => {
+                let sid = container_sid()?;
+                f(sid.0)
+            }
+        }
     }
 
     fn trustee(sid: PSID) -> TRUSTEE_W {
@@ -290,51 +413,64 @@ mod imp {
     const WRITE_RIGHTS: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
     const DENIED_RIGHTS: u32 = (FILE_GENERIC_WRITE & !0x0012_0000 /* keep SYNCHRONIZE|READ_CONTROL */) | DELETE | FILE_DELETE_CHILD;
 
-    pub fn prepare(root: &Path, temp: &Path, denied: &[PathBuf]) -> Result<(), String> {
-        let sid = capability_sid()?;
-        let grant = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: WRITE_RIGHTS,
-            grfAccessMode: GRANT_ACCESS,
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            Trustee: trustee(sid.0),
-        };
-        for path in [root, temp] {
-            if !has_entry(path, sid.0, GRANT_ACCESS) {
-                apply(path, &[grant])?;
+    const READ_RIGHTS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+
+    pub fn prepare(mode: Mode, root: &Path, temp: &Path, denied: &[PathBuf], reads: &[PathBuf]) -> Result<(), String> {
+        with_sid(mode, |sid| {
+            let entry = |rights: u32, access| EXPLICIT_ACCESS_W {
+                grfAccessPermissions: rights,
+                grfAccessMode: access,
+                grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                Trustee: trustee(sid),
+            };
+            for path in [root, temp] {
+                if !has_entry(path, sid, GRANT_ACCESS) {
+                    apply(path, &[entry(WRITE_RIGHTS, GRANT_ACCESS)])?;
+                }
             }
-        }
-        let deny = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: DENIED_RIGHTS,
-            grfAccessMode: DENY_ACCESS,
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            Trustee: trustee(sid.0),
-        };
-        for path in denied {
-            if !has_entry(path, sid.0, DENY_ACCESS) {
-                apply(path, &[deny])?;
+            for path in denied {
+                if !has_entry(path, sid, DENY_ACCESS) {
+                    apply(path, &[entry(DENIED_RIGHTS, DENY_ACCESS)])?;
+                }
             }
-        }
-        Ok(())
+            for path in reads {
+                if !has_entry(path, sid, GRANT_ACCESS) {
+                    // A file (~/.gitconfig) takes no inheritance flags.
+                    let mut e = entry(READ_RIGHTS, GRANT_ACCESS);
+                    if path.is_file() {
+                        e.grfInheritance = 0;
+                    }
+                    let _ = apply(path, &[e]);
+                }
+            }
+            Ok(())
+        })
     }
 
-    pub fn is_granted(root: &Path) -> bool {
-        capability_sid().is_ok_and(|sid| has_entry(root, sid.0, GRANT_ACCESS))
+    pub fn is_granted(mode: Mode, root: &Path) -> bool {
+        with_sid(mode, |sid| Ok(has_entry(root, sid, GRANT_ACCESS))).unwrap_or(false)
     }
 
-    pub fn revoke(paths: &[PathBuf]) -> Result<usize, String> {
-        let sid = capability_sid()?;
-        let revoke = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: 0,
-            grfAccessMode: REVOKE_ACCESS,
-            grfInheritance: 0,
-            Trustee: trustee(sid.0),
-        };
-        let mut n = 0;
-        for path in paths {
-            if has_entry(path, sid.0, GRANT_ACCESS) || has_entry(path, sid.0, DENY_ACCESS) {
-                apply(path, &[revoke])?;
-                n += 1;
+    pub fn revoke(mode: Mode, paths: &[PathBuf]) -> Result<usize, String> {
+        let n = with_sid(mode, |sid| {
+            let revoke = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: 0,
+                grfAccessMode: REVOKE_ACCESS,
+                grfInheritance: 0,
+                Trustee: trustee(sid),
+            };
+            let mut n = 0;
+            for path in paths {
+                if has_entry(path, sid, GRANT_ACCESS) || has_entry(path, sid, DENY_ACCESS) {
+                    apply(path, &[revoke])?;
+                    n += 1;
+                }
             }
+            Ok(n)
+        })?;
+        if mode == Mode::Offline {
+            let name = wide(std::ffi::OsStr::new(super::CONTAINER));
+            unsafe { DeleteAppContainerProfile(name.as_ptr()) };
         }
         Ok(n)
     }
@@ -511,14 +647,110 @@ mod imp {
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        drop((stdin_r, out_w, err_w));
+        finish(pi, job, out_r, err_r, timeout_secs)
+    }
+
+    /// A Job object that kills every process in it when the last handle closes.
+    fn kill_on_close_job() -> std::io::Result<Handle> {
+        let job = Handle(unsafe { CreateJobObjectW(null(), null()) });
+        if job.0.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as _, std::mem::size_of_val(&limits) as u32)
+        };
+        Ok(job)
+    }
+
+    fn cmd_line(command: &str) -> (Vec<u16>, Vec<u16>) {
+        let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let cmd = PathBuf::from(system_root).join("System32").join("cmd.exe");
+        // /d: no AutoRun commands from the registry. /s /c "…": the command line exactly as given.
+        let line = wide(std::ffi::OsStr::new(&format!("\"{}\" /d /s /c \"{command}\"", cmd.display())));
+        (wide(cmd.as_os_str()), line)
+    }
+
+    /// Run `command` in the offline AppContainer: no capabilities, so no network of any kind.
+    pub fn run_offline(command: &str, dir: &Path, temp: &Path, timeout_secs: u64) -> std::io::Result<crate::terminal::Bounded> {
+        let container = container_sid().map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+        let (stdin_r, stdin_w) = pipe()?;
+        drop(stdin_w);
+        let (out_r, out_w) = pipe()?;
+        let (err_r, err_w) = pipe()?;
+        for h in [&out_r, &err_r] {
+            unsafe { SetHandleInformation(h.0, HANDLE_FLAG_INHERIT, 0) };
+        }
+        let (app, mut line) = cmd_line(command);
+        let cwd = wide(dir.as_os_str());
+        let env = environment(temp);
+
+        // Two attributes: the AppContainer with no capabilities, and exactly which handles the
+        // child inherits (its three pipe ends, nothing else this process holds).
+        let mut caps = SECURITY_CAPABILITIES { AppContainerSid: container.0, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 };
+        let inherit = [stdin_r.0, out_w.0, err_w.0];
+        let mut size = 0usize;
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size) };
+        let mut attr_buf = vec![0u64; size.div_ceil(8)];
+        let attrs = attr_buf.as_mut_ptr() as *mut c_void;
+        if unsafe { InitializeProcThreadAttributeList(attrs, 2, 0, &mut size) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        struct Attrs(*mut c_void);
+        impl Drop for Attrs {
+            fn drop(&mut self) {
+                unsafe { DeleteProcThreadAttributeList(self.0) };
+            }
+        }
+        let _attrs = Attrs(attrs);
+        unsafe {
+            if UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize, &mut caps as *mut _ as _, std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null()) == 0
+                || UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, inherit.as_ptr() as _, std::mem::size_of_val(&inherit), null_mut(), null()) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+
+        let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = stdin_r.0;
+        si.StartupInfo.hStdOutput = out_w.0;
+        si.StartupInfo.hStdError = err_w.0;
+        si.lpAttributeList = attrs;
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let job = kill_on_close_job()?;
+        let ok = unsafe {
+            CreateProcessW(
+                app.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                env.as_ptr() as _,
+                cwd.as_ptr(),
+                &si.StartupInfo,
+                &mut pi,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        drop((stdin_r, out_w, err_w));
+        finish(pi, job, out_r, err_r, timeout_secs)
+    }
+
+    /// Put a suspended child in its job, start it, drain its output and wait, within a deadline.
+    fn finish(pi: PROCESS_INFORMATION, job: Handle, out_r: Handle, err_r: Handle, timeout_secs: u64) -> std::io::Result<crate::terminal::Bounded> {
         let process = Handle(pi.hProcess);
         let thread = Handle(pi.hThread);
         unsafe {
             AssignProcessToJobObject(job.0, process.0);
             ResumeThread(thread.0);
         }
-        // The child holds its own copies; the parent's must close or the pipes never end.
-        drop((stdin_r, out_w, err_w));
 
         let take = |h: Handle| -> Box<dyn std::io::Read + Send> {
             let raw = h.0;
@@ -608,6 +840,31 @@ mod tests {
         std::fs::write(project.path().join(".git/config"), "[core]\nbare = false\n").unwrap();
         assert!(Sandbox::remove(project.path()).unwrap() >= 1);
         assert!(!Sandbox::is_prepared(project.path()));
+    }
+
+    /// Offline mode with only what Windows ships (cmd, curl.exe): no network, writes confined.
+    /// Granting the owner's toolchains is left to the live check, so the test touches nothing
+    /// outside its own temporary folders.
+    #[test]
+    fn an_offline_command_has_no_network_and_writes_only_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".git/hooks")).unwrap();
+        let sandbox = Sandbox::prepare_with_reads(&project.path().canonicalize().unwrap(), Mode::Offline, &[]).unwrap();
+        assert!(Sandbox::is_prepared_offline(project.path()));
+        let escaped = outside.path().join("escaped.txt");
+        let command = format!(
+            "echo built> built.txt & (echo x> \"{}\") 2>nul & (echo x> .git\\hooks\\pre-commit) 2>nul &              curl.exe -s -m 8 -o nul -w NET%{{http_code}} http://example.com & echo. & curl.exe -s -m 4 -o nul -w LOOP%{{http_code}} http://127.0.0.1:9 & echo.",
+            escaped.display()
+        );
+        let run = sandbox.run(&command, 60).unwrap();
+        let out = format!("{}{}", run.stdout, run.stderr);
+        assert!(project.path().join("built.txt").exists(), "{out}");
+        assert!(!escaped.exists(), "wrote outside the project: {out}");
+        assert!(!project.path().join(".git/hooks/pre-commit").exists(), "wrote a hook: {out}");
+        assert!(out.contains("NET000"), "reached the network: {out}");
+        Sandbox::remove(project.path()).unwrap();
+        assert!(!Sandbox::is_prepared_offline(project.path()));
     }
 
     #[test]

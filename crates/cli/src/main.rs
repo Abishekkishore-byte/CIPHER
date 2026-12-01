@@ -105,8 +105,9 @@ struct Options {
     no_connections: bool,
     /// `--unprotect`: built-in write-protected patterns the owner lifts for this run.
     unprotect: Vec<String>,
-    /// `--sandbox` / `--no-sandbox`: run commands in the Windows sandbox, or not.
-    sandbox: Option<bool>,
+    /// `--sandbox[=write|offline]` / `--no-sandbox`: `Some("off")`, `Some("write")`,
+    /// `Some("offline")`, or none (the project file decides).
+    sandbox: Option<String>,
     /// Run under the desktop app: no browser, and exit when the app's end of stdin closes, so
     /// the engine never outlives the window that started it. Not in the usage text.
     hosted: bool,
@@ -192,6 +193,7 @@ OPTIONS
   --sandbox          run commands in the Windows sandbox: they may write this project and
                      nothing else (`cipher sandbox` shows its state; `--no-sandbox` overrides
                      a project that asks for it)
+  --sandbox=offline  the same, and with no network at all
   --unprotect <pat>  let tools change a write-protected file this run (AGENTS.md, .vscode/,
                      .git/ ...). Hooks, agent settings and CIPHER's policy are protected
                      because something else runs them later without asking.
@@ -257,8 +259,12 @@ fn parse_args() -> Result<Options, String> {
             "--no-open" => no_open = true,
             "--hosted" => hosted = true,
             "--no-connections" => no_connections = true,
-            "--sandbox" => sandbox = Some(true),
-            "--no-sandbox" => sandbox = Some(false),
+            "--sandbox" | "--sandbox=write" => sandbox = Some("write".to_string()),
+            "--sandbox=offline" => sandbox = Some("offline".to_string()),
+            "--no-sandbox" => sandbox = Some("off".to_string()),
+            other if other.starts_with("--sandbox=") => {
+                return Err(format!("unknown sandbox mode in '{other}': use --sandbox, --sandbox=offline or --no-sandbox"))
+            }
             "--unprotect" => unprotect.extend(list(args.next().ok_or("--unprotect needs a pattern, e.g. AGENTS.md")?)),
             "--mcp" => mcp.push(args.next().ok_or("--mcp needs a server name")?),
             "--resume" => resume = Some("latest".to_string()),
@@ -684,7 +690,13 @@ fn main() {
     }
 
     let file = config::load(&options.workspace).unwrap_or_else(|e| fail(e));
-    let sandbox_from_file = file.as_ref().and_then(|f| f.tools.terminal.sandbox) == Some(true);
+    let sandbox_from_file = file
+        .as_ref()
+        .and_then(|f| f.tools.terminal.sandbox.as_ref())
+        .map(|s| s.mode())
+        .transpose()
+        .unwrap_or_else(|e| fail(e))
+        .flatten();
     let mut settings = settle(&options, file).unwrap_or_else(|e| fail(e));
     let workspace = Workspace::new(&options.workspace)
         .map_err(|e| format!("cannot use {}: {e}", options.workspace.display()))
@@ -696,8 +708,15 @@ fn main() {
     }
     // The sandbox: the project file may ask for it; the command line decides. A sandbox that
     // was asked for and cannot be set up stops the run rather than running unconfined.
-    if options.sandbox.unwrap_or(sandbox_from_file) {
-        let sandbox = cipher_tools::sandbox::Sandbox::prepare(workspace.root())
+    let wanted = match options.sandbox.as_deref() {
+        Some("off") => None,
+        Some(mode) => Some(mode),
+        None => sandbox_from_file,
+    };
+    if let Some(mode) = wanted {
+        use cipher_tools::sandbox::{Mode, Sandbox};
+        let mode = if mode == "offline" { Mode::Offline } else { Mode::Write };
+        let sandbox = Sandbox::prepare_mode(workspace.root(), mode)
             .unwrap_or_else(|e| fail(format!("the sandbox could not be set up, so nothing was run: {e}")));
         settings.tools.sandbox = Some(sandbox);
     }
@@ -1776,8 +1795,14 @@ fn banner(
     if options.crew {
         println!("  mode      CREW (planner → researcher / coder / tester / reviewer)");
     }
-    if settings.tools.sandbox.is_some() {
-        println!("  sandbox   ON — commands may write this project and nothing else (network not restricted)");
+    match settings.tools.sandbox.as_ref().map(|s| s.mode()) {
+        Some(cipher_tools::sandbox::Mode::Write) => {
+            println!("  sandbox   ON — commands may write this project and nothing else (network not restricted)")
+        }
+        Some(cipher_tools::sandbox::Mode::Offline) => {
+            println!("  sandbox   OFFLINE — commands may write this project and nothing else, and have no network")
+        }
+        None => {}
     }
     if let Some(trail) = trail {
         let shown = trail.to_string_lossy();
@@ -2298,13 +2323,16 @@ fn sandbox_command(options: &Options, workspace: &Workspace) {
     match options.positionals.get(1).map(String::as_str) {
         None | Some("status") => {
             let prepared = Sandbox::is_prepared(root);
+            let offline = Sandbox::is_prepared_offline(root);
             println!("  project   {}", workspace.display_root());
             println!("  sandbox   {}", if prepared { "prepared" } else { "not prepared (it is set up the first time a run uses --sandbox)" });
+            println!("  offline   {}", if offline { "prepared" } else { "not prepared (set up the first time a run uses --sandbox=offline)" });
             println!("  identity  {SID} — the only identity a sandboxed command may write as");
             println!("\n  Use it: cipher --sandbox …, or tools.terminal.sandbox: true in .cipher/config.yaml.");
             println!("  A sandboxed command may write this project and its own temp folder, never");
             println!("  .git/hooks, .git/config or .cipher, and nothing else on this computer.");
-            println!("  It can still reach the network: blocking that needs a one-time administrator setup.");
+            println!("  --sandbox=offline also takes the network away (an AppContainer with no network");
+            println!("  capability), and lets it read the toolchains on your PATH: Python, cargo, npm...");
         }
         Some("remove") => match Sandbox::remove(root) {
             Ok(0) => println!("  nothing to remove: this project was not prepared"),

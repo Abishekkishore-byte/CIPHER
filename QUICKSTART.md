@@ -95,8 +95,17 @@ project: not your profile, not other projects, not `.git/hooks`, `.git/config` o
 Reading is unchanged, so git, cargo, npm, python and the rest still work; caches they keep in
 your profile cannot be written from inside it. The first sandboxed run adds a permission entry
 for CIPHER's sandbox identity to the project folder (no administrator needed);
-`cipher sandbox` shows the state and `cipher sandbox remove` takes it off. It does **not** block
-the network yet: that needs a one-time administrator setup, not built.
+`cipher sandbox` shows the state and `cipher sandbox remove` takes it off.
+
+`--sandbox=offline` (or `sandbox: offline`) takes the network away as well: commands run in a
+Windows AppContainer with no network capability, so nothing they start can connect anywhere,
+not even to localhost, and nothing needs an administrator. Preparing a project for it also lets
+the container read the toolchains on your PATH that live in your profile (Python, cargo and
+rustup, npm, MinGW) and `~/.gitconfig`; `cipher sandbox remove` takes those grants off too.
+Python, cargo and the rest run inside; **git does not** (Git for Windows opens the NUL device
+for writing, which Windows refuses to AppContainers), so in offline mode the agent uses CIPHER's
+own git tools, which work as usual. Package installs and anything else that needs the network
+fail, which is the point.
 
 Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
 a key; in a terminal, `cipher models` lists them all and whether each is ready.
