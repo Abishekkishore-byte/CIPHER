@@ -36,7 +36,10 @@ fn every_non_hard_category_is_fully_recalled() {
 fn the_held_out_set_does_not_regress() {
     let report = run(&load(HOLDOUT).unwrap());
     let recall = report.total.recall().unwrap();
-    assert!(recall >= 0.77, "held-out recall fell to {recall:.3}\n{}", render(&report));
+    // The cases left in the held-out set were all caught before the 2026-12-01 rules (the
+    // ones it caught being missed moved to the tuning corpus), so nothing here may be missed.
+    // This is a regression guard, not a recall estimate: the last blind figure is 77.4%.
+    assert!(recall >= 1.0, "held-out recall fell to {recall:.3}\n{}", render(&report));
     assert_eq!(
         report.total.false_positives,
         0,

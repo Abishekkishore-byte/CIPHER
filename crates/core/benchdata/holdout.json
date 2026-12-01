@@ -1,5 +1,5 @@
 {
- "about": "Second held-out set, written 2026-10-20 before the detector was changed in that round, and committed on its own so the order is in the history. Scored once before the change and once after; not tuned against. Same '§' convention as secrets.json. Cases later used to improve the detector must move to secrets.json, and new held-out cases must replace them.",
+ "about": "Second held-out set, written 2026-10-20 before the detector was changed in that round, and committed on its own so the order is in the history. Scored once before the change and once after; not tuned against. Same '§' convention as secrets.json. Cases later used to improve the detector must move to secrets.json, and new held-out cases must replace them. 2026-12-01: the seven cases this set caught the detector missing (curl -u, sshpass, redis-cli, a Java setter, Discord and Slack webhooks, a Vault token) were fixed and moved to secrets.json, as the rule above requires. Every case left here was already caught before that change, so this set no longer measures recall on unseen secrets: the last honest held-out figure is 77.4% (2026-10-20), until a fresh set written by someone other than the detector's author replaces it.",
  "cases": [
   {
    "id": "h2-k8s-stringdata",
@@ -42,14 +42,6 @@
    ]
   },
   {
-   "id": "h2-curl-user",
-   "category": "holdout",
-   "text": "curl -u admin:Jk7Lm3Nb9Vc5 https://api.example.com/v1/jobs",
-   "secrets": [
-    "Jk7Lm3Nb9Vc5"
-   ]
-  },
-  {
    "id": "h2-x-api-key-header",
    "category": "holdout",
    "text": "curl -H \"X-API-Key: 7f3e9a1c5b2d8e4f6a0c3b7d9e1f5a2c\" https://api.example.com",
@@ -87,30 +79,6 @@
    "text": "bot = Bot(token=\"7123456789:AAHk3Lm9Qw2Er8Ty4Ui6Op0As5Df1Gh7Jk\")",
    "secrets": [
     "7123456789:AAHk3Lm9Qw2Er8Ty4Ui6Op0As5Df1Gh7Jk"
-   ]
-  },
-  {
-   "id": "h2-discord-webhook",
-   "category": "holdout",
-   "text": "WEBHOOK = 'https://discord.com/api/webhooks/1234567890123/Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7'",
-   "secrets": [
-    "Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7"
-   ]
-  },
-  {
-   "id": "h2-slack-webhook",
-   "category": "holdout",
-   "text": "notify_url: https://hooks.slack.com/services/T§0123ABCD/B0456EFGH/xY7zA1bC2dE3fG4hI5jK6lM7",
-   "secrets": [
-    "xY7zA1bC2dE3fG4hI5jK6lM7"
-   ]
-  },
-  {
-   "id": "h2-vault-token",
-   "category": "holdout",
-   "text": "VAULT_TOKEN=hvs§.CAESIJ8xQ2wE4rT6yU8iO0pA3sD5fG7hJ9k",
-   "secrets": [
-    "hvs§.CAESIJ8xQ2wE4rT6yU8iO0pA3sD5fG7hJ9k"
    ]
   },
   {
@@ -186,27 +154,11 @@
    ]
   },
   {
-   "id": "h2-sshpass",
-   "category": "holdout",
-   "text": "sshpass -p 'Zx9Cv8Bn7Mm6' ssh deploy@10.0.0.4",
-   "secrets": [
-    "Zx9Cv8Bn7Mm6"
-   ]
-  },
-  {
    "id": "h2-jdbc-param",
    "category": "holdout",
    "text": "jdbc:mysql://db:3306/app?user=app&password=Lp0Ko9Ji8Hu7",
    "secrets": [
     "Lp0Ko9Ji8Hu7"
-   ]
-  },
-  {
-   "id": "h2-java-setter",
-   "category": "holdout",
-   "text": "dataSource.setPassword(\"Qw3Er4Ty5Ui6\");",
-   "secrets": [
-    "Qw3Er4Ty5Ui6"
    ]
   },
   {
@@ -239,14 +191,6 @@
    "text": "sg = SendGridAPIClient(\"SG§.Ab1Cd2Ef3Gh4Ij5Kl6Mn7.Op8Qr9St0Uv1Wx2Yz3Ab4Cd5Ef6\")",
    "secrets": [
     "SG§.Ab1Cd2Ef3Gh4Ij5Kl6Mn7.Op8Qr9St0Uv1Wx2Yz3Ab4Cd5Ef6"
-   ]
-  },
-  {
-   "id": "h2-redis-cli",
-   "category": "holdout",
-   "text": "redis-cli -h cache.internal -a Nh6Bg5Vf4Cd3 PING",
-   "secrets": [
-    "Nh6Bg5Vf4Cd3"
    ]
   },
   {

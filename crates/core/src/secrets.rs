@@ -53,7 +53,68 @@ static SHAPED: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
         ("npm token", r(r"\bnpm_[A-Za-z0-9]{36}\b")),
         ("sendgrid key", r(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
         ("gitlab token", r(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
+        // Provider formats from the public secret-scanning catalogs (gitleaks, Kingfisher):
+        // each is a documented prefix plus a fixed alphabet and length, so like the ones above
+        // it identifies itself without context.
+        ("hashicorp vault token", r(r"\bhv[sbr]\.[A-Za-z0-9_\-]{20,}")),
+        ("hugging face token", r(r"\bhf_[A-Za-z0-9]{34,}\b")),
+        ("groq key", r(r"\bgsk_[A-Za-z0-9]{40,}\b")),
+        ("digitalocean token", r(r"\bdo[por]_v1_[a-f0-9]{64}\b")),
+        ("shopify token", r(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
+        ("pypi token", r(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}")),
+        ("twilio api key", r(r"\bSK[0-9a-f]{32}\b")),
+        ("mailgun key", r(r"\bkey-[0-9a-f]{32}\b")),
+        ("doppler token", r(r"\bdp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}\b")),
+        ("postman key", r(r"\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}\b")),
+        ("databricks token", r(r"\bdapi[a-f0-9]{32}(?:-\d)?\b")),
+        ("linear key", r(r"\blin_api_[A-Za-z0-9]{40}\b")),
+        ("notion token", r(r"\bntn_[A-Za-z0-9]{40,}\b")),
+        ("sentry token", r(r"\bsntry[su]_[A-Za-z0-9+/=_\-]{40,}")),
+        ("grafana token", r(r"\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b")),
+        ("new relic key", r(r"\bNRAK-[A-Z0-9]{27}\b")),
+        ("atlassian token", r(r"\bATATT3[A-Za-z0-9_\-=]{150,}")),
+        ("square token", r(r"\bsq0(?:csp|atp)-[0-9A-Za-z_\-]{22,}")),
+        ("supabase token", r(r"\bsbp_[a-f0-9]{40}\b|\bsb_secret_[A-Za-z0-9_\-]{30,}")),
+        ("telegram bot token", r(r"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b")),
+        ("age secret key", r(r"\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b")),
     ]
+});
+
+/// URLs that *are* the credential: anyone holding a webhook URL can post as its owner. Group 1
+/// is the secret part only, so the service and path stay readable.
+static SECRET_URL: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
+    let r = |s: &str| Regex::new(s).unwrap();
+    vec![
+        ("slack webhook", r(r"hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9]+/[A-Za-z0-9]+/(?:\d+/)?([A-Za-z0-9]{20,})")),
+        ("discord webhook", r(r"discord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{30,})")),
+        ("teams webhook", r(r"webhook\.office\.com/webhookb2/[^/\s]+/IncomingWebhook/([A-Za-z0-9]{20,})")),
+    ]
+});
+
+/// Passwords handed to a program as an argument, where the flag means "password" only for
+/// that program: `curl -u user:PASS`, `sshpass -p PASS`, `redis-cli -a PASS`, `mysql -pPASS`,
+/// `docker login -p PASS`. `-p` and `-a` mean other things elsewhere, so each rule is keyed
+/// on the program's name. Group 1 is the password.
+static ARGV: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
+    let r = |s: &str| Regex::new(s).unwrap();
+    // Anything up to the flag that stays inside one command (no pipes, separators, newlines).
+    const ARGS: &str = r"[^\n|;&]*?";
+    vec![
+        ("curl user:password", r(&format!(r#"\bcurl\b{ARGS}\s(?:-u|--user|--proxy-user|-U)(?:[ \t]+|=)["']?[^\s:'"]+:([^\s'"@]{{4,}})"#))),
+        ("sshpass password", r(r#"\bsshpass\s+-p\s*["']?([^\s'"]{4,})"#)),
+        ("redis-cli password", r(&format!(r#"\bredis-cli\b{ARGS}\s-a\s+["']?([^\s'"]{{4,}})"#))),
+        ("mysql password", r(&format!(r#"\b(?:mysql|mysqldump|mysqladmin|mariadb)\b{ARGS}\s-p([^\s'"\-][^\s'"]{{3,}})"#))),
+        ("docker login password", r(&format!(r#"\bdocker\s+login\b{ARGS}\s-p\s+["']?([^\s'"]{{4,}})"#))),
+    ]
+});
+
+/// A literal passed to a setter or builder named like a secret: `setPassword("…")`,
+/// `.apiKey("…")`, `SetClientSecret("…")`. Group 1 is the value.
+static SETTER: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?i)\.(?:set_?)?(?:password|passwd|pwd|secret|client_?secret|api_?key|access_?key|secret_?key|auth_?token|access_?token|token|private_?key|credentials?)\(\s*["']([^"'\n]{6,})["']\s*\)"#,
+    )
+    .unwrap()
 });
 
 /// Words that make a name secret-bearing. A keyword may start the name (`password`) or sit
@@ -410,6 +471,31 @@ pub fn scan_with(text: &str, custom: &[Custom]) -> Vec<Found> {
         }
     }
 
+    // Single-group rules: group 1 is the value. Webhook URLs, program-specific password
+    // arguments, then setters.
+    let single = SECRET_URL
+        .iter()
+        .map(|(e, re)| (re, *e, plausible as fn(&str) -> bool))
+        .chain(ARGV.iter().map(|(e, re)| (re, *e, plausible_unquoted as fn(&str) -> bool)))
+        .chain(std::iter::once((&*SETTER, "literal passed to a secret-named setter", plausible as fn(&str) -> bool)));
+    for (re, evidence, accept) in single {
+        for caps in re.captures_iter(text) {
+            let value = caps.get(1).unwrap();
+            if accept(value.as_str()) {
+                claim(
+                    Found {
+                        kind: EntityKind::Credential,
+                        start: value.start(),
+                        end: value.end(),
+                        value: value.as_str().to_string(),
+                        evidence,
+                    },
+                    &mut found,
+                );
+            }
+        }
+    }
+
     // Named patterns: group 1 is the name, group 2 the value. Order is strongest evidence
     // first, and `claim` keeps the first match for any span.
     let named: [(&Regex, &'static str, fn(&str) -> bool); 8] = [
@@ -456,6 +542,62 @@ mod tests {
     fn a_literal_key_assigned_in_source_is_found() {
         let src = "import os\n\nAPI_KEY = \"sk-live-4f8a2bd91c7e5506\"\nDEBUG = True\n";
         assert_eq!(values(src), vec!["sk-live-4f8a2bd91c7e5506"]);
+    }
+
+    #[test]
+    fn passwords_given_to_a_program_as_arguments_are_found() {
+        for (cmd, secret) in [
+            ("curl --user ci-bot:Rt5Yh8Uj2Ik4 -X POST https://ci.example.net/hook", "Rt5Yh8Uj2Ik4"),
+            ("sshpass -pWq2Ex4Rc6Tv8 scp build.tar host:/srv", "Wq2Ex4Rc6Tv8"),
+            ("redis-cli -h 10.1.1.9 -p 6380 -a \"Lp0Ok9Ij8Uh7\" INFO", "Lp0Ok9Ij8Uh7"),
+            ("mysqldump -u backup -pMn3Bv5Cx7Zl9 shop > shop.sql", "Mn3Bv5Cx7Zl9"),
+            ("docker login registry.example.net -u ci -p Gf4Ds6Ap8Qw0", "Gf4Ds6Ap8Qw0"),
+        ] {
+            assert_eq!(values(cmd), vec![secret.to_string()], "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_same_flags_without_a_literal_password_are_left_alone() {
+        for cmd in [
+            "curl -u \"$CI_USER:$CI_PASS\" https://ci.example.net",
+            "sshpass -e ssh host",
+            "redis-cli -a $REDIS_PASSWORD PING",
+            "mysql -u root -p shop",
+            "docker run -p 8080:80 nginx",
+            "tar -a -cf out.tar.gz src",
+            "curl -X POST https://example.net/api -d @body.json",
+        ] {
+            assert!(values(cmd).is_empty(), "{cmd}: {:?}", values(cmd));
+        }
+    }
+
+    #[test]
+    fn webhook_urls_give_up_only_their_secret_part() {
+        // Assembled from pieces so repository secret scanners do not read them as leaked.
+        let text = concat!("ALERTS = \"https://hooks.slack", ".com/services/T0AAAA1BB/B0CCCC2DD/", "Kp3Lo5Mi7Nu9By1Vt3Cr5Xe\"");
+        assert_eq!(values(text), vec!["Kp3Lo5Mi7Nu9By1Vt3Cr5Xe".to_string()]);
+        let text = concat!("post to https://discord", ".com/api/webhooks/998877665544/", "Zq1Xw2Ce3Vr4Bt5Ny6Mu7Ki8Lo9Pa0Sd1Fg2Hj3 now");
+        assert_eq!(values(text), vec!["Zq1Xw2Ce3Vr4Bt5Ny6Mu7Ki8Lo9Pa0Sd1Fg2Hj3".to_string()]);
+    }
+
+    #[test]
+    fn a_literal_handed_to_a_secret_setter_is_found_but_a_variable_is_not() {
+        assert_eq!(values("cfg.setClientSecret(\"Hb6Gn4Fm2Dk0\");"), vec!["Hb6Gn4Fm2Dk0".to_string()]);
+        assert_eq!(values("builder.apiKey('Yt7Rf5Ed3Ws1');"), vec!["Yt7Rf5Ed3Ws1".to_string()]);
+        assert!(values("ds.setPassword(System.getenv(\"DB_PASS\"));").is_empty());
+        assert!(values("ds.setPassword(password);").is_empty());
+    }
+
+    #[test]
+    fn catalog_token_shapes_are_recognised() {
+        let text = format!(
+            "{}\n{}\n{}\n",
+            concat!("VAULT=hv", "s.CAESIK7mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG"),
+            concat!("HF=hf", "_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr"),
+            concat!("DO=do", "p_v1_", "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"),
+        );
+        assert_eq!(values(&text).len(), 3, "{:?}", values(&text));
     }
 
     #[test]
