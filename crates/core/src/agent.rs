@@ -80,6 +80,19 @@ pub enum Decision {
 /// answering the same way every time.
 pub trait Approver: Send + Sync {
     fn approve(&self, call: &ToolCall, spec: &ToolSpec) -> Decision;
+
+    /// A call that must have a *person's* answer, whatever standing approval exists: the
+    /// information-flow rules found that it could carry protected data out after untrusted
+    /// content entered the session, or that untrusted content chose its destination (see
+    /// [`crate::flow`]). `why` says which, in words for the owner.
+    ///
+    /// The default refuses. Only an approver that actually puts the question to a person —
+    /// the terminal, the console — overrides it, so `--yes`, auto-accept and an API allowlist
+    /// all refuse here rather than approve.
+    fn approve_forced(&self, call: &ToolCall, spec: &ToolSpec, why: &str) -> Decision {
+        let _ = (call, spec, why);
+        Decision::Deny
+    }
 }
 
 /// Approves everything. For non-interactive runs where the registry itself is the limit —
@@ -136,6 +149,8 @@ pub struct Session {
     pub observer: Option<Observer>,
     /// Set from another thread to stop a run at the next step boundary.
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Where this session's content came from, and what it may steer (see [`crate::flow`]).
+    pub flow: crate::flow::Flow,
     approved_for_session: Vec<String>,
 }
 
@@ -165,6 +180,7 @@ impl Session {
             require_passports: false,
             observer: None,
             cancel: None,
+            flow: crate::flow::Flow::new(),
             approved_for_session: Vec::new(),
         }
     }
@@ -190,6 +206,18 @@ impl Session {
         let id = self.passports.issue(reference.clone(), spec)?;
         self.audit.record(Event::PassportIssued { reference, id });
         Ok(id)
+    }
+
+    /// Erase a value: the vault forgets what the reference stood for, every right over it is
+    /// revoked for good, and no capability for it is honoured again. The conversation keeps
+    /// the reference, which now resolves to nothing — it never held the value. Returns whether
+    /// the vault held it. (The right to erasure: DPDP Act s.12, GDPR Art. 17.)
+    pub fn erase(&mut self, reference: &EntityRef) -> bool {
+        self.passports.erase(reference);
+        self.capabilities.revoke_all(reference);
+        let held = self.vault.forget(reference);
+        self.audit.record(Event::Erased { reference: reference.clone() });
+        held
     }
 
     /// Withdraw every right over a value, everywhere this session can reach: its passports and
@@ -314,6 +342,11 @@ pub fn run_with(
     // not reach a remote model either.
     let protected_goal = output::protect_with(goal, &mut session.vault, &session.patterns);
     mint_capabilities(&protected_goal, registry, session, "the owner's request");
+    // Destinations the owner names are theirs to send to. A crew worker's "goal" is a task the
+    // planner wrote, not the owner's words, so it names nothing on the owner's behalf.
+    if session.brief.is_none() {
+        session.flow.owner_said(&protected_goal.text);
+    }
     session.messages.push(Message::user(protected_goal.text));
 
     let mut steps: Vec<Step> = Vec::new();
@@ -492,7 +525,22 @@ fn execute(
     }
 
     let must_ask = spec.requires_confirmation || session.confirm_from.is_some_and(|f| spec.risk >= f);
-    if must_ask && !session.approved_for_session.contains(&spec.name) {
+    if let Some(why) = session.flow.check(&spec, &call.arguments, session.vault.len()) {
+        // A standing approval does not cover this: it was given before the session held
+        // untrusted content, or for a destination the owner chose.
+        session.audit.record(Event::FlowGuarded { tool: spec.name.clone(), reason: why.clone() });
+        session
+            .audit
+            .record(Event::ConfirmationRequested { tool: spec.name.clone(), risk: spec.risk });
+        let decision = approver.approve_forced(call, &spec, &why);
+        session.audit.record(Event::ConfirmationResolved {
+            tool: spec.name.clone(),
+            allowed: decision != Decision::Deny,
+        });
+        if decision == Decision::Deny {
+            return refused(call, format!("not run: {why}, and no person approved it"), session, converse);
+        }
+    } else if must_ask && !session.approved_for_session.contains(&spec.name) {
         session
             .audit
             .record(Event::ConfirmationRequested { tool: spec.name.clone(), risk: spec.risk });
@@ -557,6 +605,9 @@ fn execute(
             signals: signals.len(),
         });
     }
+    // What a connected app returns is untrusted; so is any result that tried to give orders.
+    let untrusted = matches!(spec.operation.as_str(), "mcp_call" | "mcp_read") || !signals.is_empty();
+    session.flow.observed(&spec.name, &protected.text, untrusted);
 
     if converse {
         // A failure says so in the conversation, so the model (and anyone reading the

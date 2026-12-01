@@ -69,9 +69,25 @@ cipher "fix the failing test"
 
 The terminal asks before every edit, command and app action, like the console. `--mode
 auto-edits` lets file edits through and still asks about the rest; `--mode plan` only reads and
-replies with a plan. In a session, `/mode` shows or changes it. `--yes` approves everything: use
-it only where `--privacy` and the tools already bound what can happen. The terminal is yours, so
-the reply it prints has the real values restored; the model was only ever sent references.
+replies with a plan. In a session, `/mode` shows or changes it. `--yes` approves everything, so
+it needs a sealed intent first (`--purpose coding`, ideally with `--allow`, or an `intent:` in
+the project file): hijacked agent CLIs were driven exactly this way in the 2025 Nx supply-chain
+attack. The terminal is yours, so the reply it prints has the real values restored; the model
+was only ever sent references.
+
+Three things hold whatever the mode:
+
+- **Files that run or steer code are read-only to tools**: `.git/` (hooks, config), `.cipher/`,
+  other agents' settings and MCP configs (`.claude/`, `.cursor/`, `.mcp.json`…), editor folders,
+  `AGENTS.md`/`CLAUDE.md`, direnv and pre-commit configs. A shell command that changes one is
+  caught by result, the file put back, and the step refused. `--unprotect AGENTS.md` lifts one
+  pattern for a run when you mean it.
+- **Rule of Two.** Once a session has read untrusted content (anything a connected app returned,
+  or a result that tried to give orders) *and* holds protected values, a command or app action
+  that could send data out is asked about every time, even under `--yes` or auto-accept, and an
+  unattended run refuses it.
+- **Untrusted content cannot pick destinations.** A URL or address that only an app's reply
+  mentioned cannot be sent to without your explicit answer.
 
 Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
 a key; in a terminal, `cipher models` lists them all and whether each is ready.
@@ -157,6 +173,17 @@ protect:
   never_read: [".env", "*.pem", "secrets/"]
 ```
 
+A passport rule can carry the consent or contract it rests on, `basis: "contract:SO-1182"`,
+recorded on every passport it issues. Passports are saved with the session, spent actions
+included, so `--resume` never hands out fresh ones. In a session, `/erase REF` forgets a value
+entirely (the right to erasure): the vault drops it, every right over it is revoked, and the
+saved session is re-sealed without it.
+
+Besides keys and tokens (about 35 provider formats, webhook URLs, passwords given on a command
+line), CIPHER recognises Indian and payment identifiers by their own check digits: Aadhaar
+(Verhoeff; masked and Virtual IDs too), PAN, GSTIN, card numbers (network prefix and Luhn) and
+UPI addresses.
+
 `cipher init` writes the fully commented version.
 
 ## 5. Check the record
@@ -178,6 +205,7 @@ cipher connections add blender       # needs uv and the Blender MCP add-on runni
 cipher connections add github        # asks for a token and stores it in Windows Credential Manager
 cipher connections import claude_desktop_config.json   # bring the servers you already use
 cipher connections test blender      # connect once and list its tools
+cipher connections trust blender     # accept its tools again after reviewing a change
 ```
 
 Enabled connections start with every session (`--no-connections` skips them for one run;
@@ -185,6 +213,11 @@ paranoid mode never starts them). Remote servers are reached over https. Every r
 built-in tool follows still applies: no server is ever handed a protected value, tool
 descriptions are scanned for injected instructions, every call asks first unless you allow
 that tool, and images a server returns are saved to `.cipher/media` rather than replayed.
+
+Every app tool is **pinned** the first time it is seen (its name, description and inputs, kept
+in your profile, not the project). If a server later changes a tool, the changed tool is refused
+and the change shown until you review it and run `cipher connections trust NAME`. A tool whose
+description names a built-in or another app's tool (tool shadowing) is refused too.
 
 ## 7. Programs
 

@@ -58,6 +58,15 @@ impl Vault {
         reference
     }
 
+    /// Forget what a ref stands for. The ref is never minted again for another value, so a
+    /// transcript that mentions it can never come to mean something else; it simply no longer
+    /// resolves. Returns whether there was anything to forget.
+    pub fn forget(&mut self, reference: &EntityRef) -> bool {
+        let Some(raw) = self.forward.remove(reference) else { return false };
+        self.seen.remove(&(raw.kind.tag(), raw.value));
+        true
+    }
+
     /// Resolve a ref back to its raw value. This is the privileged operation — the only way
     /// out of the vault — and callers of it are, by design, local trusted tools at the moment
     /// of action, never the model.

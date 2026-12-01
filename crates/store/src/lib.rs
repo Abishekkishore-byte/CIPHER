@@ -274,6 +274,10 @@ struct Contents {
     /// absent in files written before revocation existed, which simply had none.
     #[serde(default)]
     revoked: Vec<EntityRef>,
+    /// Rights passports, spent acts included, so a resume cannot reset them. Absent in older
+    /// files, which then restore with none.
+    #[serde(default)]
+    passports: Vec<cipher_core::rights::Passport>,
 }
 
 /// A session read back from disk.
@@ -283,6 +287,8 @@ pub struct Loaded {
     pub vault: Vault,
     /// Feed to [`cipher_core::PassportStore::restore_revoked`].
     pub revoked: Vec<EntityRef>,
+    /// Feed to [`cipher_core::PassportStore::restore`].
+    pub passports: Vec<cipher_core::rights::Passport>,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -356,6 +362,7 @@ impl Store {
             &session.messages,
             &session.vault,
             session.passports.revoked_references(),
+            session.passports.export(),
         )
     }
 
@@ -368,7 +375,7 @@ impl Store {
         messages: &[Message],
         vault: &Vault,
     ) -> Result<Header, Error> {
-        self.save_with(id, model, messages, vault, Vec::new())
+        self.save_with(id, model, messages, vault, Vec::new(), Vec::new())
     }
 
     fn save_with(
@@ -378,6 +385,7 @@ impl Store {
         messages: &[Message],
         vault: &Vault,
         revoked: Vec<EntityRef>,
+        passports: Vec<cipher_core::rights::Passport>,
     ) -> Result<Header, Error> {
         let path = self.path(id)?;
         fs::create_dir_all(&self.dir).map_err(io)?;
@@ -391,7 +399,7 @@ impl Store {
             model: model.to_string(),
         };
 
-        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked };
+        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked, passports };
         let plaintext = Zeroizing::new(serde_json::to_vec(&contents).map_err(io)?);
         drop(contents);
 
@@ -463,6 +471,7 @@ impl Store {
             vault: Vault::import(&contents.vault),
             messages: contents.messages,
             revoked: contents.revoked,
+            passports: contents.passports,
         })
     }
 
@@ -635,7 +644,7 @@ mod tests {
         sealed.header.created = sealed.header.updated;
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).unwrap();
-        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new() }).unwrap();
+        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new(), passports: Vec::new() }).unwrap();
         let ct = s
             .cipher()
             .unwrap()

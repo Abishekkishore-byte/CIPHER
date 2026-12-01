@@ -133,3 +133,79 @@ fn a_revocation_survives_a_resume_and_a_reread() {
     let on_disk = std::fs::read_to_string(project.path().join("config.py")).unwrap();
     assert!(on_disk.contains("TIMEOUT = 3\n") && on_disk.contains(KEY));
 }
+
+/// A passport's spent acts survive a resume: restarting must not buy more actions on a value.
+#[test]
+fn spent_acts_and_the_basis_survive_a_resume() {
+    use cipher_core::rights::{PassportPolicy, PassportRule};
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n")).unwrap();
+    let ws = cipher_tools::Workspace::new(project.path()).unwrap();
+    let registry = cipher_tools::default_set(ws.clone(), Risk::Medium);
+    let store = || Store::new(project.path().join(".cipher/sessions"), Key::load_or_create(home.path()).unwrap(), 7);
+    let policy: Vec<PassportRule> = serde_json::from_value(json!([{
+        "kinds": ["credential"], "purposes": ["coding"], "act": ["write_file"], "acts": 1, "ttl_secs": 3600,
+        "basis": "contract:SO-1182"
+    }]))
+    .unwrap();
+
+    let rewrite = |t: u32| json!({"path": "config.py", "content": format!("API_KEY = \"CREDENTIAL_01\"\nTIMEOUT = {t}\n")});
+    let first = Scripted::new(vec![
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", rewrite(30)),
+        reply("Raised."),
+    ]);
+    let mut session = Session::new();
+    session.passport_policy = PassportPolicy::new(policy.clone()).unwrap();
+    agent::run("raise the timeout", &first, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    assert!(std::fs::read_to_string(project.path().join("config.py")).unwrap().contains("TIMEOUT = 30"));
+    store().save_session("s1", "scripted", &session).unwrap();
+    drop(session);
+
+    let loaded = store().load("s1").unwrap();
+    assert_eq!(loaded.passports.len(), 1);
+    assert_eq!(loaded.passports[0].acts, 1, "the act that was spent is saved");
+    assert_eq!(loaded.passports[0].basis.as_deref(), Some("contract:SO-1182"));
+    let mut session = Session::new();
+    session.vault = loaded.vault;
+    session.messages = loaded.messages;
+    session.passport_policy = PassportPolicy::new(policy).unwrap();
+    session.passports.restore_revoked(loaded.revoked);
+    session.passports.restore(loaded.passports).unwrap();
+
+    // Reading again and writing again: the one act was spent before the restart.
+    let second = Scripted::new(vec![
+        call("read_file", json!({"path": "config.py"})),
+        call("write_file", rewrite(60)),
+        reply("Could not."),
+    ]);
+    let outcome = agent::run("raise it again", &second, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    let write = outcome.steps.iter().find(|s| s.tool == "write_file").unwrap();
+    assert!(!write.permitted, "a resume handed out a fresh act: {:?}", write.denial_reason);
+    assert!(std::fs::read_to_string(project.path().join("config.py")).unwrap().contains("TIMEOUT = 30"));
+}
+
+/// Erasure: the value is gone from the vault and from the sealed copy on disk.
+#[test]
+fn an_erased_value_is_gone_from_the_saved_session() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("config.py"), format!("API_KEY = \"{KEY}\"\n")).unwrap();
+    let ws = cipher_tools::Workspace::new(project.path()).unwrap();
+    let registry = cipher_tools::default_set(ws.clone(), Risk::Medium);
+    let store = || Store::new(project.path().join(".cipher/sessions"), Key::load_or_create(home.path()).unwrap(), 7);
+    let first = Scripted::new(vec![call("read_file", json!({"path": "config.py"})), reply("Read it.")]);
+    let mut session = Session::new();
+    agent::run("read config.py", &first, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    let key = cipher_core::EntityRef("CREDENTIAL_01".into());
+    assert!(session.erase(&key));
+    assert!(session.vault.resolve(&key).is_none());
+    assert!(!session.erase(&key), "nothing left to erase");
+    store().save_session("s1", "scripted", &session).unwrap();
+
+    let loaded = store().load("s1").unwrap();
+    assert!(loaded.vault.resolve(&key).is_none());
+    assert!(loaded.vault.known_values().iter().all(|(_, v)| v != KEY), "the value is not in the saved vault");
+    assert!(loaded.revoked.contains(&key), "and it can never be granted again");
+}

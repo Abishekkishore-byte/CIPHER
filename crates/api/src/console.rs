@@ -175,6 +175,22 @@ impl Approver for Ask {
         if self.named.iter().any(|n| n == &spec.name) {
             return Decision::Once;
         }
+        self.ask(call, spec, None)
+    }
+
+    /// Put the question to the person at the console even when the mode or a standing
+    /// approval would have let it through, and say why. "For the session" counts once: the
+    /// next such call is asked again.
+    fn approve_forced(&self, call: &ToolCall, spec: &ToolSpec, why: &str) -> Decision {
+        match self.ask(call, spec, Some(why)) {
+            Decision::Session => Decision::Once,
+            other => other,
+        }
+    }
+}
+
+impl Ask {
+    fn ask(&self, call: &ToolCall, spec: &ToolSpec, flow: Option<&str>) -> Decision {
         let mut st = self.live.state.lock().unwrap();
         st.pending_id += 1;
         let id = st.pending_id;
@@ -185,6 +201,7 @@ impl Approver for Ask {
             "risk": spec.risk,
             "operation": spec.operation,
             "arguments": call.arguments,
+            "flow": flow,
         }));
         st.decision = None;
         self.live.changed.notify_all();

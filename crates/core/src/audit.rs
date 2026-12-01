@@ -65,6 +65,12 @@ pub enum Event {
     OutputRedacted { target: String, count: usize },
     /// Untrusted content tried to issue instructions.
     InjectionBlocked { source: String, signals: usize },
+    /// A value was erased: its vault entry removed and its rights revoked for good. What it
+    /// was is not recorded, only that the owner had it forgotten.
+    Erased { reference: EntityRef },
+    /// An outbound action needed a person's explicit answer because of where its data or its
+    /// destination came from (see [`crate::flow`]).
+    FlowGuarded { tool: String, reason: String },
     /// The owner was asked to approve something.
     ConfirmationRequested { tool: String, risk: Risk },
     ConfirmationResolved { tool: String, allowed: bool },

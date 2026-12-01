@@ -289,6 +289,9 @@ impl Delegator for Crew<'_> {
         // same passports (so revocation and spent acts are shared, not copied), is held to the
         // same sealed intent, and inherits the same strictness.
         std::mem::swap(&mut worker.passports, &mut session.passports);
+        // What the session has already read travels too: a worker must not see a clean slate
+        // and send data where an app's reply told the planner to.
+        std::mem::swap(&mut worker.flow, &mut session.flow);
         worker.intent = session.intent.clone();
         worker.require_passports = session.require_passports;
         worker.passport_policy = session.passport_policy.clone();
@@ -312,6 +315,7 @@ impl Delegator for Crew<'_> {
         std::mem::swap(&mut worker.vault, &mut session.vault);
         std::mem::swap(&mut worker.audit, &mut session.audit);
         std::mem::swap(&mut worker.passports, &mut session.passports);
+        std::mem::swap(&mut worker.flow, &mut session.flow);
         session.audit.record(Event::Returned {
             role: role.name.clone(),
             steps: outcome.steps.len(),

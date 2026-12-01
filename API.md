@@ -34,8 +34,9 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
 | GET | `/sessions/{id}/audit` | viewer | — | `{"records": [...]}` |
 | GET | `/sessions/{id}/privacy` | viewer | — | `{summary, traces: {REF: [records]}}` |
 | POST | `/sessions/{id}/intent` | operator | an intent (below) | `201 {purpose, fingerprint}`; `409` if already sealed |
-| POST | `/sessions/{id}/passports` | operator | `{"reference", "purposes", "act", "ttl_secs"?, "acts"?}` | `201 {reference, passport}`; `409` if it has one or was revoked |
+| POST | `/sessions/{id}/passports` | operator | `{"reference", "purposes", "act", "ttl_secs"?, "acts"?, "basis"?}` | `201 {reference, passport}`; `409` if it has one or was revoked. `basis` records the consent or contract reference |
 | POST | `/sessions/{id}/revoke` | operator | `{"reference"}` | `{reference, revoked_passports}` |
+| POST | `/sessions/{id}/erase` | operator | `{"reference"}` | `{erased}` — the vault forgets the value, its rights are revoked, the saved session is re-sealed without it; `404` if not held |
 | GET | `/sessions/{id}/rights` | viewer | — | `{intent, require_passports, rules, revoked, passports: {REF: [passport]}}` |
 | GET | `/sessions/{id}/messages` | operator | — | the conversation as the model saw it (references only, fences removed) |
 | POST | `/sessions/{id}/reveal` | operator | `{"reference"}` | `{reference, value}` — recorded as an exposure |
@@ -58,6 +59,14 @@ A step is `{tool, permitted, ok, denial_reason, observed, injection_signals}`.
   unless named. This is stricter than the interactive CLI, where a person watches each step go
   by and only the loudest tools stop to ask. Reads need no approval. The gate still applies to
   approved tools.
+- **Rule of Two.** When a session has taken in untrusted content (a connected app's reply, or a
+  result with instruction-shaped text) and holds protected values, a tool that can send data out
+  (`run_command`, MCP calls) is never approved by an `"approve"` list: it needs a person, so an
+  unattended run refuses it. So does a call whose destination (URL, host, email) appeared only in
+  untrusted content. The console asks the person, marking the approval with the reason. Both are
+  recorded as `flow_guarded`.
+- **Passports persist.** Saved sessions keep their passports, spent acts included; a resumed
+  session cannot act on a value more times than its passport allowed in total.
 - **Direct tool calls** (`/tool`) go through the same approval, gate and output protection, but
   are not added to the conversation the model is shown later.
 - **One turn at a time per session.** A second `run`/`tool` on a busy session → `409`. Reads

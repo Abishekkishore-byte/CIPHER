@@ -1,11 +1,12 @@
-# CIPHER — Status (2026-11-12, v0.4.0: models, connected apps, the workspace console)
+# CIPHER — Status (2026-12-01, v0.4.0 + flagship round 1: self-protection, pinning, Rule of Two)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test --workspace` (core, tools, model, mcp, store, api, cli, desktop): **434 passed, 0
-failed** (2026-11-13). The end-to-end suites in `e2e/` drive the shipped binaries on top of that;
+`cargo test --workspace --exclude cipher-desktop`: **457 passed, 0 failed** (2026-12-01, after
+flagship round 1; the desktop shell's 5 tests were untouched by it). Before round 1: 434 with
+the desktop (2026-11-13). The end-to-end suites in `e2e/` drive the shipped binaries on top of that;
 see AUDIT.md.
 
 | suite | tests |
@@ -32,6 +33,27 @@ see AUDIT.md.
 
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
 (not a default member): 2 passed.
+
+## Flagship roadmap, round 1 (2026-12-01)
+
+The ranked build list in the research report *CIPHER flagship feature roadmap* (2026-12-01).
+Items 1–5 and 8 are built; none needs a live model.
+
+| # | feature | where |
+|---|---|---|
+| 2 | **Self-protection.** Files that run or steer code (`.git/` hooks and config, `.cipher/`, other agents' settings and MCP configs, editor folders, `AGENTS.md`/`CLAUDE.md`, direnv, pre-commit) are read-only to tools; `run_command` is checked by result, the files put back and the step refused. `--unprotect PATTERN` (owner only). `--yes` needs a sealed intent. | `tools/workspace.rs`, `tools/terminal.rs`, cli |
+| 3 | **MCP tool pinning.** Name, description and schema fingerprinted on first sight in the owner's profile (`$CIPHER_HOME/mcp-pins.json`); a changed tool is refused with the change shown until `cipher connections trust NAME`. Tool shadowing (a description naming another origin's tool) is refused. | `mcp/pins.rs`, cli |
+| 8 | **Identifier pack.** Aadhaar (Verhoeff; grouped, or run together with the word nearby; masked; Virtual ID), PAN, GSTIN (mod-36), card numbers (network prefix + Luhn), UPI handles. New kinds `TAX_ID`, `CARD`, `UPI`. IFSC deliberately not protected. | `core/identifiers.rs` |
+| 1 | **Detector recall.** 23 catalog token formats, webhook URLs (secret segment only), program-specific password arguments (`curl -u`, `sshpass -p`, `redis-cli -a`, `mysql -p…`, `docker login -p`), secret-named setters. All seven misses of the 2026-10-20 held-out set are caught with no false alarms; those cases moved to the tuning corpus, so the **last blind recall figure is still 77.4%** until a fresh set by another author replaces it. | `core/secrets.rs` |
+| 4 | **Information flow / Rule of Two.** Untrusted content = what a connected app returns, or a result with instruction-shaped text. Once a session holds untrusted content and protected values, `run_command` and MCP calls need a person's answer (`Approver::approve_forced`, default deny: `--yes`, auto-accept and API allowlists refuse). A destination (URL, host, email) seen only in untrusted content cannot be used without that answer. Recorded as `flow_guarded`; crew workers carry the flow state. | `core/flow.rs`, `core/agent.rs` |
+| 5 | **Passports finished (part).** Saved with the session, spent acts included (a resume no longer re-issues a full passport); `basis` (consent or contract reference) on rules, passports and the API; erasure: `Session::erase`, `/erase REF`, `POST /sessions/{id}/erase`. | `core/rights.rs`, `core/vault.rs`, store, cli, api |
+
+Not done from that list yet: the Windows sandbox with egress control (#6: creates Windows users
+and firewall rules, needs the owner's go-ahead), the published policy language and safe-action
+auto-approval (#7), checkpoints/worktrees (#9), AGENTS.md/skills/hooks interop (#10), evidence
+packaging and split retention (#11), the adversarial leak-test suite (#12), TPM/Hello vault key
+(#13), surrogates (#14), headless/ACP (#15), DPDP breach templates (#16), the cost meter (#17).
+Rights other than ACT are still not enforced in the loop.
 
 ## Implemented
 
@@ -557,8 +579,8 @@ and database password, and the model's transcript contains neither.
 - No real model has driven any of this.
 - No real remote MCP server (GitHub's) has been called.
 - No Blender scene was changed.
-- `notifications/tools/list_changed` is not handled: a server whose tools change mid-session
-  shows the old list until the next session.
+- `notifications/tools/list_changed` is deliberately not acted on: the tool list is read once
+  per session, and a tool that changed by the next session is refused by its pin.
 - OAuth sign-in for remote servers is not supported; only bearer tokens are.
 
 ## Not verified
@@ -579,8 +601,6 @@ and database password, and the model's transcript contains neither.
 
 Listed so nobody mistakes them for features:
 
-- Saving passports with a session: only revocations are saved, so after a resume passports are
-  issued afresh from policy on the next read (with a full act count), like capabilities
 - Rights other than ACT enforced in the loop; `cipher audit --verify` over saved receipts;
   delegating narrower passports to crew workers (they share the planner's)
 - Per-target YAML policy rows (e.g. "remote_llm: location: pseudonymize") — the config sets

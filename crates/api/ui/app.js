@@ -231,6 +231,8 @@
       case "rehydrated": return `resolved ${e.reference} for ${e.target}`;
       case "output_redacted": return `redacted ${e.count} element(s) for ${e.target}`;
       case "injection_blocked": return `${e.signals} instruction-shaped signal(s) in ${e.source}`;
+      case "flow_guarded": return `${e.tool} needed a person's answer: ${e.reason}`;
+      case "erased": return `erased ${e.reference}: its value is forgotten`;
       case "confirmation_requested": return `asked the owner about ${e.tool} (${e.risk})`;
       case "confirmation_resolved": return `the owner ${e.allowed ? "allowed" : "declined"} ${e.tool}`;
       case "agent_step": return `step ${e.index + 1}`;
@@ -251,7 +253,7 @@
     if (["context_detected", "vault_stored", "minimized", "classified", "output_redacted"].includes(ev)) return "protect";
     if (["capability_issued", "capability_redeemed", "rehydrated", "passport_issued", "rights_exercised"].includes(ev)) return "grant";
     if (["capability_refused", "tool_denied", "exposure_denied", "intent_refused", "rights_refused", "passport_revoked"].includes(ev)) return "refuse";
-    if (ev === "injection_blocked") return "warn";
+    if (ev === "injection_blocked" || ev === "flow_guarded") return "warn";
     if (ev === "model_request" || ev === "model_response") return "model";
     if (ev === "tool_request" || ev === "tool_completed") return "tool";
     if (["confirmation_requested", "confirmation_resolved", "intent_locked"].includes(ev)) return "owner";
@@ -972,6 +974,8 @@
     const card = h("div", { class: "ask-card", role: "alertdialog", "aria-label": `Approval needed: ${verbFor(p.tool)}` },
       h("h3", {}, icon("alert"), h("span", { class: "grow" }, `Allow CIPHER to ${verbFor(p.tool)}?`), h("span", { class: "pill warn" }, String(p.risk).toLowerCase())),
       target && p.tool !== "run_command" ? h("div", { class: "mono small" }, String(target)) : null,
+      // The information-flow rules asked for this one even if the mode would have let it through.
+      p.flow ? h("div", { class: "notice warn" }, `Asked whatever the mode: ${p.flow}.`) : null,
       preview,
       h("div", { class: "muted small" }, "Exactly what the model wrote. References stay references until the gate restores them for this one call."),
       h("div", { class: "choices" }, [["1", "once", "Yes"], ["2", "session", `Yes, and don't ask again for ${toolName(p.tool)} in this session`], ["3", "deny", "No, and tell CIPHER what to do differently"]]

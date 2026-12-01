@@ -201,6 +201,7 @@ IN A SESSION
   /intent            the intent this session is sealed to
   /rights REF        a value's passports: who may act on it, for what, how often
   /revoke REF        withdraw every right over a value, for good
+  /erase REF         forget a value entirely (the right to erasure): vault, rights, saved copy
   /tools             the registered tools
   /mode [MODE]       show or change what needs approval: ask, auto-edits, plan
   /exit";
@@ -591,7 +592,29 @@ impl Approver for Ask {
         if self.mode() == Mode::AutoEdits && self.writers.iter().any(|w| w == &spec.name) {
             return Decision::Once;
         }
+        prompt_owner(call, spec, None)
+    }
+
+    /// Asked even under `--yes` or auto-accept, because the information-flow rules require a
+    /// person's answer. With nobody at a terminal to answer, it is refused.
+    fn approve_forced(&self, call: &ToolCall, spec: &ToolSpec, why: &str) -> Decision {
+        use std::io::IsTerminal;
+        if !io::stdin().is_terminal() {
+            return Decision::Deny;
+        }
+        match prompt_owner(call, spec, Some(why)) {
+            Decision::Session => Decision::Once,
+            other => other,
+        }
+    }
+}
+
+fn prompt_owner(call: &ToolCall, spec: &ToolSpec, flow: Option<&str>) -> Decision {
         println!("\n  ┌─ approval needed ─────────────────────────────────");
+        if let Some(flow) = flow {
+            println!("  │ NOTE  asked even though approvals are automatic:");
+            println!("  │       {flow}");
+        }
         println!("  │ tool  {}", spec.name);
         println!("  │ risk  {}", spec.risk);
         if let Some(why) = call.arguments.get("why").and_then(|v| v.as_str()) {
@@ -617,7 +640,6 @@ impl Approver for Ask {
             "a" | "A" => Decision::Session,
             _ => Decision::Deny,
         }
-    }
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -1159,6 +1181,9 @@ fn resume(
     session.vault = loaded.vault;
     session.messages = loaded.messages;
     session.passports.restore_revoked(loaded.revoked);
+    if let Err(e) = session.passports.restore(loaded.passports) {
+        eprintln!("  the saved rights passports could not be restored ({e}); values carry none");
+    }
     // Continue the same trail, so the saved audit is the whole history of the session.
     let trail = project_dir.join("audit").join(format!("{id}.jsonl"));
     if trail.exists() {
@@ -2041,7 +2066,7 @@ fn repl(
                 print_intent(session);
                 continue;
             }
-            "/rights" | "/revoke" => {
+            "/rights" | "/revoke" | "/erase" => {
                 println!("  usage: {input} REF   (a reference such as CREDENTIAL_01)\n");
                 continue;
             }
@@ -2071,6 +2096,10 @@ fn repl(
         }
         if let Some(reference) = input.strip_prefix("/revoke ") {
             revoke(session, reference.trim(), saver);
+            continue;
+        }
+        if let Some(reference) = input.strip_prefix("/erase ") {
+            erase(session, reference.trim(), saver);
             continue;
         }
         turn(input, provider, registry, approver, session, workspace, saver);
@@ -2194,6 +2223,21 @@ fn revoke(session: &mut Session, reference: &str, saver: &Saver) {
     );
 }
 
+fn erase(session: &mut Session, reference: &str, saver: &Saver) {
+    let reference = EntityRef(reference.to_string());
+    if session.vault.resolve(&reference).is_none() {
+        println!("  {reference} is not a value in this session\n");
+        return;
+    }
+    session.erase(&reference);
+    saver.save(session);
+    println!(
+        "  erased {reference}: the vault no longer holds its value, every right over it is \
+         revoked, and the saved session was re-sealed without it. The conversation keeps the \
+         reference, which now resolves to nothing.\n"
+    );
+}
+
 fn print_audit(session: &Session) {
     for record in session.audit.records() {
         println!("  {}", summarize(&record.event));
@@ -2259,6 +2303,8 @@ fn summarize(event: &cipher_core::Event) -> String {
         InjectionBlocked { source, signals } => {
             format!("{signals} instruction-shaped signal(s) in {source}")
         }
+        FlowGuarded { tool, reason } => format!("{tool} needed a person's answer: {reason}"),
+        Erased { reference } => format!("erased {reference}: its value is forgotten"),
         ConfirmationRequested { tool, risk } => format!("asked the owner about {tool} ({risk})"),
         ConfirmationResolved { tool, allowed } => {
             format!("owner {} {tool}", if *allowed { "allowed" } else { "declined" })

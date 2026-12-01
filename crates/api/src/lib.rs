@@ -498,12 +498,14 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             .unwrap_or_else(|| with_session_mut(state, id, |s| issue(state, s, &body))),
         (Method::Post, ["sessions", id, "revoke"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| revoke(state, id, s, &body))),
+        (Method::Post, ["sessions", id, "erase"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| erase(state, id, s, &body))),
         (Method::Get, ["sessions", id, "rights"]) => with_session(state, id, rights),
         (
             _,
             ["sessions"]
             | ["sessions", _]
-            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "rights"]
+            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights"]
             | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
             | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
             | ["files", "list" | "read" | "index"]
@@ -600,6 +602,9 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
                 session.vault = loaded.vault;
                 session.messages = loaded.messages;
                 session.passports.restore_revoked(loaded.revoked);
+                if let Err(e) = session.passports.restore(loaded.passports) {
+                    return error(500, format!("the saved rights passports could not be restored: {e}"));
+                }
                 // Continue the saved trail, or the next save would replace it with a shorter one.
                 if let Some(dir) = &state.harness.trails {
                     let records = cipher_store::trail::load(dir, &target);
@@ -906,6 +911,8 @@ struct IssueBody {
     act: Vec<String>,
     ttl_secs: Option<u64>,
     acts: Option<u32>,
+    /// A consent or contract reference to record on the passport.
+    basis: Option<String>,
 }
 
 fn issue(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
@@ -925,6 +932,7 @@ fn issue(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
         act: request.act,
         ttl_secs: request.ttl_secs.unwrap_or(cipher_core::capability::DEFAULT_TTL_SECS),
         acts: request.acts.unwrap_or(1),
+        basis: request.basis,
     };
     // Validated by the same rules a project file is.
     if let Err(e) = PassportPolicy::new(vec![rule.clone()]) {
@@ -936,6 +944,26 @@ fn issue(state: &State, session: &mut Session, body: &Value) -> (u16, Value) {
             error(409, refused.to_string())
         }
     }
+}
+
+/// The right to erasure: forget a value entirely. Saved at once, like a revocation, so the
+/// sealed copy on disk no longer holds it either.
+fn erase(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
+    let Some(reference) = body.get("reference").and_then(Value::as_str).map(|r| EntityRef(r.into())) else {
+        return error(400, "\"reference\" is required");
+    };
+    if !session.erase(&reference) {
+        return error(404, "no such value in this session");
+    }
+    if let Some(store) = &state.harness.store {
+        if let Err(e) = store.save_session(id, &state.provider().name(), session) {
+            return error(500, format!("erased in memory, but could not re-seal the saved session: {e}"));
+        }
+    }
+    if let Some(dir) = &state.harness.trails {
+        let _ = cipher_store::trail::save(dir, id, &session.audit);
+    }
+    (200, json!({"erased": reference}))
 }
 
 fn revoke(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {

@@ -112,7 +112,7 @@ impl std::fmt::Display for Purpose {
 pub struct PassportId(pub u64);
 
 /// What a passport says about one value. Built with [`PassportSpec`], issued by a store.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Passport {
     pub id: PassportId,
     /// The passport this one was derived from. `None` for a root, issued by the owner.
@@ -125,6 +125,12 @@ pub struct Passport {
     /// How many times [`Right::Act`] may be spent — each re-hydration into an action is one.
     pub max_acts: u32,
     pub acts: u32,
+    /// Where the authority for this use comes from: a consent record, a contract, a legal
+    /// basis (`consent:2026-11-30/ravi`, `contract:SO-1182`). Carried, never interpreted —
+    /// it is what an auditor asks for next to the purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
+    #[serde(default)]
     revoked: bool,
 }
 
@@ -168,6 +174,7 @@ pub struct PassportSpec {
     purposes: BTreeSet<Purpose>,
     ttl_secs: u64,
     max_acts: u32,
+    basis: Option<String>,
 }
 
 impl PassportSpec {
@@ -195,6 +202,13 @@ impl PassportSpec {
 
     pub fn acts(mut self, n: u32) -> Self {
         self.max_acts = n;
+        self
+    }
+
+    /// Record the basis for this use (a consent or contract reference). See [`Passport::basis`].
+    pub fn basis(mut self, basis: impl Into<String>) -> Self {
+        let basis: String = basis.into().trim().chars().take(200).collect();
+        self.basis = (!basis.is_empty()).then_some(basis);
         self
     }
 }
@@ -380,6 +394,7 @@ impl PassportStore {
             expires_at: at + spec.ttl_secs,
             max_acts: spec.max_acts,
             acts: 0,
+            basis: spec.basis,
             revoked: false,
         });
         id
@@ -494,11 +509,47 @@ impl PassportStore {
         self.revoked.iter().cloned().collect()
     }
 
-    /// Carry revocations over from a saved session. Passports themselves are not saved — like
-    /// capabilities, they start empty after a resume — but a revocation must not be undone by
+    /// Carry revocations over from a saved session: a revocation must not be undone by
     /// restarting.
     pub fn restore_revoked(&mut self, references: impl IntoIterator<Item = EntityRef>) {
         self.revoked.extend(references);
+    }
+
+    /// Every passport, for saving with the session.
+    pub fn export(&self) -> Vec<Passport> {
+        self.passports.clone()
+    }
+
+    /// Carry passports over from a saved session, spent acts and expiry included. Without this
+    /// a resume would re-issue a value's passport from policy with every act unspent — a way to
+    /// buy more actions on a value by restarting. A saved list that is not a well-formed
+    /// history (ids out of order, a parent that does not precede its child) is refused whole,
+    /// and the values then carry no passport rather than a wrong one.
+    pub fn restore(&mut self, passports: Vec<Passport>) -> Result<(), String> {
+        if !self.passports.is_empty() {
+            return Err("passports can only be restored into an empty store".into());
+        }
+        for (i, p) in passports.iter().enumerate() {
+            if p.id.0 != i as u64 + 1 {
+                return Err(format!("passport {} is out of order", p.id.0));
+            }
+            if p.parent.is_some_and(|parent| parent.0 >= p.id.0) {
+                return Err(format!("passport {} names a parent that does not precede it", p.id.0));
+            }
+        }
+        for p in &passports {
+            if p.parent.is_none() {
+                self.roots.insert(p.reference.0.clone(), p.id);
+            }
+        }
+        self.passports = passports;
+        Ok(())
+    }
+
+    /// Forget a value for good (erasure): every passport over it is revoked and the value is
+    /// barred from new ones. The vault entry is removed by [`crate::agent::Session::erase`].
+    pub fn erase(&mut self, reference: &EntityRef) -> usize {
+        self.revoke_reference(reference)
     }
 
     fn descends_from(&self, passport: &Passport, ancestor: PassportId) -> bool {
@@ -552,6 +603,10 @@ pub struct PassportRule {
     pub ttl_secs: u64,
     #[serde(default = "one")]
     pub acts: u32,
+    /// The consent or contract reference this use rests on, recorded on every passport the
+    /// rule issues (see [`Passport::basis`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
 }
 
 fn default_ttl() -> u64 {
@@ -588,6 +643,9 @@ impl PassportRule {
         let targets: Vec<String> = self.act.iter().map(|t| format!("tool:{t}")).collect();
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         let mut spec = PassportSpec::new().grant(Right::Act, &targets).ttl(self.ttl_secs).acts(self.acts);
+        if let Some(basis) = &self.basis {
+            spec = spec.basis(basis.clone());
+        }
         if self.act.is_empty() {
             // A rule that lets nothing act still says "this kind has rights, and acting is not
             // among them" — distinct from having no passport at all.
