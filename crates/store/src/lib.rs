@@ -278,6 +278,10 @@ struct Contents {
     /// files, which then restore with none.
     #[serde(default)]
     passports: Vec<cipher_core::rights::Passport>,
+    /// File changes the session's tools made, with the contents needed to undo them. Sealed
+    /// like everything else here; absent in older files.
+    #[serde(default)]
+    checkpoints: cipher_core::checkpoint::Journal,
 }
 
 /// A session read back from disk.
@@ -289,6 +293,8 @@ pub struct Loaded {
     pub revoked: Vec<EntityRef>,
     /// Feed to [`cipher_core::PassportStore::restore`].
     pub passports: Vec<cipher_core::rights::Passport>,
+    /// The session's file-change journal, for undo after a resume.
+    pub checkpoints: cipher_core::checkpoint::Journal,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -363,6 +369,7 @@ impl Store {
             &session.vault,
             session.passports.revoked_references(),
             session.passports.export(),
+            session.checkpoints.clone(),
         )
     }
 
@@ -375,7 +382,7 @@ impl Store {
         messages: &[Message],
         vault: &Vault,
     ) -> Result<Header, Error> {
-        self.save_with(id, model, messages, vault, Vec::new(), Vec::new())
+        self.save_with(id, model, messages, vault, Vec::new(), Vec::new(), Default::default())
     }
 
     fn save_with(
@@ -386,6 +393,7 @@ impl Store {
         vault: &Vault,
         revoked: Vec<EntityRef>,
         passports: Vec<cipher_core::rights::Passport>,
+        checkpoints: cipher_core::checkpoint::Journal,
     ) -> Result<Header, Error> {
         let path = self.path(id)?;
         fs::create_dir_all(&self.dir).map_err(io)?;
@@ -399,7 +407,7 @@ impl Store {
             model: model.to_string(),
         };
 
-        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked, passports };
+        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked, passports, checkpoints };
         let plaintext = Zeroizing::new(serde_json::to_vec(&contents).map_err(io)?);
         drop(contents);
 
@@ -472,6 +480,7 @@ impl Store {
             messages: contents.messages,
             revoked: contents.revoked,
             passports: contents.passports,
+            checkpoints: contents.checkpoints,
         })
     }
 
@@ -644,7 +653,7 @@ mod tests {
         sealed.header.created = sealed.header.updated;
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).unwrap();
-        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new(), passports: Vec::new() }).unwrap();
+        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new(), passports: Vec::new(), checkpoints: Default::default() }).unwrap();
         let ct = s
             .cipher()
             .unwrap()

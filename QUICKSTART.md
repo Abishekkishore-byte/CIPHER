@@ -125,7 +125,20 @@ many free ones cannot, is switched to prompted tool calls automatically.
 A remote model only ever receives references; the harness refuses to send any request that
 still carries a protected value.
 
+`cipher models connect openrouter` stores an OpenRouter key (free at openrouter.ai/keys) and
+then asks the model one fixed question; it says **Connected** only when the model really
+answered. `cipher models test PROVIDER` re-checks any provider. In the app the same check runs
+when you save a key or press *Test connection*, and a project only opens with a model that
+answers. The default free model, `openrouter/free`, is OpenRouter's free router: it picks a free
+model that can use tools and never a paid one. Free capacity changes; a rate limit is retried
+with backoff and then reported plainly.
+
 `cipher doctor` checks the setup before you blame the model.
+
+**Undo.** Every file CIPHER's tools write or edit is recorded in the session, sealed with it:
+`/undo` and `/redo` in a terminal session, `cipher undo` / `cipher redo` / `cipher checkpoints`
+for the latest saved session, and *Undo* in the console's Changes panel. Undo only puts a file
+back while it still holds what CIPHER wrote, so your own later edits are never overwritten.
 
 ## 3. The console
 

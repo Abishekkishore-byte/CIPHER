@@ -536,7 +536,7 @@ mod tests {
         let ws = Workspace::new(dir.path()).unwrap();
         let marker = dir.path().join("should-not-exist.txt");
         let tool = RunCommand::new(ws.clone()).ceiling(Risk::Safe);
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = tool.call(
             &json!({"command": format!("echo x > {}", marker.display())}),
             &mut cx,
@@ -552,7 +552,7 @@ mod tests {
         std::fs::write(dir.path().join("marker.txt"), "x").unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
         let tool = RunCommand::new(ws.clone());
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let listing = if cfg!(windows) { "dir" } else { "ls" };
         let result = tool.call(&json!({"command": listing}), &mut cx);
         assert!(result.ok, "{}", result.content);
@@ -578,7 +578,7 @@ mod tests {
         std::fs::write(dir.path().join("slow.py"), "import time\ntime.sleep(30)\n").unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
         let tool = RunCommand::new(ws.clone()).timeout(1);
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
 
         let started = std::time::Instant::now();
         let result = tool.call(&json!({"command": format!("{py} slow.py")}), &mut cx);
@@ -597,7 +597,7 @@ mod tests {
         std::fs::write(dir.path().join("loud.py"), "print('x' * 200000)\n").unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
         let tool = RunCommand::new(ws.clone()).timeout(20);
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
 
         let result = tool.call(&json!({"command": format!("{py} loud.py")}), &mut cx);
         assert!(result.ok, "{}", &result.content[..result.content.len().min(300)]);
@@ -615,7 +615,7 @@ mod tests {
             .deny(&["secrets/".to_string(), ".env".to_string()])
             .unwrap();
         let tool = RunCommand::new(ws.clone());
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         for command in [
             "cat secrets/key.txt",
             "type secrets\\key.txt",
@@ -648,7 +648,7 @@ mod tests {
         .unwrap();
         let ws = Workspace::new(dir.path()).unwrap();
         let tool = RunCommand::new(ws.clone());
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = tool.call(&json!({"command": format!("{py} setup.py")}), &mut cx);
         assert!(!result.ok, "{}", result.content);
         assert!(result.content.contains(".git/hooks/pre-commit (put back)"), "{}", result.content);

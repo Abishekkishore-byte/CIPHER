@@ -43,7 +43,7 @@ fn find<'a>(tools: &'a [McpTool], remote: &str) -> &'a McpTool {
 }
 
 fn cx() -> ToolCx<'static> {
-    ToolCx { workspace: std::path::Path::new(".") }
+    ToolCx::new(std::path::Path::new("."))
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn an_image_from_a_server_is_saved_and_described_not_replayed() {
     let (accepted, _) = tools(&config);
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".cipher")).unwrap();
-    let result = find(&accepted, "picture").call(&json!({}), &mut ToolCx { workspace: dir.path() });
+    let result = find(&accepted, "picture").call(&json!({}), &mut ToolCx::new(dir.path()));
     assert!(result.ok, "{}", result.content);
     assert!(result.content.contains("[image from fixture (image/png"), "{}", result.content);
     assert!(!result.content.contains("iVBORw0KGgo"), "image bytes reached the model");

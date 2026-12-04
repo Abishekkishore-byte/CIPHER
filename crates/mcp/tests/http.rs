@@ -91,7 +91,7 @@ fn a_remote_server_is_reached_over_streamable_http_with_its_session_and_token() 
     assert!(rejected.is_empty());
     let ping = tools.iter().find(|t| t.spec().name == qualified("remote", "ping")).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let result = ping.call(&json!({}), &mut ToolCx { workspace: dir.path() });
+    let result = ping.call(&json!({}), &mut ToolCx::new(dir.path()));
     assert!(result.ok, "{}", result.content);
     assert_eq!(result.content, "pong");
 

@@ -135,6 +135,23 @@ impl ToolResult {
 pub struct ToolCx<'a> {
     /// Absolute path of the directory the tool may not escape.
     pub workspace: &'a std::path::Path,
+    /// Where a tool that changes a file records what was there, so it can be undone. `None`
+    /// outside a session (a test, a one-off call).
+    pub journal: Option<&'a mut crate::checkpoint::Journal>,
+}
+
+impl<'a> ToolCx<'a> {
+    /// A context with no journal.
+    pub fn new(workspace: &'a std::path::Path) -> Self {
+        Self { workspace, journal: None }
+    }
+
+    /// Record a file change in the session's journal, when there is one.
+    pub fn record(&mut self, tool: &str, path: &str, before: Option<Vec<u8>>, after: &[u8]) {
+        if let Some(journal) = self.journal.as_deref_mut() {
+            journal.record(tool, path, before, after);
+        }
+    }
 }
 
 /// The trait every tool implements.
@@ -232,7 +249,7 @@ mod tests {
     #[test]
     fn a_tools_result_carries_its_own_provenance() {
         let registry = Registry::new().with(Box::new(Echo));
-        let mut cx = ToolCx { workspace: std::path::Path::new(".") };
+        let mut cx = ToolCx::new(std::path::Path::new("."));
         let result = registry
             .get("echo")
             .unwrap()

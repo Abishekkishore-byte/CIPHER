@@ -34,6 +34,28 @@ see AUDIT.md.
 `cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
 (not a default member): 2 passed.
 
+## Master build directive — progress ledger (started 2026-12-04)
+
+The owner's "MASTER BUILD PROMPT — CIPHER" asks for a complete, verifiable flagship product.
+Each item is marked as the directive requires: **verified** (exercised end to end),
+**partly verified**, or **not verified**. Nothing is marked from implementation alone.
+
+| area | item | state | how it was checked |
+|---|---|---|---|
+| AI | OpenRouter Free as the default provider (`openrouter/free`, free router, tool-capable models only) | partly verified | the model id exists in OpenRouter's public model list; desktop first run defaults to it; **no real OpenRouter request yet: needs the owner's key** |
+| AI | "Connected" only after a real answer (`cipher models test/connect`, POST /models/test, console *Test connection*, desktop *Test connection*) | verified | against a real provider (the owner's Gemini key: refused, reason shown), the demo (never "connected"), and local stand-ins (connected, refused) |
+| AI | Retries with backoff on 429/502/503/504, `Retry-After` honoured up to 20 s | verified | transport test: 429 → 503 → 200 succeeds on the third attempt; exhausted retries report the provider's reason |
+| AI | Provider errors explained (refused key, unknown model, rate limit, provider error) | verified | real Gemini 403 and stand-ins |
+| AI | A real model driving the agent end to end | **not verified** | needs a working key; `cipher models connect openrouter` then a real task |
+| Coding | Checkpoints and undo/redo for every file write and edit; journal sealed with the session; undo refuses to overwrite a file changed since | verified | unit tests; resume test across a simulated restart; live CLI (`cipher checkpoints/undo/redo`) and console (*Undo* in Changes) on a demo project, real key preserved |
+| Coding | Shell-command changes undoable | not done | by design for now: git and the sandbox bound those |
+| UX | Desktop first run: "Connect your free model provider", real check before opening a folder, demo only as a labelled tour | verified | debug app driven over CDP with a scratch profile |
+| UX | Failed turns explain themselves in the conversation | verified | console against a stand-in that refuses keys |
+
+Everything else in the directive (security modes Observe/Protect/Enforce/Sovereign, approval
+centre, vault screen, evidence packs, leak-test suite, AGENTS.md/skills, streaming, DPAPI,
+documentation set, code signing) is **not started** unless listed in the sections below.
+
 ## Flagship roadmap, round 1 (2026-12-01)
 
 The ranked build list in the research report *CIPHER flagship feature roadmap* (2026-12-01).

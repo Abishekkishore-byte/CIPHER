@@ -494,7 +494,7 @@
     await attempt(loadSession);
     await attempt(loadSessions);
     if (S.current !== id) return;
-    S.changes = null;
+    S.changes = null; S.ckpt = null;
     refreshThread(true);
     loadChanges().then(() => { refreshHead(); if (S.panel === "changes") renderPanel(); });
     if (S.panel === "values" || S.panel === "audit") renderPanel();
@@ -1029,7 +1029,44 @@
   const renderPanelIf = (id) => { if (S.panel === id && S.view === "chat") renderPanel(); };
   const statusCode = (s) => /\?/.test(s) ? ["U", "Q"] : [s.slice(0, 1), s.slice(0, 1)];
 
+  // This session's own file edits: each one can be put back (see cipher_core::checkpoint).
+  async function loadCheckpoints() {
+    if (!S.current) { S.ckpt = { changes: [], redoable: 0 }; return; }
+    S.ckpt = (await attempt(() => api("GET", `/sessions/${S.current}/checkpoints`))) || { changes: [], redoable: 0 };
+  }
+  async function undoRedo(action) {
+    const r = await attempt(() => api("POST", `/sessions/${S.current}/${action}`, {}));
+    if (r) {
+      const c = r[action];
+      toast(`${action === "undo" ? "Undid" : "Redid"} ${c.path}`);
+      S.ckpt = { changes: r.changes, redoable: r.redoable };
+      S.changes = null; await loadChanges(); renderPanelIf("changes"); refreshHead();
+    }
+  }
+  function sessionEdits() {
+    if (!S.current) return null;
+    if (!S.ckpt || S.ckpt.for !== S.current) {
+      loadCheckpoints().then(() => { if (S.ckpt) S.ckpt.for = S.current; renderPanelIf("changes"); });
+      return null;
+    }
+    const list = S.ckpt.changes || [];
+    if (!list.length && !S.ckpt.redoable) return null;
+    const last = list[list.length - 1];
+    return h("div", { class: "box" }, h("div", { class: "box-head" }, icon("history"), h("span", { class: "grow" }, `This session's edits (${list.length})`)),
+      h("div", { class: "box-body stack tight" },
+        list.slice(-6).reverse().map((c) => h("div", { class: "row small" }, h("span", { class: "mono grow" }, c.path),
+          h("span", { class: "muted" }, c.created ? "created" : c.undoable ? c.tool : "too large to undo"))),
+        h("div", { class: "row" },
+          last ? h("button", { type: "button", class: "btn small", disabled: last.undoable ? null : true, onclick: () => undoRedo("undo") }, `Undo ${last.path}`) : null,
+          S.ckpt.redoable ? h("button", { type: "button", class: "btn small", onclick: () => undoRedo("redo") }, "Redo") : null),
+        h("p", { class: "muted small" }, "Undo puts a file back only while it still holds what CIPHER wrote, so your own later edits are never overwritten.")));
+  }
   function changesPanel() {
+    const own = sessionEdits();
+    const rest = gitChanges();
+    return own ? [own, ...(Array.isArray(rest) ? rest : [rest])] : rest;
+  }
+  function gitChanges() {
     const C = S.changes;
     if (!C) { loadChanges().then(() => { renderPanelIf("changes"); refreshHead(); }); return h("div", { class: "empty" }, "Loading…"); }
     const title = h("div", { class: "section-title" }, icon("diff"),

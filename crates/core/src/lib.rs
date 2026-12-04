@@ -20,6 +20,7 @@ pub mod agent;
 pub mod audit;
 pub mod bench;
 pub mod capability;
+pub mod checkpoint;
 pub mod context_ir;
 pub mod crew;
 pub mod engine;

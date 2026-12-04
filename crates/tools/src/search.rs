@@ -187,7 +187,7 @@ mod tests {
     }
 
     fn cx(ws: &Workspace) -> ToolCx<'_> {
-        ToolCx { workspace: ws.root() }
+        ToolCx::new(ws.root())
     }
 
     #[test]

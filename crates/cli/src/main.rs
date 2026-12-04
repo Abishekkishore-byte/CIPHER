@@ -209,6 +209,8 @@ IN A SESSION
   /rights REF        a value's passports: who may act on it, for what, how often
   /revoke REF        withdraw every right over a value, for good
   /erase REF         forget a value entirely (the right to erasure): vault, rights, saved copy
+  /checkpoints       the files this session's tools changed
+  /undo  /redo       put back the newest change (only if the file is still as the tool left it)
   /tools             the registered tools
   /mode [MODE]       show or change what needs approval: ask, auto-edits, plan
   /exit";
@@ -725,6 +727,7 @@ fn main() {
         Some("tools") => return print_tools(&workspace, &settings),
         Some("doctor") => return doctor(&options, &settings),
         Some("sessions") => return sessions(&options, &settings),
+        Some("checkpoints" | "checkpoint" | "undo" | "redo") => return checkpoints_command(&options, &settings, &workspace),
         Some("roles") => return roles(&workspace, &settings),
         Some("serve") => return serve(&options, &settings, &workspace),
         Some("ui") => return ui(&options, &settings, &workspace),
@@ -1318,6 +1321,7 @@ fn resume(
     if let Err(e) = session.passports.restore(loaded.passports) {
         eprintln!("  the saved rights passports could not be restored ({e}); values carry none");
     }
+    session.checkpoints = loaded.checkpoints;
     // Continue the same trail, so the saved audit is the whole history of the session.
     let trail = project_dir.join("audit").join(format!("{id}.jsonl"));
     if trail.exists() {
@@ -1810,6 +1814,54 @@ fn demo(options: &Options) {
     ui(&demo_options, &settings, &workspace);
 }
 
+fn print_checkpoints(journal: &cipher_core::checkpoint::Journal) {
+    let list = journal.list();
+    if list.is_empty() {
+        println!("  no file changes in this session yet\n");
+        return;
+    }
+    for c in &list {
+        let what = if c.created { "created" } else { "changed" };
+        let note = if c.undoable { "" } else { "  (too large to undo)" };
+        println!("  #{:<3} {:<10} {what} {}{note}", c.id, c.tool, c.path);
+    }
+    let redo = journal.redoable();
+    println!("\n  /undo puts back the newest change{}\n", if redo > 0 { format!("; /redo applies {redo} undone change(s) again") } else { String::new() });
+}
+
+/// `cipher checkpoints` / `cipher undo` / `cipher redo`: the file changes recorded in a saved
+/// session (the latest, or `--resume=ID`), and undoing them outside a running session.
+fn checkpoints_command(options: &Options, settings: &Settings, workspace: &Workspace) {
+    let project_dir = config::dir(workspace.root());
+    let store = open_store(&project_dir, settings);
+    let which = options.resume.clone().unwrap_or_else(|| "latest".into());
+    let (mut session, id, _) = resume(&project_dir, store.as_ref(), &which, settings);
+    let root = Path::new(&workspace.display_root()).to_path_buf();
+    let action = options.positionals.first().map(String::as_str).unwrap_or("checkpoints");
+    let result = match action {
+        "undo" => session.checkpoints.undo(&root),
+        "redo" => session.checkpoints.redo(&root),
+        _ => {
+            println!("  session {id}");
+            print_checkpoints(&session.checkpoints);
+            return;
+        }
+    };
+    match result {
+        Ok(s) => {
+            let saved = store.as_ref().map(|st| {
+                let model = st.header(&id).map(|h| h.model).unwrap_or_default();
+                st.save_session(&id, &model, &session)
+            });
+            println!("  {} {} ({} #{}) in session {id}", if action == "undo" { "undid" } else { "redid" }, s.path, s.tool, s.id);
+            if let Some(Err(e)) = saved {
+                eprintln!("  the file was changed, but the session could not be saved: {e}");
+            }
+        }
+        Err(e) => fail(format!("  {e}")),
+    }
+}
+
 fn sessions(options: &Options, settings: &Settings) {
     let project_dir = config::dir(&options.workspace);
     if !project_dir.exists() {
@@ -2231,6 +2283,25 @@ fn repl(
             }
             "/rights" | "/revoke" | "/erase" => {
                 println!("  usage: {input} REF   (a reference such as CREDENTIAL_01)\n");
+                continue;
+            }
+            "/checkpoints" => {
+                print_checkpoints(&session.checkpoints);
+                continue;
+            }
+            "/undo" | "/redo" => {
+                let result = if input == "/undo" {
+                    session.checkpoints.undo(workspace)
+                } else {
+                    session.checkpoints.redo(workspace)
+                };
+                match result {
+                    Ok(s) => {
+                        println!("  {} {} ({} #{})\n", if input == "/undo" { "undid" } else { "redid" }, s.path, s.tool, s.id);
+                        saver.save(session);
+                    }
+                    Err(e) => println!("  {e}\n"),
+                }
                 continue;
             }
             "/mode" => {

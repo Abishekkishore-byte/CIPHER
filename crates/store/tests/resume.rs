@@ -209,3 +209,37 @@ fn an_erased_value_is_gone_from_the_saved_session() {
     assert!(loaded.vault.known_values().iter().all(|(_, v)| v != KEY), "the value is not in the saved vault");
     assert!(loaded.revoked.contains(&key), "and it can never be granted again");
 }
+
+/// Checkpoints: an edit the agent made is sealed with the session, and can be undone after a
+/// resume, from what stands in for a new process.
+#[test]
+fn a_change_made_before_a_restart_can_be_undone_after_it() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("config.py"), "TIMEOUT = 3\n").unwrap();
+    let ws = cipher_tools::Workspace::new(project.path()).unwrap();
+    let registry = cipher_tools::default_set(ws.clone(), Risk::Medium);
+    let store = || Store::new(project.path().join(".cipher/sessions"), Key::load_or_create(home.path()).unwrap(), 7);
+
+    let first = Scripted::new(vec![
+        call("edit_file", json!({"path": "config.py", "old": "TIMEOUT = 3", "new": "TIMEOUT = 30"})),
+        call("write_file", json!({"path": "notes.txt", "content": "raised the timeout\n"})),
+        reply("Done."),
+    ]);
+    let mut session = Session::new();
+    agent::run("raise the timeout", &first, &registry, &AutoApprove, &mut session, ws.root(), Budget::default());
+    assert_eq!(session.checkpoints.list().len(), 2);
+    store().save_session("s1", "scripted", &session).unwrap();
+    drop(session);
+
+    let loaded = store().load("s1").unwrap();
+    let mut journal = loaded.checkpoints;
+    let root = project.path();
+    assert_eq!(journal.undo(root).unwrap().path, "notes.txt");
+    assert!(!root.join("notes.txt").exists(), "a created file is removed");
+    assert_eq!(journal.undo(root).unwrap().path, "config.py");
+    assert_eq!(std::fs::read_to_string(root.join("config.py")).unwrap(), "TIMEOUT = 3\n");
+    // The sealed file holds the old contents; the plaintext on disk never had a journal in it.
+    let raw = std::fs::read(project.path().join(".cipher/sessions/s1.session")).unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("raised the timeout"));
+}

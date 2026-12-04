@@ -513,6 +513,22 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             .unwrap_or_else(|| with_session_mut(state, id, |s| issue(state, s, &body))),
         (Method::Post, ["sessions", id, "revoke"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| revoke(state, id, s, &body))),
+        (Method::Get, ["sessions", id, "checkpoints"]) => with_session(state, id, |s| {
+            (200, json!({"changes": s.checkpoints.list(), "redoable": s.checkpoints.redoable()}))
+        }),
+        (Method::Post, ["sessions", id, action @ ("undo" | "redo")]) => need(Scope::Operator).unwrap_or_else(|| {
+            with_session_mut(state, id, |s| {
+                let root = state.harness.workspace.clone();
+                let done = if *action == "undo" { s.checkpoints.undo(&root) } else { s.checkpoints.redo(&root) };
+                match done {
+                    Ok(change) => {
+                        persist(state, id, s);
+                        (200, json!({*action: change, "changes": s.checkpoints.list(), "redoable": s.checkpoints.redoable()}))
+                    }
+                    Err(e) => error(409, e),
+                }
+            })
+        }),
         (Method::Post, ["sessions", id, "erase"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| erase(state, id, s, &body))),
         (Method::Get, ["sessions", id, "rights"]) => with_session(state, id, rights),
@@ -520,7 +536,7 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             _,
             ["sessions"]
             | ["sessions", _]
-            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights"]
+            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights" | "checkpoints" | "undo" | "redo"]
             | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
             | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
             | ["files", "list" | "read" | "index"]
@@ -620,6 +636,7 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
                 if let Err(e) = session.passports.restore(loaded.passports) {
                     return error(500, format!("the saved rights passports could not be restored: {e}"));
                 }
+                session.checkpoints = loaded.checkpoints;
                 // Continue the saved trail, or the next save would replace it with a shorter one.
                 if let Some(dir) = &state.harness.trails {
                     let records = cipher_store::trail::load(dir, &target);

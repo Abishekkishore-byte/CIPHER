@@ -151,6 +151,9 @@ pub struct Session {
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Where this session's content came from, and what it may steer (see [`crate::flow`]).
     pub flow: crate::flow::Flow,
+    /// Every file change a tool made in this session, so it can be undone (see
+    /// [`crate::checkpoint`]). Holds real contents; sealed with the session, never shown.
+    pub checkpoints: crate::checkpoint::Journal,
     approved_for_session: Vec<String>,
 }
 
@@ -181,6 +184,7 @@ impl Session {
             observer: None,
             cancel: None,
             flow: crate::flow::Flow::new(),
+            checkpoints: crate::checkpoint::Journal::new(),
             approved_for_session: Vec::new(),
         }
     }
@@ -589,7 +593,7 @@ fn execute(
         });
     }
 
-    let mut cx = ToolCx { workspace };
+    let mut cx = ToolCx { workspace, journal: Some(&mut session.checkpoints) };
     let result = tool.call(&arguments, &mut cx);
     session.audit.record(Event::ToolCompleted { tool: spec.name.clone(), ok: result.ok });
 

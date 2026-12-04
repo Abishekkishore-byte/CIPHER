@@ -126,7 +126,7 @@ impl Tool for WriteFile {
         .may_resolve(&[EntityKind::Credential])
     }
 
-    fn call(&self, arguments: &Value, _cx: &mut ToolCx) -> ToolResult {
+    fn call(&self, arguments: &Value, cx: &mut ToolCx) -> ToolResult {
         let path = match write_arg(&self.ws, arguments, "path") {
             Ok(p) => p,
             Err(e) => return ToolResult::err("write_file", e),
@@ -142,11 +142,16 @@ impl Tool for WriteFile {
                 return ToolResult::err("write_file", format!("{shown}: {e}"));
             }
         }
+        // What was there, so the change can be undone (see cipher_core::checkpoint).
+        let before = fs::read(&path).ok();
         match fs::write(&path, content) {
-            Ok(()) => ToolResult::ok(
+            Ok(()) => {
+                cx.record("write_file", &shown, before, content.as_bytes());
+                ToolResult::ok(
                 format!("Wrote {} bytes to {shown}.", content.len()),
                 Provenance::ToolOutput { tool: "write_file".into() },
-            ),
+            )
+            }
             Err(e) => ToolResult::err("write_file", format!("{shown}: {e}")),
         }
     }
@@ -183,7 +188,7 @@ impl Tool for EditFile {
         .may_resolve(&[EntityKind::Credential])
     }
 
-    fn call(&self, arguments: &Value, _cx: &mut ToolCx) -> ToolResult {
+    fn call(&self, arguments: &Value, cx: &mut ToolCx) -> ToolResult {
         let path = match write_arg(&self.ws, arguments, "path") {
             Ok(p) => p,
             Err(e) => return ToolResult::err("edit_file", e),
@@ -207,10 +212,10 @@ impl Tool for EditFile {
             1 => {
                 let updated = original.replacen(old, new, 1);
                 match fs::write(&path, &updated) {
-                    Ok(()) => ToolResult::ok(
-                        format!("Edited {shown}."),
-                        Provenance::ToolOutput { tool: "edit_file".into() },
-                    ),
+                    Ok(()) => {
+                        cx.record("edit_file", &shown, Some(original.clone().into_bytes()), updated.as_bytes());
+                        ToolResult::ok(format!("Edited {shown}."), Provenance::ToolOutput { tool: "edit_file".into() })
+                    }
                     Err(e) => ToolResult::err("edit_file", format!("{shown}: {e}")),
                 }
             }
@@ -292,7 +297,7 @@ mod tests {
     }
 
     fn cx(ws: &Workspace) -> ToolCx<'_> {
-        ToolCx { workspace: ws.root() }
+        ToolCx::new(ws.root())
     }
 
     #[test]

@@ -360,7 +360,7 @@ mod tests {
     fn a_commit_that_adds_a_key_is_refused_without_naming_the_key() {
         let Some((dir, ws)) = repo() else { return };
         staged(dir.path(), "config.py", "API_KEY = \"sk-live-4f8a2bd91c7e5506\"\n");
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result =
             GitCommit::new(ws.clone(), vec![]).call(&json!({"message": "add config"}), &mut cx);
         assert!(!result.ok);
@@ -375,7 +375,7 @@ mod tests {
     fn a_clean_commit_goes_through() {
         let Some((dir, ws)) = repo() else { return };
         staged(dir.path(), "b.txt", "just text\n");
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result =
             GitCommit::new(ws.clone(), vec![]).call(&json!({"message": "add b"}), &mut cx);
         assert!(result.ok, "{}", result.content);
@@ -393,7 +393,7 @@ mod tests {
             r"\bEMP-(\d{6})\b",
         )
         .unwrap()];
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitCommit::new(ws.clone(), custom).call(&json!({"message": "notes"}), &mut cx);
         assert!(!result.ok);
         assert!(result.content.contains("owner-defined pattern"), "{}", result.content);
@@ -404,7 +404,7 @@ mod tests {
         let Some((dir, ws)) = repo() else { return };
         staged(dir.path(), "deploy/prod.pem", "not even secret-looking\n");
         let ws = ws.deny(&["*.pem".to_string()]).unwrap();
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitCommit::new(ws.clone(), vec![]).call(&json!({"message": "x"}), &mut cx);
         assert!(!result.ok);
         assert!(result.content.contains("never-read list"), "{}", result.content);
@@ -415,7 +415,7 @@ mod tests {
         let Some((dir, ws)) = repo() else { return };
         std::fs::write(dir.path().join(".env"), "X=1\n").unwrap();
         let ws = ws.deny(&[".env".to_string()]).unwrap();
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitAdd::new(ws.clone()).call(&json!({"paths": [".env"]}), &mut cx);
         assert!(!result.ok);
     }
@@ -429,7 +429,7 @@ mod tests {
         git(dir.path(), &["commit", "-q", "-m", "pem"]);
         std::fs::write(dir.path().join("secret.pem"), "PRIVATE-MATERIAL\n").unwrap();
         let ws = ws.deny(&["*.pem".to_string()]).unwrap();
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitRead::diff(ws.clone()).call(&json!({}), &mut cx);
         assert!(result.content.contains("two"), "{}", result.content);
         assert!(result.content.contains("content withheld"), "{}", result.content);
@@ -440,7 +440,7 @@ mod tests {
     fn status_reports_an_untracked_file() {
         let Some((dir, ws)) = repo() else { return };
         std::fs::write(dir.path().join("new.txt"), "x").unwrap();
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitRead::status(ws.clone()).call(&json!({}), &mut cx);
         assert!(result.ok, "{}", result.content);
         assert!(result.content.contains("new.txt"), "{}", result.content);
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn log_shows_the_commit_that_was_made() {
         let Some((_dir, ws)) = repo() else { return };
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         let result = GitRead::log(ws.clone()).call(&json!({}), &mut cx);
         assert!(result.ok, "{}", result.content);
         assert!(result.content.contains("first"));
@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn arguments_a_model_supplies_are_ignored_entirely() {
         let Some((_dir, ws)) = repo() else { return };
-        let mut cx = ToolCx { workspace: ws.root() };
+        let mut cx = ToolCx::new(ws.root());
         // Nothing here can reach the argument vector — it is fixed at construction.
         let result = GitRead::log(ws.clone())
             .call(&json!({"args": ["--all", "; rm -rf /"], "extra": "--force"}), &mut cx);
