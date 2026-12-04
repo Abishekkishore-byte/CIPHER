@@ -682,7 +682,7 @@ fn main() {
         Some("audit") => return show_audit(&options),
         Some("report") => return write_report(&options),
         Some("key") => return key_command(&options),
-        Some("models") => return models_command(&options),
+        Some("models" | "model") => return models_command(&options),
         Some("connections") => return connections_command(&options),
         Some("bench") => return bench(),
         Some("demo") => return demo(&options),
@@ -1139,6 +1139,7 @@ fn models_command(options: &Options) {
                 println!();
             }
             println!("Use one with --model PROVIDER[:MODEL], e.g. --model groq:llama-3.3-70b-versatile");
+            println!("Check one really answers: cipher models test PROVIDER   ·   key + check: cipher models connect PROVIDER");
         }
         Some("set-key") => {
             let p = provider(2);
@@ -1161,7 +1162,73 @@ fn models_command(options: &Options) {
                 false => println!("  no {} key was stored.", p.label),
             }
         }
-        Some(other) => fail(format!("unknown `cipher models {other}`; try list, set-key or remove-key")),
+        Some("test") => {
+            let choice = model_to_test(options, 2);
+            if !check_model(&choice) {
+                std::process::exit(1);
+            }
+        }
+        Some("connect") => {
+            // Store a key if the provider needs one and has none, then prove it works.
+            let id = options.positionals.get(2).map(String::as_str).unwrap_or("openrouter");
+            let Some(p) = presets::preset(presets::canonical(id)) else {
+                fail(format!("unknown provider '{id}'; `cipher models` lists them"))
+            };
+            if let Some(env) = p.key_env {
+                if keys::status(p.id, Some(env)).is_none() {
+                    if !p.get.is_empty() {
+                        println!("  get a key at {}", p.get);
+                    }
+                    let key = rpassword::prompt_password(format!("{} API key (not shown): ", p.label))
+                        .map(zeroize::Zeroizing::new)
+                        .unwrap_or_else(|e| fail(format!("could not read the key: {e}")));
+                    keys::set(p.id, &key).unwrap_or_else(|e| fail(e));
+                    println!("  stored in Windows Credential Manager (service CIPHER, {}).", p.id);
+                }
+            }
+            let choice = model_to_test(options, 2);
+            if check_model(&choice) {
+                println!("\n  Provider: Connected\n  Model:    {}\n  Status:   Ready", choice.spec());
+                println!("\n  Use it: cipher --model {}   (or pick it in the app)", choice.spec());
+            } else {
+                std::process::exit(1);
+            }
+        }
+        Some(other) => fail(format!("unknown `cipher models {other}`; try list, test, connect, set-key or remove-key")),
+    }
+}
+
+/// The model `cipher models test|connect` is about: the positional spec at `at`
+/// (`openrouter`, `groq:llama-3.3-70b-versatile`), else `--model`, else OpenRouter's free router.
+fn model_to_test(options: &Options, at: usize) -> cipher_model::Choice {
+    match (options.positionals.get(at), &options.model) {
+        (Some(spec), _) => cipher_model::Choice::parse(spec).unwrap_or_else(|e| fail(e)),
+        (None, Some(choice)) => choice.clone(),
+        (None, None) => cipher_model::Choice::parse("openrouter").unwrap_or_else(|e| fail(e)),
+    }
+}
+
+/// Ask the model one fixed question. True only when it really answered.
+fn check_model(choice: &cipher_model::Choice) -> bool {
+    if *choice == cipher_model::Choice::Demo {
+        println!("  demo is a scripted stand-in with no AI behind it: there is no model to connect.");
+        println!("  Connect a real one: cipher models connect openrouter (free) or a local server.");
+        return false;
+    }
+    println!("  testing {} …", choice.describe());
+    if !choice.stays_on_device() && *choice != cipher_model::Choice::Demo {
+        println!("  (one fixed question, nothing from any project. When you work, protected values reach it");
+        println!("   only as references, but the rest of what you work on is sent to this provider.)");
+    }
+    match cipher_model::health_check(choice) {
+        Ok(health) => {
+            println!("  ✓ it answered in {} ms: \"{}\"", health.millis, health.reply);
+            true
+        }
+        Err(e) => {
+            println!("  ✗ not connected: {e}");
+            false
+        }
     }
 }
 
@@ -1415,6 +1482,25 @@ impl cipher_api::Models for ConsoleModels {
     fn save_key(&self, provider: &str, key: &str) -> Result<(), String> {
         let p = cipher_model::presets::preset(provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
         cipher_model::keys::set(p.id, key)
+    }
+
+    fn test(&self, spec: &str, base: Option<&str>) -> serde_json::Value {
+        let failed = |e: String| serde_json::json!({"connected": false, "error": e});
+        let choice = match Choice::parse_with_base(spec, base) {
+            Ok(c) => c,
+            Err(e) => return failed(e),
+        };
+        if choice == Choice::Demo {
+            return failed("the demo is scripted, with no AI behind it: there is no model to connect".into());
+        }
+        if self.privacy == Privacy::Paranoid && !choice.stays_on_device() {
+            return failed("paranoid mode runs on this machine only".into());
+        }
+        match cipher_model::health_check(&choice) {
+            Ok(h) => serde_json::json!({"connected": true, "model": choice.spec(), "reply": h.reply, "millis": h.millis as u64,
+                                        "on_device": choice.stays_on_device()}),
+            Err(e) => failed(e),
+        }
     }
 }
 

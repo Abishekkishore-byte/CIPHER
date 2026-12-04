@@ -81,6 +81,12 @@ pub trait Models: Send + Sync {
     fn build(&self, spec: &str, base: Option<&str>) -> Result<Box<dyn ModelProvider>, String>;
     /// Store a pasted API key where the operating system keeps secrets.
     fn save_key(&self, provider: &str, key: &str) -> Result<(), String>;
+    /// Ask `spec` one fixed question and report whether it really answered: `{connected, model,
+    /// reply, millis}` or `{connected: false, error}`. Nothing from any project is sent.
+    fn test(&self, spec: &str, base: Option<&str>) -> Value {
+        let _ = (spec, base);
+        json!({"connected": false, "error": "testing models is not available here"})
+    }
 }
 
 /// The owner's connected apps (MCP servers). Changes apply to the next session the engine
@@ -462,6 +468,15 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             (200, json!({"current": current.name(), "local": current.is_local(), "providers": list, "switchable": state.harness.models.is_some()}))
         }
         (Method::Post, ["model"]) => need(Scope::Operator).unwrap_or_else(|| switch_model(state, &body)),
+        (Method::Post, ["models", "test"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let Some(spec) = body.get("spec").and_then(Value::as_str) else {
+                    return error(400, "\"spec\" is required, e.g. openrouter or groq:llama-3.3-70b-versatile");
+                };
+                (200, models.test(spec, body.get("base").and_then(Value::as_str)))
+            }
+            None => error(404, "models are not managed here"),
+        }),
         (Method::Post, ["models", "key"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
             Some(models) => {
                 let provider = body.get("provider").and_then(Value::as_str).unwrap_or_default();
@@ -509,7 +524,7 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
             | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
             | ["files", "list" | "read" | "index"]
-            | ["models", "key"]
+            | ["models", "key" | "test"]
             | ["trails", _],
         ) => error(405, "method not allowed here"),
         _ => error(404, "no such endpoint"),

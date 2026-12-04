@@ -90,8 +90,11 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "openrouter", label: "OpenRouter", group: Group::FreeTier, wire: Wire::OpenAi,
         base: "https://openrouter.ai/api/v1", key_env: Some("OPENROUTER_API_KEY"),
-        default_model: "meta-llama/llama-3.3-70b-instruct:free", on_device: false,
-        note: "Many models behind one key; free ones end in :free.", get: "https://openrouter.ai/keys",
+        // `openrouter/free` is OpenRouter's free router: it picks an available free model that
+        // supports what the request needs (tool calling included), and never a paid one.
+        default_model: "openrouter/free", on_device: false,
+        note: "Free models behind one key: openrouter/free picks one that can use tools. Free capacity changes.",
+        get: "https://openrouter.ai/keys",
     },
     Preset {
         id: "groq", label: "Groq", group: Group::FreeTier, wire: Wire::OpenAi,

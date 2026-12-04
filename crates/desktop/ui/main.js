@@ -43,6 +43,9 @@
 
   // The provider list from the app, and what the owner has picked in it.
   let models = [];
+  // The last real check, per model spec: { ok, text }. "Connected" is only ever shown from here.
+  const checks = new Map();
+  const specKey = () => { const { model, base } = chosenModel(); return `${model}|${base || ""}`; };
   const GROUPS = [["local", "On this computer: nothing leaves it"], ["free_tier", "Cloud with a free tier: sees references only"],
     ["paid", "Cloud: sees references only"], ["demo", "No AI"]];
   const current = () => models.find((m) => m.id === $("provider").value) || models[0];
@@ -84,6 +87,37 @@
     const blocked = m.key === "missing" || (m.id === "custom" && !$("base-url").value.trim());
     $("open").disabled = blocked;
     $("open").title = blocked ? (m.key === "missing" ? "Add an API key first" : "Give the endpoint's address first") : "";
+
+    // First run with OpenRouter and no key yet: say what to do, plainly.
+    $("open-title").textContent = m.id === "openrouter" && m.key === "missing" ? "Connect your free model provider" : "Open a project folder";
+    showCheck();
+  }
+
+  /** The connection line: never "Connected" without a real answer from the model. */
+  function showCheck() {
+    const m = current();
+    const row = $("conn-row");
+    row.hidden = !m || m.id === "demo" || m.key === "missing";
+    const c = checks.get(specKey());
+    $("conn").className = "conn-state" + (c ? (c.ok ? " ok" : " bad") : "");
+    $("conn").textContent = c ? c.text : "Not checked yet";
+  }
+
+  async function testConnection() {
+    const { model, base } = chosenModel();
+    const key = specKey();
+    $("test").disabled = true;
+    $("conn").className = "conn-state";
+    $("conn").textContent = "Checking: one fixed question, nothing from any project…";
+    try {
+      const r = await invoke("test_model", { model, base });
+      checks.set(key, { ok: true, text: `Connected · ${r.model} · Ready (answered in ${r.millis} ms)` });
+    } catch (e) {
+      checks.set(key, { ok: false, text: `Not connected: ${String(e)}` });
+    }
+    $("test").disabled = false;
+    showCheck();
+    return checks.get(key).ok;
   }
 
   function render(st) {
@@ -129,8 +163,14 @@
     const path = await invoke("pick_folder").catch((e) => { showError(String(e)); return null; });
     if (!path) return;
     const { model, base } = chosenModel();
+    // Open only with a model that answers; a failed check says why, here, before any project opens.
+    if (model !== "demo" && !(checks.get(specKey()) || {}).ok && !(await testConnection())) {
+      showError("This model did not answer, so the project was not opened. " + $("conn").textContent);
+      return;
+    }
     go("Starting CIPHER…", "open_project", { path, model, base, init: $("init").checked });
   });
+  $("test").addEventListener("click", testConnection);
 
   $("provider").addEventListener("change", showProvider);
   $("base-url").addEventListener("input", () => { const m = current(); if (m) { m.base = $("base-url").value; showProvider(); } });
@@ -142,6 +182,8 @@
       await invoke("save_key", { provider: current().id, key: input.value });
       input.value = "";
       await refresh();
+      // A stored key is not yet a working one.
+      await testConnection();
     } catch (e) { showError(String(e)); }
   });
   $("key-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("key-save").click(); } });

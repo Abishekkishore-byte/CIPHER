@@ -500,7 +500,9 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
     json!({
         "version": VERSION,
         "demo_path": demo_dir().to_string_lossy(),
-        "default_model": prefs.provider.clone().unwrap_or_else(|| if ollama { "ollama".into() } else { "demo".into() }),
+        // A real model by default: Ollama when it is actually running here, otherwise
+        // OpenRouter's free router. The scripted demo is never the default.
+        "default_model": prefs.provider.clone().unwrap_or_else(|| if ollama { "ollama".into() } else { "openrouter".into() }),
         "models": models,
         "recent": recent,
         "error": st.error.lock().unwrap().take(),
@@ -551,6 +553,23 @@ fn save_key(app: AppHandle, provider: String, key: String) -> Result<(), String>
     keys::set(p.id, &key)?;
     let _ = build_menu(&app);
     Ok(())
+}
+
+/// Ask the chosen model one fixed question: "connected" means it answered. Nothing from any
+/// project is sent; the key never comes back to the page.
+#[tauri::command]
+async fn test_model(model: String, base: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
+        if choice == cipher_model::Choice::Demo {
+            return Err("the demo is scripted, with no AI behind it: there is no model to connect".to_string());
+        }
+        let health = cipher_model::health_check(&choice)?;
+        Ok(json!({"model": choice.spec(), "reply": health.reply, "millis": health.millis as u64,
+                  "on_device": choice.stays_on_device()}))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -795,7 +814,7 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, open_link,
+        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
             connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;

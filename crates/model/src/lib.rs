@@ -219,8 +219,8 @@ impl Choice {
             keys::get(provider, Some(env)).map(|(key, _)| key).ok_or_else(|| {
                 let label = presets::preset(provider).map(|p| p.label).unwrap_or(provider);
                 format!(
-                    "no API key for {label}: add one in the app, run `cipher key set {provider}`, \
-                     or set {env}"
+                    "no API key for {label}: add one in the app (Settings → API keys), run \
+                     `cipher models set-key {provider}`, or set {env}"
                 )
             })
         };
@@ -272,6 +272,34 @@ impl Choice {
     }
 }
 
+/// The outcome of a real round trip to a model: what [`health_check`] measured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    /// The start of what the model answered.
+    pub reply: String,
+    pub millis: u128,
+}
+
+/// Ask the model one tiny question and wait for the answer: the only honest meaning of
+/// "connected". A key that is stored but refused, a server that listens but has no model, a free
+/// tier with no capacity left: each fails here, with the provider's own explanation. The request
+/// carries nothing from any project — a fixed instruction and a fixed question.
+pub fn health_check(choice: &Choice) -> Result<Health, String> {
+    use cipher_core::model::{Message, ModelRequest};
+    use cipher_core::policy::Target;
+    let provider = choice.build()?;
+    let target = if choice.stays_on_device() { Target::LocalModel } else { Target::RemoteModel };
+    let mut request = ModelRequest::new("You are answering a connection check. Answer in one word.", target);
+    request.messages.push(Message::user("Reply with the single word: OK"));
+    let started = std::time::Instant::now();
+    let response = provider.complete(&request).map_err(|e| e.to_string())?;
+    let reply: String = response.text.trim().chars().take(80).collect();
+    if reply.is_empty() && response.calls.is_empty() {
+        return Err("the model answered with nothing; try another model".into());
+    }
+    Ok(Health { reply, millis: started.elapsed().as_millis() })
+}
+
 /// Whether a provider has the key it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyStatus {
@@ -286,11 +314,41 @@ pub(crate) mod http {
     use cipher_core::model::ModelError;
     use serde_json::Value;
 
+    /// How many times a request is sent when the provider says "not now" (429) or has a passing
+    /// failure of its own (502, 503, 504). Free tiers rate-limit often; giving up on the first
+    /// 429 would make them look broken.
+    pub const ATTEMPTS: u32 = 3;
+    /// The longest a provider's `Retry-After` is honoured, in seconds. Longer than this and the
+    /// owner hears about it instead of watching a frozen run.
+    pub const MAX_WAIT_SECS: u64 = 20;
+
+    /// The wait before retry `attempt` (1-based): the provider's `Retry-After` when it gave one,
+    /// else exponential backoff (1 s, 2 s, 4 s), capped.
+    pub fn backoff(attempt: u32, retry_after: Option<u64>) -> std::time::Duration {
+        let secs = retry_after.unwrap_or(1u64 << (attempt - 1).min(5)).min(MAX_WAIT_SECS);
+        std::time::Duration::from_secs(secs)
+    }
+
+    fn retryable(code: u16) -> bool {
+        matches!(code, 429 | 502 | 503 | 504)
+    }
+
     pub fn post(
         url: &str,
         headers: &[(&str, &str)],
         body: &Value,
         timeout_secs: u64,
+    ) -> Result<Value, ModelError> {
+        post_with(url, headers, body, timeout_secs, std::thread::sleep)
+    }
+
+    /// [`post`] with the sleep injectable, so the retry policy is testable without waiting.
+    pub fn post_with(
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+        timeout_secs: u64,
+        sleep: impl Fn(std::time::Duration),
     ) -> Result<Value, ModelError> {
         // No redirects: an API call has no reason to be sent elsewhere, and a key in a header
         // ureq does not know is secret (Anthropic's `x-api-key`) would follow it.
@@ -298,23 +356,36 @@ pub(crate) mod http {
             .redirects(0)
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build();
-        let mut request = agent.post(url).set("content-type", "application/json");
-        for (name, value) in headers {
-            request = request.set(name, value);
-        }
-        match request.send_json(body) {
-            Ok(response) => response
-                .into_json::<Value>()
-                .map_err(|e| ModelError::Protocol(e.to_string())),
-            // A 4xx/5xx carries the provider's own explanation, which is usually the actual
-            // problem (bad key, unknown model, context too long). Surfacing the status alone
-            // would throw away the only useful part.
-            Err(ureq::Error::Status(code, response)) => {
-                let detail = response.into_string().unwrap_or_default();
-                let detail = detail.chars().take(400).collect::<String>();
-                Err(ModelError::Protocol(format!("HTTP {code}: {detail}")))
+        let mut attempt = 1;
+        loop {
+            let mut request = agent.post(url).set("content-type", "application/json");
+            for (name, value) in headers {
+                request = request.set(name, value);
             }
-            Err(e) => Err(ModelError::Unreachable(e.to_string())),
+            match request.send_json(body) {
+                Ok(response) => {
+                    return response.into_json::<Value>().map_err(|e| ModelError::Protocol(e.to_string()))
+                }
+                Err(ureq::Error::Status(code, response)) if retryable(code) && attempt < ATTEMPTS => {
+                    let wait = response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+                    // A provider that asks for a long wait is told no: report it now.
+                    if wait.is_some_and(|w| w > MAX_WAIT_SECS) {
+                        let detail = response.into_string().unwrap_or_default().chars().take(4000).collect::<String>();
+                        return Err(ModelError::Protocol(format!("HTTP {code}: {detail}")));
+                    }
+                    sleep(backoff(attempt, wait));
+                    attempt += 1;
+                }
+                // A 4xx/5xx carries the provider's own explanation, which is usually the actual
+                // problem (bad key, unknown model, context too long). Surfacing the status alone
+                // would throw away the only useful part.
+                Err(ureq::Error::Status(code, response)) => {
+                    let detail = response.into_string().unwrap_or_default();
+                    let detail = detail.chars().take(4000).collect::<String>();
+                    return Err(ModelError::Protocol(format!("HTTP {code}: {detail}")));
+                }
+                Err(e) => return Err(ModelError::Unreachable(e.to_string())),
+            }
         }
     }
 }

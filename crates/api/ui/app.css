@@ -254,7 +254,7 @@ kbd { font: 600 10.5px var(--sans); color: var(--muted); border: 1px solid var(-
 .chip { font: 12px var(--mono); padding: 1px 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); }
 .chip.bad { color: var(--bad); background: var(--bad-bg); border-color: transparent; text-decoration: line-through; }
 .notice { border-radius: 10px; padding: 10px 14px; background: var(--surface-2); color: var(--ink-2); font-size: 13px; }
-.notice.warn { background: var(--warn-bg); color: var(--warn); } .notice.bad { background: var(--bad-bg); color: var(--bad); }
+.notice.warn { background: var(--warn-bg); color: var(--warn); } .notice.bad { background: var(--bad-bg); color: var(--bad); } .notice.ok { background: var(--ok-bg); color: var(--ok); }
 .notice.demo { background: var(--accent-soft); color: var(--ink); }
 .secret { font-family: var(--mono); background: var(--warn-bg); color: var(--ink); padding: 8px 10px; border-radius: 8px; overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; gap: 5px; }

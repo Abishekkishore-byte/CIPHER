@@ -1464,6 +1464,11 @@
   }
 
   // ---- settings -----------------------------------------------------------------------
+  // One fixed question to the model: the only honest way to say "connected".
+  async function testModel(spec, base) {
+    const r = await attempt(() => api("POST", "/models/test", base ? { spec, base } : { spec }));
+    return r || { connected: false, error: "the engine did not answer" };
+  }
   function settingsPage() {
     if (!S.models) loadModels().then(() => { if (S.view === "settings") renderMain(); });
     const M = S.models;
@@ -1494,7 +1499,13 @@
         const k = h("input", { class: "input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "Paste your API key" });
         keyBox.append(h("label", { class: "field" }, "API key", h("div", { class: "row" }, h("span", { class: "grow" }, k),
           h("button", { type: "button", class: "btn", onclick: async () => {
-            if (await attempt(() => api("POST", "/models/key", { provider: p.id, key: k.value }))) { toast(`Key stored for ${p.label}`); await loadModels(); renderMain(); }
+            if (await attempt(() => api("POST", "/models/key", { provider: p.id, key: k.value }))) {
+              toast(`Key stored for ${p.label}. Checking it…`);
+              await loadModels(); renderMain();
+              // A stored key is not a working one: prove it with one real answer.
+              const r = await testModel(`${p.id}:${p.default_model}`);
+              S.modelTest = r; if (S.view === "settings") renderMain();
+            }
           } }, "Save key"))),
           h("p", { class: "muted small" }, "Stored in Windows Credential Manager, never in a file.", p.get ? " Get one at " + p.get : ""));
       } else if (p.key) keyBox.append(h("div", {}, h("span", { class: "pill ok" }, icon("check"), p.key === "environment" ? "key found in the environment" : "key stored in Windows Credential Manager")));
@@ -1514,11 +1525,31 @@
             !M ? h("div", { class: "muted" }, "Loading…") : !M.switchable ? h("div", { class: "notice" }, "This engine was started with a fixed model.") : [
               h("div", { class: "row" }, h("span", { class: "muted" }, "Now"), h("b", {}, modelName()), h("span", { class: "pill " + (M.local ? "ok" : "accent") }, M.local ? "on this device" : "references only")),
               h("label", { class: "field" }, "Provider", pick), note, nameRow, baseRow, keyBox,
-              h("div", {}, h("button", { type: "button", class: "btn primary", onclick: async () => {
-                const p = preset(pick.value);
-                if (!p) return;
-                await switchModel(p.id === "demo" ? "demo" : `${p.id}:${name.value.trim() || p.default_model}`, baseRow.hidden ? undefined : base.value.trim());
-              } }, "Use this model")),
+              S.modelTest ? (S.modelTest.connected
+                ? h("div", { class: "notice ok", role: "status" }, h("b", {}, "Connected. "), `${S.modelTest.model} answered in ${S.modelTest.millis} ms.`)
+                : h("div", { class: "notice bad", role: "alert" }, h("b", {}, "Not connected. "), S.modelTest.error || "")) : null,
+              h("div", { class: "row" },
+                h("button", { type: "button", class: "btn primary", onclick: async (e) => {
+                  const p = preset(pick.value);
+                  if (!p) return;
+                  const spec = p.id === "demo" ? "demo" : `${p.id}:${name.value.trim() || p.default_model}`;
+                  const addr = baseRow.hidden ? undefined : base.value.trim();
+                  // Switch only to a model that really answers; the demo is the one exception, and says what it is.
+                  if (p.id !== "demo") {
+                    e.target.disabled = true; e.target.textContent = "Checking…";
+                    const r = await testModel(spec, addr);
+                    S.modelTest = r;
+                    if (!r || !r.connected) { renderMain(); return; }
+                  }
+                  await switchModel(spec, addr);
+                } }, "Use this model"),
+                h("button", { type: "button", class: "btn", onclick: async (e) => {
+                  const p = preset(pick.value);
+                  if (!p || p.id === "demo") { S.modelTest = { connected: false, error: "The demo is scripted, with no AI behind it: there is nothing to connect." }; renderMain(); return; }
+                  e.target.disabled = true; e.target.textContent = "Checking…";
+                  S.modelTest = await testModel(`${p.id}:${name.value.trim() || p.default_model}`, baseRow.hidden ? undefined : base.value.trim());
+                  renderMain();
+                } }, "Test connection")),
               h("p", { class: "muted small" }, "Applies to the next message. A cloud model is only ever handed references; free tiers often keep what they are sent, which is why CIPHER sends them nothing real.")])),
         h("div", { class: "stack" },
           h("div", { class: "box" }, h("div", { class: "box-head" }, icon("shield"), "Permissions"), h("div", { class: "box-body" },

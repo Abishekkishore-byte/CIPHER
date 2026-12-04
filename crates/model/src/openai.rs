@@ -113,8 +113,16 @@ impl ModelProvider for OpenAiCompatible {
         let url = format!("{}/chat/completions", self.base.trim_end_matches('/'));
         // A local server needs no key; sending an empty bearer token confuses some of them.
         let auth = format!("Bearer {}", self.key);
-        let headers: &[(&str, &str)] = if self.key.is_empty() { &[] } else { &[("authorization", &auth)] };
-        let response = crate::http::post(&url, headers, &body, 300)?;
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if !self.key.is_empty() {
+            headers.push(("authorization", &auth));
+        }
+        // OpenRouter attributes requests to the app that sends them; it is the app's name, not
+        // anything about the owner or the project.
+        if self.provider == "openrouter" {
+            headers.push(("x-title", "CIPHER"));
+        }
+        let response = crate::http::post(&url, &headers, &body, 300)?;
         parse(&response)
     }
 }

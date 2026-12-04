@@ -322,3 +322,92 @@ fn a_provider_error_body_is_surfaced_not_swallowed() {
     assert!(outcome.reply.contains("HTTP 500"), "{}", outcome.reply);
     assert!(outcome.reply.contains("script exhausted"), "{}", outcome.reply);
 }
+
+/// A server that answers each request with the next scripted (status line, extra headers, body).
+fn serve_statuses(script: Vec<(&'static str, &'static str, String)>) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let mut script = script.into_iter();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut headers = Vec::new();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    if k == "content-length" {
+                        len = v.parse().unwrap_or(0);
+                    }
+                    headers.push((k, v));
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).ok();
+            log.lock().unwrap().push(Captured {
+                request_line: request_line.trim_end().to_string(),
+                headers,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+            let (status, extra, reply) =
+                script.next().unwrap_or(("500 Internal Server Error", "", r#"{"error":"script exhausted"}"#.into()));
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    Server { base, seen }
+}
+
+fn chat_reply(text: &str) -> String {
+    json!({"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]}).to_string()
+}
+
+#[test]
+fn a_rate_limited_request_is_retried_and_then_succeeds() {
+    use cipher_core::model::{Message, ModelRequest};
+    use cipher_core::policy::Target;
+    let server = serve_statuses(vec![
+        ("429 Too Many Requests", "Retry-After: 0\r\n", r#"{"error":{"message":"rate limited"}}"#.into()),
+        ("503 Service Unavailable", "Retry-After: 0\r\n", r#"{"error":"busy"}"#.into()),
+        ("200 OK", "", chat_reply("OK")),
+    ]);
+    let provider = OpenAiCompatible::new(format!("{}/v1", server.base), "openrouter/free".into(), "k".into()).provider("openrouter");
+    let mut request = ModelRequest::new("check", Target::RemoteModel);
+    request.messages.push(Message::user("Reply with OK"));
+    let response = provider.complete(&request).expect("the third attempt succeeds");
+    assert_eq!(response.text.trim(), "OK");
+    let seen = server.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "two retries, then success");
+    assert!(seen.iter().all(|c| c.header("x-title") == Some("CIPHER")), "OpenRouter is told the app's name");
+    assert!(seen.iter().all(|c| c.body.contains("openrouter/free")));
+}
+
+#[test]
+fn a_rate_limit_that_outlasts_the_retries_is_reported_with_its_reason() {
+    use cipher_core::model::{Message, ModelRequest};
+    use cipher_core::policy::Target;
+    let limited = || ("429 Too Many Requests", "Retry-After: 0\r\n", r#"{"error":{"message":"free tier exhausted"}}"#.to_string());
+    let server = serve_statuses(vec![limited(), limited(), limited()]);
+    let provider = OpenAiCompatible::new(format!("{}/v1", server.base), "m".into(), "k".into());
+    let mut request = ModelRequest::new("check", Target::RemoteModel);
+    request.messages.push(Message::user("hi"));
+    let err = provider.complete(&request).unwrap_err().to_string();
+    assert!(err.contains("rate limit") && err.contains("free tier exhausted"), "{err}");
+    assert_eq!(server.seen.lock().unwrap().len(), 3, "exactly the allowed attempts");
+}
