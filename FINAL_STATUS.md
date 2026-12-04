@@ -51,6 +51,11 @@ Each item is marked as the directive requires: **verified** (exercised end to en
 | Coding | Shell-command changes undoable | not done | by design for now: git and the sandbox bound those |
 | UX | Desktop first run: "Connect your free model provider", real check before opening a folder, demo only as a labelled tour | verified | debug app driven over CDP with a scratch profile |
 | UX | Failed turns explain themselves in the conversation | verified | console against a stand-in that refuses keys |
+| Privacy | Final outbound guard inspects every part of a request (system, messages, tool-call arguments, tool definitions) and every disguise: invisible-character splits, full-width letters, JSON/percent/hex spellings, base64 alone or inside a larger blob, over-percent-encoding | verified | `core/tests/leaks.rs` (6 tests, mutation-checked: weakening detection makes them fail; the suite found the over-encoding gap, now fixed) and a socket-level test in `model/tests/wire.rs` |
+| Privacy | Output protection replaces disguised copies of known values with a reference, each vaulted as its exact text so a write-back restores the same bytes | verified | same suite: a run with every disguise continues safely instead of stopping |
+| Privacy | Detection benchmark reports precision, recall and F1 per category | verified | `cipher bench`: tuning set F1 98.4%; held-out no longer blind, last blind recall 77.4% |
+| Audit | Evidence packs: `cipher audit pack [ID]` → trail, receipts, events by kind, policy, file changes, verification, SHA-256 manifest; refuses if any file carries a protected value | verified | live on a demo project; a value planted in the trail made the self-check refuse |
+| AI | Vertex AI provider (Gemini on Google Cloud, API-key access, native generateContent, key in a header) | partly verified | unit tests and the full flagship task over HTTP against a stand-in speaking Vertex's format; **no real Vertex request yet: needs the owner's key** |
 
 Everything else in the directive (security modes Observe/Protect/Enforce/Sovereign, approval
 centre, vault screen, evidence packs, leak-test suite, AGENTS.md/skills, streaming, DPAPI,

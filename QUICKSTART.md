@@ -115,6 +115,7 @@ a key; in a terminal, `cipher models` lists them all and whether each is ready.
 | this computer | Ollama, LM Studio, llama.cpp, vLLM | start the server; `--model lmstudio:<model>` (`--base-url` for another port) |
 | cloud, free tier | OpenRouter, Groq, Google Gemini, Mistral, Cerebras | `cipher models set-key groq`, then `--model groq` |
 | cloud, paid | OpenAI, Anthropic, DeepSeek, Together | `cipher models set-key openai`, then `--model openai:gpt-4o` |
+| Google Cloud | Vertex AI (Gemini, API-key access) | `cipher models set-key vertex`, then `--model vertex:gemini-2.5-flash` |
 | any OpenAI-compatible API | custom | `--model custom:<model> --base-url https://host/v1` |
 | none, the scripted demo | demo | `--model demo` |
 
@@ -223,7 +224,17 @@ UPI addresses.
 cipher audit                 # every saved session, with its receipt status
 cipher audit verify all      # re-derive every receipt chain; non-zero exit if one fails
 cipher report                # .cipher/report.html — the trails as one offline page
+cipher audit pack latest     # .cipher/evidence/ID/ — an evidence pack for an auditor
 ```
+
+An evidence pack holds the trail and its receipts, counts of every kind of event, the policy in
+force, the files the session changed (paths only) and a manifest of SHA-256 hashes. Before it
+says it is done it searches every file in it for each value the session's vault held, in the
+clear and encoded, and refuses if it finds one.
+
+Vertex AI and Google AI Studio are different services and each refuses the other's keys: a key
+from Google Cloud's Vertex AI goes under **Vertex AI**, a key from aistudio.google.com under
+**Google Gemini**.
 
 ## 6. Connect apps: Blender, a browser, GitHub and more
 

@@ -2068,6 +2068,11 @@ fn show_audit(options: &Options) {
 
     let load = load_trail;
 
+    if options.positionals.get(1).map(String::as_str) == Some("pack") {
+        let which = options.positionals.get(2).map(String::as_str).unwrap_or("latest");
+        return evidence_pack(options, &trails, which);
+    }
+
     if options.positionals.get(1).map(String::as_str) == Some("verify") {
         let ids: Vec<String> = trails
             .iter()
@@ -2130,6 +2135,139 @@ fn show_audit(options: &Options) {
     println!("  {}", path.display());
     for record in load(&path) {
         println!("  {}  {}", stamp(record.at).split('-').nth(1).unwrap_or(""), summarize(&record.event));
+    }
+}
+
+/// `cipher audit pack [ID|latest]`: an evidence package for an auditor, in
+/// `.cipher/evidence/ID/`. Everything in it is already free of protected values (trails carry
+/// references only), and the pack checks that about itself before it says it is done.
+fn evidence_pack(options: &Options, trails: &[PathBuf], which: &str) {
+    use sha2::{Digest, Sha256};
+    let ws = &options.workspace;
+    let project_dir = config::dir(ws);
+    let audit_dir = project_dir.join("audit");
+    let path = if which == "latest" {
+        trails.last().cloned()
+    } else {
+        trails.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == which)).cloned()
+    };
+    let Some(path) = path else { fail(format!("no saved session '{which}'")) };
+    let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let file = config::load(ws).unwrap_or_else(|e| fail(e));
+    let settings = settle(options, file).unwrap_or_else(|e| fail(e));
+    let out = project_dir.join("evidence").join(&id);
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", out.display())));
+    let write = |name: &str, bytes: &[u8]| {
+        std::fs::write(out.join(name), bytes).unwrap_or_else(|e| fail(format!("cannot write {name}: {e}")));
+    };
+
+    // The trail and its receipts, exactly as saved, and whether they still verify.
+    let records = load_trail(&path);
+    write("trail.jsonl", &std::fs::read(&path).unwrap_or_default());
+    let receipts = audit_dir.join(format!("{id}.receipts"));
+    if receipts.exists() {
+        write("trail.receipts", &std::fs::read(&receipts).unwrap_or_default());
+    }
+    let check = cipher_store::trail::check(&audit_dir, &id);
+    let intact = matches!(check, cipher_store::trail::Check::Intact { .. });
+
+    // What happened, counted: every kind of event, and the summary the console shows.
+    let mut audit = cipher_core::Audit::new();
+    let mut kinds: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for r in &records {
+        let kind = serde_json::to_value(&r.event).ok().and_then(|v| v["event"].as_str().map(str::to_string)).unwrap_or_default();
+        *kinds.entry(kind).or_default() += 1;
+        audit.record(r.event.clone());
+    }
+    let first = records.first().map(|r| r.at).unwrap_or(0);
+    let last = records.last().map(|r| r.at).unwrap_or(0);
+
+    // The sealed session, for the model it used and the files it changed (paths only).
+    let (model, changes, values, session_note) = match open_store(&project_dir, &settings) {
+        Some(store) => match (store.header(&id), store.load(&id)) {
+            (Ok(h), Ok(loaded)) => {
+                let values: Vec<String> = loaded.vault.known_values().into_iter().map(|(_, v)| v).collect();
+                (Some(h.model), loaded.checkpoints.list(), values, None)
+            }
+            (_, Err(e)) | (Err(e), _) => (None, Vec::new(), Vec::new(), Some(format!("the sealed session could not be opened: {e}"))),
+        },
+        None => (None, Vec::new(), Vec::new(), Some("sessions are not saved in this project".to_string())),
+    };
+
+    let summary = serde_json::json!({
+        "session": id, "first_event": first, "last_event": last, "events": records.len(),
+        "events_by_kind": kinds, "summary": audit.summary(),
+        "model": model, "cipher_version": env!("CARGO_PKG_VERSION"),
+    });
+    write("summary.json", serde_json::to_string_pretty(&summary).unwrap_or_default().as_bytes());
+    let policy = serde_json::json!({
+        "privacy": settings.privacy.label(),
+        "intent": settings.intent.as_ref().map(|i| format!("{i:?}")),
+        "passport_rules": settings.passports.rules().len(),
+        "require_passports": settings.require_passports,
+        "never_read": settings.never_read,
+        "write_protected": cipher_tools::workspace::PROTECTED,
+        "command_ceiling": settings.tools.ceiling.to_string(),
+        "disabled_tools": settings.tools.disabled,
+        "project_notes": settings.notes,
+    });
+    write("policy.json", serde_json::to_string_pretty(&policy).unwrap_or_default().as_bytes());
+    write("file-changes.json", serde_json::to_string_pretty(&serde_json::json!({"changes": changes, "note": session_note})).unwrap_or_default().as_bytes());
+
+    // The pack checks itself: no value the session's vault holds may appear in any file of it,
+    // in the clear or disguised.
+    let mut leaked = Vec::new();
+    for entry in std::fs::read_dir(&out).into_iter().flatten().flatten() {
+        let text = String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap_or_default()).into_owned();
+        if values.iter().filter(|v| v.len() >= 6).any(|v| cipher_core::encodings::carries(&text, v)) {
+            leaked.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    let verification = serde_json::json!({
+        "receipts": check.to_string(), "receipts_intact": intact,
+        "protected_values_checked": values.len(), "files_carrying_a_protected_value": leaked,
+        "raw_values_sent_to_a_model": audit.summary().raw_values_exposed,
+    });
+    write("verification.json", serde_json::to_string_pretty(&verification).unwrap_or_default().as_bytes());
+    write("README.md", format!(
+        "# CIPHER evidence pack: session {id}\n\n\
+         Made by `cipher audit pack` (CIPHER {}). Nothing in this folder holds a protected value: the trail\n\
+         records references (`CREDENTIAL_01`), never values, and `verification.json` records that every file\n\
+         here was searched for each value the session's vault held, in the clear and encoded.\n\n\
+         | file | what it is |\n|---|---|\n\
+         | trail.jsonl | every event of the session, as saved |\n\
+         | trail.receipts | the hash chain over the trail; `cipher audit verify {id}` re-derives it |\n\
+         | summary.json | counts: events by kind, protected values, refusals, raw values sent to a model |\n\
+         | policy.json | the policy in force: privacy mode, intent, passports, never-read and write-protected paths |\n\
+         | file-changes.json | files the session's tools changed (paths and times only) |\n\
+         | verification.json | receipt check and the self-check above |\n\
+         | manifest.json | SHA-256 of every file here |\n",
+        env!("CARGO_PKG_VERSION")
+    ).as_bytes());
+
+    let mut files: Vec<serde_json::Value> = Vec::new();
+    let mut names: Vec<String> = std::fs::read_dir(&out).into_iter().flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "manifest.json").collect();
+    names.sort();
+    for name in names {
+        let bytes = std::fs::read(out.join(&name)).unwrap_or_default();
+        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        files.push(serde_json::json!({"name": name, "bytes": bytes.len(), "sha256": sha}));
+    }
+    write("manifest.json", serde_json::to_string_pretty(&serde_json::json!({"format": 1, "session": id, "files": files})).unwrap_or_default().as_bytes());
+
+    println!("  evidence pack for {id}: {}", out.display());
+    println!("  receipts      {check}");
+    println!("  events        {} ({} kinds)", records.len(), kinds.len());
+    println!("  file changes  {}", changes.len());
+    if leaked.is_empty() {
+        println!("  self-check    no protected value in any file ({} value(s) checked)", values.len());
+    } else {
+        println!("  SELF-CHECK FAILED: {} carry a protected value; do not share this pack", leaked.join(", "));
+        std::process::exit(1);
+    }
+    if let Some(note) = session_note {
+        println!("  note          {note}");
     }
 }
 
@@ -2851,7 +2989,7 @@ fn doctor(options: &Options, settings: &Settings) {
                 None => println!("  FAIL  {host} is not responding — start it with `ollama serve`"),
             }
         }
-        Choice::OpenAi { .. } | Choice::Anthropic { .. } => match settings.model.key_status() {
+        Choice::OpenAi { .. } | Choice::Anthropic { .. } | Choice::Vertex { .. } => match settings.model.key_status() {
             KeyStatus::NotNeeded => println!("  ok    no key needed for a server on this machine"),
             KeyStatus::Present(KeySource::Environment) => println!("  ok    API key found in the environment"),
             KeyStatus::Present(KeySource::CredentialStore) => {

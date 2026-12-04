@@ -23,6 +23,7 @@ pub mod capability;
 pub mod checkpoint;
 pub mod context_ir;
 pub mod crew;
+pub mod encodings;
 pub mod engine;
 pub mod firewall;
 pub mod flow;

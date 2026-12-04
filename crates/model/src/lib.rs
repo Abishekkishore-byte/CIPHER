@@ -20,6 +20,7 @@ pub mod ollama;
 pub mod openai;
 pub mod presets;
 pub mod prompted;
+pub mod vertex;
 
 use cipher_core::model::ModelProvider;
 
@@ -27,6 +28,7 @@ pub use anthropic::Anthropic;
 pub use demo::Demo;
 pub use ollama::Ollama;
 pub use openai::OpenAiCompatible;
+pub use vertex::Vertex;
 pub use presets::{Group, Preset, PRESETS};
 
 /// Where Ollama is listening. Honours `OLLAMA_HOST`, the variable Ollama itself reads, so a
@@ -86,6 +88,8 @@ pub enum Choice {
         on_device: bool,
     },
     Anthropic { model: String, key_env: String },
+    /// Gemini on Google Cloud Vertex AI, with an API key.
+    Vertex { base: String, model: String, key_env: String },
     /// The scripted stand-in in [`demo`]: no model, no network, no key. For trying and testing
     /// the harness; never mistaken for AI (every reply says what it is).
     Demo,
@@ -142,6 +146,11 @@ impl Choice {
                 host: base.unwrap_or_else(ollama_host),
                 model,
             }),
+            presets::Wire::Vertex => Ok(Choice::Vertex {
+                base: base.unwrap_or_else(|| p.base.to_string()),
+                model,
+                key_env: p.key_env.unwrap_or_default().into(),
+            }),
             presets::Wire::Anthropic => {
                 if base.is_some() {
                     return Err("--base-url is for OpenAI-compatible providers".into());
@@ -180,6 +189,7 @@ impl Choice {
             Choice::Ollama { .. } => "ollama",
             Choice::OpenAi { provider, .. } => provider,
             Choice::Anthropic { .. } => "anthropic",
+            Choice::Vertex { .. } => "vertex",
             Choice::Demo => "demo",
         }
     }
@@ -187,7 +197,10 @@ impl Choice {
     /// The model name within the provider.
     pub fn model_name(&self) -> &str {
         match self {
-            Choice::Ollama { model, .. } | Choice::OpenAi { model, .. } | Choice::Anthropic { model, .. } => model,
+            Choice::Ollama { model, .. }
+            | Choice::OpenAi { model, .. }
+            | Choice::Anthropic { model, .. }
+            | Choice::Vertex { model, .. } => model,
             Choice::Demo => "demo",
         }
     }
@@ -205,6 +218,7 @@ impl Choice {
         let (provider, env) = match self {
             Choice::OpenAi { provider, key_env: Some(env), .. } => (provider.as_str(), env.as_str()),
             Choice::Anthropic { key_env, .. } => ("anthropic", key_env.as_str()),
+            Choice::Vertex { key_env, .. } => ("vertex", key_env.as_str()),
             _ => return KeyStatus::NotNeeded,
         };
         match keys::status(provider, Some(env)) {
@@ -245,6 +259,10 @@ impl Choice {
                 let key = key_for("anthropic", key_env)?;
                 Ok(Box::new(Anthropic::new(model.clone(), key)))
             }
+            Choice::Vertex { base, model, key_env } => {
+                let key = key_for("vertex", key_env)?;
+                Ok(Box::new(Vertex::new(base.clone(), model.clone(), key)))
+            }
             Choice::Demo => Ok(Box::new(Demo)),
         }
     }
@@ -255,7 +273,7 @@ impl Choice {
             Choice::Ollama { host, .. } => ollama::is_loopback(host),
             Choice::OpenAi { on_device, .. } => *on_device,
             Choice::Demo => true,
-            Choice::Anthropic { .. } => false,
+            Choice::Anthropic { .. } | Choice::Vertex { .. } => false,
         }
     }
 

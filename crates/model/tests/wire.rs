@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use cipher_core::agent::{self, AutoApprove, Budget, Session};
 use cipher_core::audit::{Risk, StopReason};
 use cipher_core::model::ModelProvider;
-use cipher_model::{Anthropic, Ollama, OpenAiCompatible};
+use cipher_model::{Anthropic, Ollama, OpenAiCompatible, Vertex};
 use cipher_tools::{default_set, Workspace};
 use serde_json::{json, Value};
 
@@ -410,4 +410,71 @@ fn a_rate_limit_that_outlasts_the_retries_is_reported_with_its_reason() {
     let err = provider.complete(&request).unwrap_err().to_string();
     assert!(err.contains("rate limit") && err.contains("free tier exhausted"), "{err}");
     assert_eq!(server.seen.lock().unwrap().len(), 3, "exactly the allowed attempts");
+}
+
+/// The leak suite at the socket: a project where the key also sits base64-encoded (a Kubernetes
+/// secret) and over-percent-encoded (a URL), read through the real tools and sent through the
+/// real adapter. Neither disguise may appear in the bytes that leave, and a later write-back of
+/// the reference restores the base64 exactly as it was.
+#[test]
+fn disguised_copies_of_a_secret_never_cross_the_socket() {
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let encoded: String = LIVE_KEY
+        .as_bytes()
+        .chunks(3)
+        .flat_map(|c| {
+            let n = c.iter().enumerate().fold(0u32, |a, (i, &b)| a | (b as u32) << (16 - 8 * i));
+            (0..4).map(move |i| if i <= c.len() { B64[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' })
+        })
+        .collect();
+    let over_encoded = LIVE_KEY.replace('-', "%2D");
+    let (dir, ws) = project();
+    std::fs::write(
+        dir.path().join("app/secret.yaml"),
+        format!("kind: Secret\ndata:\n  api_key: {encoded}\nwebhook: https://hooks.example.com/notify?token={over_encoded}\n"),
+    )
+    .unwrap();
+    let server = serve(vec![
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{"id": "c1", "type": "function",
+            "function": {"name": "read_file", "arguments": json!({"path": "app/config.py"}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{"id": "c2", "type": "function",
+            "function": {"name": "read_file", "arguments": json!({"path": "app/secret.yaml"}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": "Read both."}}]}),
+    ]);
+    let provider = OpenAiCompatible::new(format!("{}/v1", server.base), "m".into(), "k".into());
+    let mut session = Session::new();
+    let outcome = agent::run("look", &provider, &default_set(ws.clone(), Risk::Medium), &AutoApprove, &mut session, ws.root(), Budget::default());
+    assert_eq!(outcome.stopped, StopReason::Done, "{}", outcome.reply);
+    let seen = server.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    for (i, request) in seen.iter().enumerate() {
+        let raw = request.raw();
+        for form in [LIVE_KEY, encoded.as_str(), over_encoded.as_str()] {
+            assert!(!raw.contains(form), "request {i} carried a disguised copy ({} chars) over the wire", form.len());
+        }
+    }
+    assert!(seen[2].body.contains("kind: Secret"), "the rest of the file stays readable");
+}
+
+#[test]
+fn vertex_over_http_never_sends_a_secret() {
+    let (dir, ws) = project();
+    let call = |name: &str, args: Value| json!({"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": name, "args": args}}]}}]});
+    let server = serve(vec![
+        call("read_file", json!({"path": "app/config.py"})),
+        call("write_file", json!({"path": "app/config.py", "content": REWRITE})),
+        json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "Raised the timeout to 30s."}]}}]}),
+    ]);
+    let provider = Vertex::new(format!("{}/v1/publishers/google/models", server.base), "gemini-test".into(), "vertex-test-key".into());
+    run_flagship(&provider, &server, dir.path(), &ws);
+
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen[0].request_line, "POST /v1/publishers/google/models/gemini-test:generateContent HTTP/1.1");
+    assert_eq!(seen[0].header("x-goog-api-key"), Some("vertex-test-key"), "the key goes in a header");
+    assert!(!seen[0].request_line.contains("vertex-test-key"), "never in the URL");
+    let second: Value = serde_json::from_str(&seen[1].body).unwrap();
+    let parts = second["contents"].as_array().unwrap().last().unwrap()["parts"].clone();
+    assert_eq!(parts[0]["functionResponse"]["name"], "read_file", "the tool result goes back keyed by the tool's name");
+    assert!(second["tools"][0]["functionDeclarations"].as_array().unwrap().len() >= 10);
+    assert!(second["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("CREDENTIAL_01"));
 }

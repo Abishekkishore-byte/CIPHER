@@ -36,6 +36,8 @@ pub enum Wire {
     Ollama,
     OpenAi,
     Anthropic,
+    /// Google Vertex AI's native `generateContent` format.
+    Vertex,
     Demo,
 }
 
@@ -130,6 +132,13 @@ pub const PRESETS: &[Preset] = &[
         id: "anthropic", label: "Anthropic", group: Group::Paid, wire: Wire::Anthropic, base: "",
         key_env: Some("ANTHROPIC_API_KEY"), default_model: "claude-sonnet-4-5", on_device: false,
         note: "Claude models.", get: "https://console.anthropic.com/settings/keys",
+    },
+    Preset {
+        id: "vertex", label: "Google Vertex AI", group: Group::Paid, wire: Wire::Vertex,
+        base: crate::vertex::DEFAULT_BASE, key_env: Some("VERTEX_API_KEY"),
+        default_model: "gemini-2.5-flash", on_device: false,
+        note: "Gemini on Google Cloud, with a Vertex AI API key. Not the same service as Google AI Studio: each refuses the other's keys.",
+        get: "https://console.cloud.google.com/vertex-ai",
     },
     Preset {
         id: "deepseek", label: "DeepSeek", group: Group::Paid, wire: Wire::OpenAi,

@@ -74,6 +74,12 @@ impl Score {
         (real > 0).then(|| self.true_positives as f64 / real as f64)
     }
 
+    /// The harmonic mean of precision and recall. `None` when either is undefined.
+    pub fn f1(&self) -> Option<f64> {
+        let (p, r) = (self.precision()?, self.recall()?);
+        Some(if p + r == 0.0 { 0.0 } else { 2.0 * p * r / (p + r) })
+    }
+
     fn add(&mut self, other: &Score) {
         self.cases += other.cases;
         self.true_positives += other.true_positives;
@@ -187,23 +193,25 @@ pub fn render(report: &Report) -> String {
     let pct = |v: Option<f64>| v.map(|x| format!("{:5.1}%", x * 100.0)).unwrap_or("    —".into());
     let mut out = String::new();
     out.push_str(&format!(
-        "{:<17} {:>5} {:>4} {:>4} {:>4} {:>9} {:>7}\n",
-        "category", "cases", "TP", "FP", "FN", "precision", "recall"
+        "{:<17} {:>5} {:>4} {:>4} {:>4} {:>9} {:>7} {:>7}\n",
+        "category", "cases", "TP", "FP", "FN", "precision", "recall", "F1"
     ));
     let row = |name: &str, s: &Score| {
         // A category with nothing secret in it has no meaningful precision: "0 of 1 flagged"
         // printed as 0% says less than the FP column beside it.
         let precision =
             if s.true_positives + s.false_negatives == 0 { None } else { s.precision() };
+        let f1 = precision.and(s.f1());
         format!(
-            "{:<17} {:>5} {:>4} {:>4} {:>4} {:>9} {:>7}\n",
+            "{:<17} {:>5} {:>4} {:>4} {:>4} {:>9} {:>7} {:>7}\n",
             name,
             s.cases,
             s.true_positives,
             s.false_positives,
             s.false_negatives,
             pct(precision),
-            pct(s.recall())
+            pct(s.recall()),
+            pct(f1)
         )
     };
     for (name, s) in &report.categories {

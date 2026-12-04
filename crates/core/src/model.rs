@@ -79,7 +79,7 @@ pub struct Leak {
 impl std::fmt::Display for Leak {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let place = match self.message {
-            None => "the system prompt".to_string(),
+            None => "the system prompt or the tool definitions".to_string(),
             Some(i) => format!("message {i}"),
         };
         write!(
@@ -121,30 +121,44 @@ impl ModelRequest {
         if matches!(self.target, Target::User | Target::LocalModel) {
             return Ok(());
         }
+        let parts = self.parts();
         for (kind, value) in vault.known_values() {
             // Very short values would collide with ordinary words and make this unusable.
             // They are also the ones least likely to be a real secret.
             if value.len() < 6 {
                 continue;
             }
-            if self.system.contains(&value) {
+            // Every part of the request, in the clear or in a disguise: split by invisible
+            // characters, full-width, percent- or hex-encoded, JSON-escaped, or base64 alone or
+            // inside a larger blob (see crate::encodings).
+            if let Some((place, _)) = parts.iter().find(|(_, text)| crate::encodings::carries(text, &value)) {
                 return Err(Leak {
                     reference: vault.reference_for(&kind, &value).unwrap_or_default(),
                     kind,
-                    message: None,
+                    message: *place,
                 });
-            }
-            for (i, message) in self.messages.iter().enumerate() {
-                if message.text().contains(&value) {
-                    return Err(Leak {
-                        reference: vault.reference_for(&kind, &value).unwrap_or_default(),
-                        kind,
-                        message: Some(i),
-                    });
-                }
             }
         }
         Ok(())
+    }
+
+    /// Every piece of text this request will put on the wire, with the message it belongs to
+    /// (`None`: the system prompt and the tool definitions). The adapters add only the model's
+    /// name and numeric settings to these.
+    fn parts(&self) -> Vec<(Option<usize>, String)> {
+        let mut parts = vec![(None, self.system.clone())];
+        for (i, message) in self.messages.iter().enumerate() {
+            parts.push((Some(i), message.text().to_string()));
+            if let Message::Assistant { calls, .. } = message {
+                for call in calls {
+                    parts.push((Some(i), format!("{} {}", call.tool, call.arguments)));
+                }
+            }
+        }
+        if !self.tools.is_empty() {
+            parts.push((None, serde_json::to_string(&self.tools).unwrap_or_default()));
+        }
+        parts
     }
 
     /// How many distinct vaulted values appear in the clear anywhere in this request — measured,
@@ -156,10 +170,7 @@ impl ModelRequest {
             .known_values()
             .into_iter()
             .filter(|(_, value)| value.len() >= 6)
-            .filter(|(_, value)| {
-                self.system.contains(value.as_str())
-                    || self.messages.iter().any(|m| m.text().contains(value.as_str()))
-            })
+            .filter(|(_, value)| self.parts().iter().any(|(_, text)| crate::encodings::carries(text, value)))
             .count()
     }
 

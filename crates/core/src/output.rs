@@ -127,14 +127,26 @@ pub fn protect_with(
         if value.len() < 6 {
             continue; // too short to match meaningfully; would fire on ordinary words
         }
-        let mut from = 0;
-        while let Some(at) = text[from..].find(&value) {
-            let start = from + at;
-            let end = start + value.len();
-            if !spans.iter().any(|(s, e, _, _)| start < *e && *s < end) {
-                spans.push((start, end, kind.clone(), value.clone()));
+        // The clear form, and its disguises: split by invisible characters or full-width
+        // (mapped back to the original span), re-spelt (JSON, percent, hex), or base64-encoded
+        // alone or inside a larger blob — the whole run is replaced (see crate::encodings).
+        let mut found = crate::encodings::find_disguised(text, &value);
+        for spelling in crate::encodings::spellings(&value) {
+            let mut from = 0;
+            while let Some(at) = text[from..].find(spelling.as_str()) {
+                found.push((from + at, from + at + spelling.len()));
+                from += at + spelling.len();
             }
-            from = end;
+        }
+        found.extend(crate::encodings::base64_runs_containing(text, &value));
+        found.extend(crate::encodings::percent_runs_containing(text, &value));
+        for (start, end) in found {
+            if !spans.iter().any(|(s, e, _, _)| start < *e && *s < end) {
+                // Each disguised copy is vaulted as exactly the text it was, so writing its
+                // reference back restores the same bytes: a base64 secret in a manifest stays
+                // base64. A plain occurrence is the value itself and keeps its reference.
+                spans.push((start, end, kind.clone(), text[start..end].to_string()));
+            }
         }
     }
 

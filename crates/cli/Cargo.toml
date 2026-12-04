@@ -11,6 +11,8 @@ name = "cipher"
 path = "src/main.rs"
 
 [dependencies]
+# Evidence-pack manifests.
+sha2 = "0.10"
 cipher-core = { path = "../core" }
 cipher-model = { path = "../model" }
 cipher-tools = { path = "../tools" }
