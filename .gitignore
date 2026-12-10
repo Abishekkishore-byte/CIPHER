@@ -37,3 +37,6 @@ crates/desktop/gen/
 landing/pkg/
 landing/downloads/
 landing/.vercel/
+
+# a second build directory for running tests beside a package build
+target-check/

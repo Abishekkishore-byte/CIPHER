@@ -7,6 +7,11 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 #
 # Needs the Rust toolchain and tauri-cli (`cargo install tauri-cli --version "^2" --locked`).
+# Run it from a path without spaces: tauri-winres hands windres an unquoted path and the desktop
+# build fails in a folder like "D:\Deep Pebble\...". A junction works:
+#   cmd /c mklink /J C:\cipher-build "D:\path with spaces\CIPHER"
+#   powershell -ExecutionPolicy Bypass -File C:\cipher-build\scripts\package.ps1
+# On an 8 GB machine, set CARGO_BUILD_JOBS=4 first.
 # Nothing is installed on this machine and nothing is published: the results are files.
 
 $ErrorActionPreference = "Stop"

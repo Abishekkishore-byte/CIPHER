@@ -9,36 +9,53 @@ Everything runs on your machine. The console and the API listen on `127.0.0.1` o
 
 ## 0. Install
 
-**The app (recommended).** Run `CIPHER_0.3.0_x64-setup.exe`. It installs for you only — no
+**The app (recommended).** Run `CIPHER_0.5.0_x64-setup.exe`. It installs for you only — no
 administrator rights — puts **CIPHER** in the Start menu, and can be removed from *Settings →
-Apps*. Prefer nothing installed? Unzip `cipher-0.3.0-windows-x86_64.zip` anywhere and
-double-click `CIPHER Desktop.exe`.
+Apps*. Installing over an older version replaces it and keeps your keys, projects and trails.
+Prefer nothing installed? Unzip `cipher-0.5.0-windows-x86_64.zip` anywhere and double-click
+`CIPHER Desktop.exe`.
 
-CIPHER opens in its own window: no terminal, no browser tab. The welcome screen offers **Try the
-demo** and **Open a project folder**, with the model to use and your recent projects; after
-that, the menus do the rest:
+CIPHER opens in its own window — no terminal, no browser tab — with three sections down the
+left:
+
+| section | what is there |
+|---|---|
+| **API keys** | every provider, whether it is ready, and a field to paste its key. A key is tested the moment you save it |
+| **Projects** | pick a model that is ready, choose a folder, and the console opens on it; your recent projects |
+| **Connected apps** | Blender, a browser, GitHub and more over MCP, or import what Claude Desktop or Cursor already use |
+
+Once a project is open, the menus do the rest:
 
 | menu | what is there |
 |---|---|
-| File | Open Project… (Ctrl+O), Open the Demo Project, Show Project in Explorer, Close Project (Ctrl+W), Quit |
-| Model | Demo (no AI), Ollama (on this device), OpenAI, Anthropic — switching restarts the project on that model |
+| File | Open Project… (Ctrl+O), Show Project in Explorer, Close Project (Ctrl+W), Quit |
+| Model | every provider with a key, or running on this computer — switching restarts the project on it |
 | View | Reload (Ctrl+R), Open This Console in the Browser |
 | Help | Quickstart, About |
 
 The app reopens your last project when it starts. `cipher.exe`, installed beside it, is the same
 engine as a command for the terminal — everything below works there too.
 
-## 1. Try it in one minute — no model, no key
+## 1. Connect a model — one key, one minute
 
-In the app: **Try the demo**. In a terminal: `cipher demo`.
+In the app: **API keys**, then **Add key** on a provider, paste, press Enter. CIPHER stores the
+key in Windows Credential Manager and asks the model one fixed question; it says **Connected**
+only when the model really answered, and otherwise says why in the provider's own words. In a
+terminal: `cipher models connect gemini` (the key is typed at a hidden prompt) and
+`cipher models` to see every provider and whether it is ready.
 
-This creates a small project with generated, fake secrets in it (`cipher-demo` in your home
-folder from the app; `./cipher-demo` from the terminal), committed to a fresh git repository when
-git is installed so the **Changes** panel shows every edit, and opens the console with the **demo
-model** — a scripted stand-in, clearly labelled, that needs no AI. Everything around it is real:
-the files, the tools, the gate, approvals, intents, passports and the audit trail.
+A free tier is enough to start: **Google Gemini** (a key from aistudio.google.com), **Groq** or
+**OpenRouter**. A key from Google Cloud's console is a **Vertex AI** key — the two services
+refuse each other's keys, so put it under Vertex AI. Whichever you pick, the model only ever
+sees references like `CREDENTIAL_01`, never your secrets.
 
-Things to ask in the console, in order:
+Then **Projects** → choose the model → **Choose a folder…**. A project opens only with a model
+that has just answered.
+
+**No key yet?** In a terminal, `cipher demo` creates a small project with generated, fake secrets
+(`./cipher-demo`), committed to a fresh git repository when git is installed, and opens the
+console with a scripted stand-in model — clearly labelled, no AI. Everything around it is real:
+the files, the tools, the gate, approvals, intents, passports and the audit trail. Ask, in order:
 
 | ask | what you will see |
 |---|---|
@@ -49,15 +66,13 @@ Things to ask in the console, in order:
 
 Then open the **Values** panel (or click a reference such as `CREDENTIAL_01`): every protected
 value, its passport (who may act on it, how many times), *Reveal* (shown to you, recorded as an
-exposure) and *Revoke* (final — not even a restart brings it back). **Saved trails** shows each session's audit trail with its SHA-256
-receipt chain. The **privacy playground** shows what a remote model, the local model and each
-tool would be handed for any sentence.
-
-`cipher demo PATH` puts the project somewhere else; running it again reuses it.
+exposure) and *Revoke* (final — not even a restart brings it back). **Saved trails** shows each
+session's audit trail with its SHA-256 receipt chain. The **privacy playground** shows what a
+remote model, the local model and each tool would be handed for any sentence.
 
 ## 2. Use it on your own project
 
-In the app: **Open a project folder**, pick the model, choose the folder. In a terminal:
+In the app: **Projects**, pick the model, **Choose a folder…**. In a terminal:
 
 ```bash
 cd your-project
@@ -107,8 +122,8 @@ for writing, which Windows refuses to AppContainers), so in offline mode the age
 own git tools, which work as usual. Package installs and anything else that needs the network
 fail, which is the point.
 
-Pick a model. In the app it is the **Provider** list on the welcome screen, with a box to paste
-a key; in a terminal, `cipher models` lists them all and whether each is ready.
+Pick a model. In the app it is the **API keys** section, with a box to paste each key; in a
+terminal, `cipher models` lists them all and whether each is ready.
 
 | where it runs | providers | how |
 |---|---|---|
@@ -117,7 +132,7 @@ a key; in a terminal, `cipher models` lists them all and whether each is ready.
 | cloud, paid | OpenAI, Anthropic, DeepSeek, Together | `cipher models set-key openai`, then `--model openai:gpt-4o` |
 | Google Cloud | Vertex AI (Gemini, API-key access) | `cipher models set-key vertex`, then `--model vertex:gemini-2.5-flash` |
 | any OpenAI-compatible API | custom | `--model custom:<model> --base-url https://host/v1` |
-| none, the scripted demo | demo | `--model demo` |
+| none: the scripted stand-in (terminal only) | demo | `--model demo` |
 
 Keys are kept in Windows Credential Manager (an environment variable such as `GROQ_API_KEY`
 also works and takes precedence), never in a file. A model that cannot call tools natively, as
@@ -238,8 +253,8 @@ from Google Cloud's Vertex AI goes under **Vertex AI**, a key from aistudio.goog
 
 ## 6. Connect apps: Blender, a browser, GitHub and more
 
-CIPHER can drive other programs through MCP servers. In the app, use **Connected apps** on the
-welcome screen; in a terminal:
+CIPHER can drive other programs through MCP servers. In the app, use **Connected apps**; in a
+terminal:
 
 ```bash
 cipher connections presets          # Blender, browser, GitHub, folder access, web fetch, SQLite, Windows desktop, memory

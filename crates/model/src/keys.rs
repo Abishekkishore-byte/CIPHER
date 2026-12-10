@@ -34,6 +34,11 @@ pub fn get(provider: &str, env: Option<&str>) -> Option<(String, Source)> {
             }
         }
     }
+    // Tests and scripted runs can shut the credential store out, so a key the owner stored for
+    // themselves never changes what a test observes. It only ever removes a source of keys.
+    if std::env::var_os("CIPHER_NO_CREDENTIAL_STORE").is_some() {
+        return None;
+    }
     let stored = entry(provider).ok()?.get_password().ok()?;
     let stored = stored.trim().to_string();
     (!stored.is_empty()).then_some((stored, Source::CredentialStore))
@@ -57,6 +62,36 @@ pub fn validate(key: &str) -> Result<&str, String> {
         return Err("an API key has no spaces or line breaks in it".into());
     }
     Ok(key)
+}
+
+/// The providers a key's shape says it belongs to, when the shape is distinctive: many
+/// providers stamp their keys with a prefix. `None` when the shape says nothing — plenty of keys
+/// are plain random strings — which is never a reason to refuse one.
+pub fn family(key: &str) -> Option<&'static [&'static str]> {
+    const SHAPES: &[(&str, &[&str])] = &[
+        ("sk-ant-", &["anthropic"]),
+        ("sk-or-", &["openrouter"]),
+        ("sk-proj-", &["openai"]),
+        ("sk-svcacct-", &["openai"]),
+        ("sk-admin-", &["openai"]),
+        ("gsk_", &["groq"]),
+        ("csk-", &["cerebras"]),
+        // Google AI Studio and Google Cloud keys look alike; both are Google's.
+        ("AIza", &["gemini", "vertex"]),
+    ];
+    let key = key.trim();
+    SHAPES.iter().find(|(prefix, _)| key.starts_with(prefix)).map(|(_, family)| *family)
+}
+
+/// The provider a pasted key looks like it belongs to, when that is not `provider`: a hint to
+/// show before saving, never a refusal. A custom endpoint is left alone, because a proxy in
+/// front of another provider legitimately takes that provider's keys.
+pub fn belongs_elsewhere(provider: &str, key: &str) -> Option<&'static str> {
+    if provider == "custom" {
+        return None;
+    }
+    let family = family(key)?;
+    (!family.contains(&provider)).then(|| family[0])
 }
 
 /// Store `key` for `provider` in the credential store, replacing any earlier one.
@@ -97,6 +132,27 @@ pub(crate) fn use_mock_store() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_under_the_wrong_provider_is_noticed() {
+        assert_eq!(super::belongs_elsewhere("openai", "sk-ant-api03-abc"), Some("anthropic"));
+        assert_eq!(super::belongs_elsewhere("groq", "sk-or-v1-abc"), Some("openrouter"));
+        assert_eq!(super::belongs_elsewhere("openai", "AIzaSyAbc"), Some("gemini"));
+        assert_eq!(super::belongs_elsewhere("anthropic", " gsk_abc "), Some("groq"));
+    }
+
+    #[test]
+    fn a_key_in_its_own_family_or_of_no_known_shape_is_left_alone() {
+        // Either Google service may hold a Google-shaped key.
+        assert_eq!(super::belongs_elsewhere("gemini", "AIzaSyAbc"), None);
+        assert_eq!(super::belongs_elsewhere("vertex", "AIzaSyAbc"), None);
+        assert_eq!(super::belongs_elsewhere("anthropic", "sk-ant-api03-abc"), None);
+        // A bare `sk-` is used by several providers; a plain random string says nothing.
+        assert_eq!(super::belongs_elsewhere("deepseek", "sk-0123456789abcdef"), None);
+        assert_eq!(super::belongs_elsewhere("mistral", "Xk3pQ9wZr7Lm2Vb8"), None);
+        // A custom endpoint may be a proxy that takes another provider's keys.
+        assert_eq!(super::belongs_elsewhere("custom", "sk-or-v1-abc"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -318,6 +318,70 @@ pub fn health_check(choice: &Choice) -> Result<Health, String> {
     Ok(Health { reply, millis: started.elapsed().as_millis() })
 }
 
+/// Where Anthropic lists the models a key may use.
+const ANTHROPIC_MODELS: &str = "https://api.anthropic.com/v1/models";
+
+/// Names that are models, but not ones to chat with: embeddings, speech, images, moderation.
+const NOT_CHAT: &[&str] = &[
+    "embed", "tts", "whisper", "dall-e", "moderation", "imagen", "veo-", "aqa", "transcribe", "-audio", "realtime",
+    "image-generation",
+];
+
+/// The models this provider offers to this key, asked of the provider itself: what Ollama has
+/// installed, an OpenAI-compatible `/models`, Anthropic's `/v1/models`. Chat models only, as far
+/// as a name can tell, sorted. Typing a model name from memory is the commonest way to pick one
+/// that was renamed or retired; this is the list that is true today.
+///
+/// The request carries the key, the way a completion does, and nothing else — no project
+/// content — and it is never redirected anywhere.
+pub fn list_models(choice: &Choice) -> Result<Vec<String>, String> {
+    let key = |provider: &str, env: &str| {
+        keys::get(provider, Some(env)).map(|(key, _)| key).ok_or_else(|| {
+            let label = presets::preset(provider).map(|p| p.label).unwrap_or(provider);
+            format!("no API key for {label} yet")
+        })
+    };
+    let (url, headers): (String, Vec<(&str, String)>) = match choice {
+        Choice::Ollama { host, .. } => (format!("{host}/api/tags"), Vec::new()),
+        Choice::OpenAi { provider, base, key_env, .. } => {
+            let mut headers = Vec::new();
+            if let Some(env) = key_env {
+                headers.push(("authorization", format!("Bearer {}", key(provider, env)?)));
+            }
+            (format!("{base}/models"), headers)
+        }
+        Choice::Anthropic { key_env, .. } => (
+            ANTHROPIC_MODELS.to_string(),
+            vec![("x-api-key", key("anthropic", key_env)?), ("anthropic-version", anthropic::VERSION.to_string())],
+        ),
+        Choice::Vertex { .. } => {
+            return Err("Vertex AI does not list its models to an API key: type the model name, e.g. gemini-2.5-flash".into())
+        }
+        Choice::Demo => return Ok(vec!["demo".into()]),
+    };
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let body = http::get(&url, &headers, 20).map_err(|e| e.to_string())?;
+    Ok(model_names(&body))
+}
+
+/// The model names in a listing: `data[].id` (OpenAI, Anthropic, most others) or
+/// `models[].name` (Ollama). Google's ids come as `models/gemini-…`; the prefix is dropped,
+/// because the chat endpoint takes the bare name.
+fn model_names(body: &serde_json::Value) -> Vec<String> {
+    let items = body.get("data").or_else(|| body.get("models")).and_then(|v| v.as_array());
+    let mut names: Vec<String> = items
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("id").or_else(|| m.get("name")).and_then(|v| v.as_str()))
+        .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+        .filter(|id| !id.is_empty() && !NOT_CHAT.iter().any(|w| id.to_ascii_lowercase().contains(w)))
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(1000);
+    names
+}
+
 /// Whether a provider has the key it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyStatus {
@@ -358,6 +422,31 @@ pub(crate) mod http {
         timeout_secs: u64,
     ) -> Result<Value, ModelError> {
         post_with(url, headers, body, timeout_secs, std::thread::sleep)
+    }
+
+    /// A GET, under the same rules as [`post`]: no redirects (a key must not follow one), the
+    /// provider's own explanation kept on an error status. Not retried: a listing is asked for
+    /// by a person who is looking, and will ask again.
+    pub fn get(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Result<Value, ModelError> {
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .build();
+        let mut request = agent.get(url);
+        for (name, value) in headers {
+            request = request.set(name, value);
+        }
+        match request.call() {
+            Ok(response) if response.status() >= 300 => {
+                Err(ModelError::Protocol(format!("HTTP {}: the provider redirected the request; it was not followed", response.status())))
+            }
+            Ok(response) => response.into_json::<Value>().map_err(|e| ModelError::Protocol(e.to_string())),
+            Err(ureq::Error::Status(code, response)) => {
+                let detail = response.into_string().unwrap_or_default().chars().take(4000).collect::<String>();
+                Err(ModelError::Protocol(format!("HTTP {code}: {detail}")))
+            }
+            Err(e) => Err(ModelError::Unreachable(e.to_string())),
+        }
     }
 
     /// [`post`] with the sleep injectable, so the retry policy is testable without waiting.

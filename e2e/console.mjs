@@ -26,6 +26,11 @@ const fake = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
+    // A model listing (GET /models) is answered as a server would, and never advances the script.
+    if (req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ data: [{ id: "fake" }] }));
+    }
     if (req.method === "POST") fakeRequests.push(body);
     const msg = fakeStep++ % 2 === 0
       ? { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "config.py" }) } }] }
@@ -253,6 +258,13 @@ try {
   await click(".btn.primary", "Use this model");
   await sleep(1200);
   check("the model can be switched to a local server", /Model:.*lmstudio/i.test(await toasts()), await toasts());
+  await js(`location.hash = '#/settings'`);
+  await waitFor(`document.querySelector('select[aria-label="Provider"] option[value="lmstudio"]')`);
+  await js(`const s = document.querySelector('select[aria-label="Provider"]'); s.value = 'lmstudio'; s.dispatchEvent(new Event('change'));`);
+  await js(`const b = document.querySelector('input[aria-label="Server address"]'); b.value = ${JSON.stringify(fakeBase)}; b.dispatchEvent(new Event('change'));`);
+  let offered = false;
+  for (let i = 0; i < 20 && !offered; i++) { await sleep(250); offered = await js(`return [...document.querySelectorAll('#settings-models option')].some(o => o.value === 'fake')`); }
+  check("settings offers the models the server really has", offered, await text("#settings-models"));
   await click(".new-session");
   await sleep(400);
   await send("What is in config.py?");
@@ -271,6 +283,13 @@ try {
     await waitFor(`document.querySelector('select[aria-label="Provider"] option[value="cerebras"]')`);
     await js(`const s = document.querySelector('select[aria-label="Provider"]'); s.value = 'cerebras'; s.dispatchEvent(new Event('change'));`);
     await js(`document.querySelector('input[type=password]').value = 'csk-audit-test-not-a-real-key';`);
+    // A key with another provider's shape is asked about before it is stored.
+    await js(`const k = document.querySelector('input[type="password"][placeholder="Paste your API key"]'); k.value = 'sk-ant-audit-not-cerebras';`);
+    await click(".btn", "Save key");
+    await sleep(800);
+    const asked = await text(".key-ask");
+    check("a key with another provider's shape is questioned before it is stored", /looks like an Anthropic key/.test(asked) && /needs a key/.test(status()), asked);
+    await js(`const k = document.querySelector('input[type="password"][placeholder="Paste your API key"]'); k.value = 'csk-audit-test';`);
     await click(".btn", "Save key");
     await sleep(1200);
     const stored = status();

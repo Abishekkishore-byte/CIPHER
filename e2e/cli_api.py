@@ -8,6 +8,17 @@ there, models are fake HTTP servers (or the scripted demo). Writes results.json 
 import http.server, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.request, urllib.error
 from pathlib import Path
 
+
+def wipe(path):
+    """Remove a folder from an earlier run. Git marks its object files read-only, which
+    `shutil.rmtree` refuses on Windows: clear the flag and try again."""
+    import stat
+    def retry(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+    if Path(path).exists():
+        shutil.rmtree(path, onerror=retry)
+
 REPO = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get("CIPHER_E2E_DIR", REPO / "target" / "e2e")) / "cli"
 BIN = os.environ.get("CIPHER_BIN", str(REPO / "target" / "release" / "cipher.exe"))
@@ -43,7 +54,7 @@ def free_port():
 def make_project(name):
     d = ROOT / name
     if d.exists():
-        shutil.rmtree(d)
+        wipe(d)
     port = free_port()
     p = subprocess.Popen([BIN, "demo", str(d), "--no-open", "--port", str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, env=ENV)
@@ -133,7 +144,8 @@ class Fake:
 # =====================================================================================
 def basics():
     a = "cli"
-    code, out = run(["--version"]); check(a, "--version prints 0.4.0", code == 0 and "0.4.0" in out, out)
+    version = re.search(r'^version = "(.+)"', (REPO / "Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
+    code, out = run(["--version"]); check(a, f"--version prints {version}", code == 0 and version in out, out)
     code, out = run(["help"]); check(a, "help", code == 0 and "USAGE" in out, out)
     code, out = run(["tools"], cwd=str(PROJ)); check(a, "tools lists the built-in tools", code == 0 and all(t in out for t in ["read_file", "write_file", "edit_file", "run_command", "git_commit"]), out)
     code, out = run(["doctor"], cwd=str(PROJ)); check(a, "doctor runs", code in (0, 1) and len(out) > 50, out)
@@ -155,7 +167,7 @@ def basics():
     code, out = run(["--frobnicate"], cwd=str(PROJ)); check(a, "an unknown flag is refused", code != 0, out)
 
     fresh = ROOT / "fresh"
-    shutil.rmtree(fresh, ignore_errors=True); fresh.mkdir()
+    wipe(fresh); fresh.mkdir()
     (fresh / "main.py").write_text("print('hi')\n")
     code, out = run(["init"], cwd=str(fresh))
     check(a, "init writes .cipher/config.yaml", code == 0 and (fresh / ".cipher" / "config.yaml").exists(), out)
@@ -307,7 +319,9 @@ def fake_models():
     check(a, "custom endpoint: no secret in any request on the wire", not leaked(wire, S), leaked(wire, S))
     check(a, "custom endpoint: the tool result reached the model as references", "CREDENTIAL_01" in wire, wire[-300:])
     f.close()
-    code, out = run(["--model", "custom:fake", "--base-url", "http://127.0.0.1:9/v1", "--no-connections", "--yes", "hi"], cwd=str(PROJ))
+    # Shut the credential store out: a custom-endpoint key the owner stored must not change this.
+    code, out = run(["--model", "custom:fake", "--base-url", "http://127.0.0.1:9/v1", "--no-connections", "--yes", "hi"], cwd=str(PROJ),
+                    env={**ENV, "CIPHER_NO_CREDENTIAL_STORE": "1"})
     check(a, "custom endpoint without a key: a clear message", code != 0 and re.search(r"key", out, re.I), out[-300:])
     # 2. A provider that rejects native tools: prompted tool calls instead.
     f = Fake("openai", [{"text": "Let me look.\n<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"config.py\"}}</tool_call>"}, {"text": "done"}], reject_tools=True)
@@ -321,6 +335,11 @@ def fake_models():
     code, out = run(["--model", "lmstudio:fake", "--base-url", f"http://127.0.0.1:{f.port}/v1", "--no-connections", "--yes", "What is in config.py?"], cwd=str(PROJ))
     check(a, "a local OpenAI-compatible server (LM Studio preset) runs", code == 0 and len(f.requests) >= 2, out[-400:])
     LOCAL_WIRE.append("\n".join(f.requests))
+    f.close()
+    # 3b. What a key can use: the provider's own list, over the same wire.
+    f = Fake("openai")
+    code, out = run(["models", "available", "--model", "lmstudio:x", "--base-url", f"http://127.0.0.1:{f.port}/v1"])
+    check(a, "models available: lists what the server offers", code == 0 and "lmstudio:fake" in out, out[-300:])
     f.close()
     # 4. Ollama's own API.
     f = Fake("ollama", [{"calls": [("read_file", {"path": "config.py"})]}, {"text": "ok"}])
@@ -443,14 +462,14 @@ def scaffold():
     d, out = make_project("demo-again")
     check(a, "creates a sample project and starts the console", (d / "config.py").exists() and (d / ".env").exists() and "sign in" in out, out[-400:])
     other = ROOT / "not-empty"
-    shutil.rmtree(other, ignore_errors=True); other.mkdir(); (other / "keep.txt").write_text("mine")
+    wipe(other); other.mkdir(); (other / "keep.txt").write_text("mine")
     code, out = run(["demo", str(other), "--no-open"], timeout=20)
     check(a, "refuses to write into a folder that holds other things", code != 0 and (other / "keep.txt").read_text() == "mine" and not (other / "config.py").exists(), out[-300:])
 
 
 if __name__ == "__main__":
     ROOT.mkdir(parents=True, exist_ok=True)
-    shutil.rmtree(ROOT / "home", ignore_errors=True)
+    wipe(ROOT / "home")
     DOCTOR, BENCH, POISON, LOCAL_WIRE, MCP_LEAK, NOTES = [], [], [], [], [], []
     PROJ, made = make_project("proj")
     check("cipher demo", "scaffold the audit project", (PROJ / "config.py").exists(), made[-300:])

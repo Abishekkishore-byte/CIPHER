@@ -1,38 +1,37 @@
-# CIPHER — Status (2026-12-01, v0.4.0 + flagship round 1: self-protection, pinning, Rule of Two)
+# CIPHER — Status (2026-12-10, v0.5.0: black and white, API keys first)
 
 What is real, what is not, and what was not verified.
 
 ## Test results
 
-`cargo test --workspace --exclude cipher-desktop`: **457 passed, 0 failed** (2026-12-01, after
-flagship round 1; the desktop shell's 5 tests were untouched by it). Before round 1: 434 with
-the desktop (2026-11-13). The end-to-end suites in `e2e/` drive the shipped binaries on top of that;
-see AUDIT.md.
+`cargo test --workspace`: **499 passed, 0 failed** (2026-12-10, v0.5.0, the desktop shell
+included). Before: 457 without the desktop (2026-12-01). The end-to-end suites in `e2e/` drive
+the shipped binaries on top of that; see AUDIT.md.
 
 | suite | tests |
 |---|---|
-| cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts) | 113 |
-| core `agent_loop` (scripted model; progress observer, cancel) | 15 |
+| cipher-core unit (incl. rights, passport policy, necessity, intent lock and spec, receipts, provider errors explained) | 139 |
+| core `agent_loop` (scripted model; progress observer, cancel) | 17 |
 | core `boundary`, `proof`, `semantic` | 15 |
 | core `detection` (benchmark floors) | 4 |
+| core `leaks` (every part of a request, every disguise) | 6 |
 | core `rights` (blueprint §34 payment lifecycle through the agent loop) | 7 |
-| cipher-tools unit (incl. real git repos, real process timeouts) | 58 |
+| cipher-tools unit (incl. real git repos, real process timeouts) | 65 |
 | tools `end_to_end` (real files, real tools) | 10 |
 | tools `crew` (planner + scoped workers, built-in and project roles, sealed intent) | 5 |
-| cipher-model unit (incl. the demo model, presets, prompted tool calls) | 58 |
-| model `wire` (real HTTP to a local stand-in server) | 5 |
-| cipher-mcp unit (incl. connections and presets) | 12 |
-| mcp `gateway` (a real MCP server process over stdio) | 15 |
+| cipher-model unit (incl. the demo model, presets, prompted tool calls, key shapes) | 63 |
+| model `wire` (real HTTP to a local stand-in server; model listings, no redirect followed) | 13 |
+| cipher-mcp unit (incl. connections and presets) | 16 |
+| mcp `gateway` (a real MCP server process over stdio) | 16 |
 | mcp `http` (Streamable HTTP against an in-process server) | 2 |
 | cipher-store unit (sealing, tamper, expiry, removal, key wrapping, trails + receipts) | 29 |
-| store `resume` (a session across a simulated restart; a revocation surviving one) | 2 |
+| store `resume` (a session across a simulated restart; a revocation surviving one) | 5 |
 | cipher-api unit | 6 |
 | api `http` (a real listener, real client, raw TCP; intents, passports, revocation; the console: origin, sign-in, live runs, approvals, permission modes, mid-turn history, reveal, playground, trails, resume and saved-session titles, files, changes, models, apps) | 34 |
-| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project and its git repository, permission modes) | 39 |
-| cipher-desktop unit | 5 |
+| cipher-cli unit (config merge, init, report, mcp, sessions, key policy, roles, intent, rights, demo project and its git repository, permission modes, key hints) | 41 |
+| cipher-desktop unit (incl. what is kept about a check never carrying a key) | 6 |
 
-`cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean. `cargo test -p cipher-desktop`
-(not a default member): 2 passed.
+`cargo check -p cipher-wasm --target wasm32-unknown-unknown`: clean.
 
 ## Master build directive — progress ledger (started 2026-12-04)
 
@@ -49,7 +48,12 @@ Each item is marked as the directive requires: **verified** (exercised end to en
 | AI | A real model driving the agent end to end | **not verified** | needs a working key; `cipher models connect openrouter` then a real task |
 | Coding | Checkpoints and undo/redo for every file write and edit; journal sealed with the session; undo refuses to overwrite a file changed since | verified | unit tests; resume test across a simulated restart; live CLI (`cipher checkpoints/undo/redo`) and console (*Undo* in Changes) on a demo project, real key preserved |
 | Coding | Shell-command changes undoable | not done | by design for now: git and the sandbox bound those |
-| UX | Desktop first run: "Connect your free model provider", real check before opening a folder, demo only as a labelled tour | verified | debug app driven over CDP with a scratch profile |
+| UX | Desktop first run (0.5.0): opens on **API keys**; a key is tested when saved; a project opens only after a fresh answer; the scripted demo is not offered anywhere in the app | verified | release app driven over CDP (`e2e/desktop.mjs`, 24/24); the shell in both themes with a stand-in for IPC |
+| UX | Black and white across the app, the console and the website; states by shape, not hue | verified | 26 console views, the shell and the site reviewed light, dark and at phone width |
+| AI | A key pasted under the wrong provider is recognised (`sk-ant-`, `sk-or-`, `sk-proj-`, `gsk_`, `csk-`, `AIza`) and the owner is asked before it is stored | verified | unit tests; app over IPC; console in Edge; the terminal prints a note |
+| AI | The models a key can use, from the provider itself (`cipher models available`, the app's and console's model fields); never redirected with the key | verified | wire tests against stand-ins (OpenAI-style, Ollama, a refusal, a redirect); `e2e/cli_api.py`; console; **against real Google: refused for this key, explained** |
+| AI | Google key refusals say what to do (`API_KEY_SERVICE_BLOCKED`, `SERVICE_DISABLED`, `API_KEY_INVALID`) | verified | unit tests; **real Google 403 for the owner's stored key, for a completion and a listing** |
+| UX | The app remembers each provider's last real check (no key kept; error text scrubbed) and still asks again before opening a project | partly verified | unit test of the scrubbing; the shell with a stand-in; not yet exercised in the release app with a working key |
 | UX | Failed turns explain themselves in the conversation | verified | console against a stand-in that refuses keys |
 | Privacy | Final outbound guard inspects every part of a request (system, messages, tool-call arguments, tool definitions) and every disguise: invisible-character splits, full-width letters, JSON/percent/hex spellings, base64 alone or inside a larger blob, over-percent-encoding | verified | `core/tests/leaks.rs` (6 tests, mutation-checked: weakening detection makes them fail; the suite found the over-encoding gap, now fixed) and a socket-level test in `model/tests/wire.rs` |
 | Privacy | Output protection replaces disguised copies of known values with a reference, each vaulted as its exact text so a write-back restores the same bytes | verified | same suite: a run with every disguise continues safely instead of stopping |

@@ -250,6 +250,26 @@ fn http_status(e: &str) -> Option<(u16, String)> {
     Some((code, said))
 }
 
+/// The fix for a Google key refusal, from the reason Google gives. Google AI Studio (the
+/// `gemini` provider) and Google Cloud (Vertex AI) both issue keys that look alike and refuse
+/// each other's, which is the commonest way a fresh key fails.
+fn google_key_fix(said: &str) -> Option<&'static str> {
+    if said.contains("API_KEY_SERVICE_BLOCKED") {
+        Some("the provider refused the API key: this Google key is not allowed to call this API. Google AI \
+              Studio and Google Cloud keys are not interchangeable: a key from aistudio.google.com goes \
+              under Google Gemini, one from the Cloud console under Google Vertex AI \
+              (`cipher models set-key vertex`). Or allow this API in the key's restrictions")
+    } else if said.contains("SERVICE_DISABLED") {
+        Some("the provider refused the API key: the API is not enabled in this key's Google Cloud project. \
+              Enable it in the Cloud console, or make a key at aistudio.google.com/apikey")
+    } else if said.contains("API_KEY_INVALID") {
+        Some("the provider refused the API key: Google says it is not a valid key. Copy it again, or make \
+              a new one")
+    } else {
+        None
+    }
+}
+
 /// What an HTTP status from a model provider means for the person reading it.
 fn explain_http(code: u16, said: &str) -> String {
     let what = match code {
@@ -261,6 +281,11 @@ fn explain_http(code: u16, said: &str) -> String {
         400 => "the provider rejected the request",
         500..=599 => "the provider had an error of its own: try again shortly",
         _ => "the provider returned an error",
+    };
+    // Google names exactly why it refused a key, and each reason has one fix.
+    let what = match (code, google_key_fix(said)) {
+        (400 | 401 | 403, Some(fix)) => fix,
+        _ => what,
     };
     if said.is_empty() {
         format!("{what} (HTTP {code})")
@@ -384,6 +409,22 @@ mod http_error_tests {
         assert!(shown.starts_with("the provider refused the API key"), "{shown}");
         assert!(shown.contains("Requests to this API are blocked. (API_KEY_SERVICE_BLOCKED)"), "{shown}");
         assert!(!shown.contains("could not read"), "{shown}");
+    }
+
+    #[test]
+    fn a_google_key_refusal_says_which_service_the_key_belongs_to() {
+        let blocked = r#"HTTP 403: [{"error": {"code": 403, "message": "Requests to this API are blocked.", "details": [{"reason": "API_KEY_SERVICE_BLOCKED"}]}}]"#;
+        let shown = ModelError::Protocol(blocked.into()).to_string();
+        assert!(shown.contains("aistudio.google.com") && shown.contains("Vertex AI"), "{shown}");
+        assert!(shown.contains("(HTTP 403)") && shown.contains("(API_KEY_SERVICE_BLOCKED)"), "{shown}");
+        // An invalid Google key comes back as a 400, but it is still a refused key, not a bad request.
+        let invalid = r#"HTTP 400: [{"error": {"code": 400, "message": "API key not valid.", "details": [{"reason": "API_KEY_INVALID"}]}}]"#;
+        let shown = ModelError::Protocol(invalid.into()).to_string();
+        assert!(shown.starts_with("the provider refused the API key: Google says it is not a valid key"), "{shown}");
+        let disabled = r#"HTTP 403: {"error": {"code": 403, "message": "API has not been used", "details": [{"reason": "SERVICE_DISABLED"}]}}"#;
+        assert!(ModelError::Protocol(disabled.into()).to_string().contains("not enabled in this key's Google Cloud project"));
+        // Any other 400 is still just a rejected request.
+        assert!(ModelError::Protocol(r#"HTTP 400: {"error": {"message": "bad field"}}"#.into()).to_string().contains("rejected the request"));
     }
 
     #[test]

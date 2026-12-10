@@ -375,6 +375,9 @@
     return files.map((f) => [score(f), f]).filter(([s]) => s < 3).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || a[1].localeCompare(b[1])).map(([, f]) => f);
   }
   const isDemo = () => !!(S.project && /^demo/.test((S.models && S.models.current) || S.project.model));
+  // A console started on the scripted stand-in (`cipher demo`) may switch back to it; one started
+  // on a real model — always, from the app — is never offered it.
+  const demoSession = () => !!(S.project && /^demo/.test(S.project.model || ""));
   const totals = () => S.sessions.reduce((t, s) => {
     const p = s.privacy || {};
     for (const k of ["protected", "raw_values_exposed", "minimized", "refusals", "blocked", "injections_blocked", "rehydrations", "capabilities_issued"]) t[k] = (t[k] || 0) + (p[k] || 0);
@@ -826,7 +829,7 @@
     clear(pop);
     const providers = Array.isArray(S.models.providers) ? S.models.providers : [];
     const now = String(S.models.current || "").split(/[:/]/)[0];
-    for (const [g, label] of [["local", "On this computer"], ["free_tier", "Cloud, free tier"], ["paid", "Cloud, paid"], ["demo", "No AI"]]) {
+    for (const [g, label] of [["local", "On this computer"], ["free_tier", "Cloud, free tier"], ["paid", "Cloud, paid"], ["demo", "No AI"]].filter(([g]) => g !== "demo" || demoSession())) {
       const list = providers.filter((p) => p.group === g && p.id !== "custom");
       if (!list.length) continue;
       pop.append(h("div", { class: "grp" }, label));
@@ -1511,15 +1514,27 @@
     const M = S.models;
     const providers = M && Array.isArray(M.providers) ? M.providers : [];
     const pick = h("select", { class: "input", "aria-label": "Provider" });
-    for (const [g, label] of [["local", "On this computer: nothing leaves it"], ["free_tier", "Cloud with a free tier: sees references only"], ["paid", "Cloud: sees references only"], ["demo", "No AI"]]) {
+    for (const [g, label] of [["local", "On this computer: nothing leaves it"], ["free_tier", "Cloud with a free tier: sees references only"], ["paid", "Cloud: sees references only"], ["demo", "No AI"]].filter(([g]) => g !== "demo" || demoSession())) {
       pick.append(h("optgroup", { label }, providers.filter((p) => p.group === g).map((p) => h("option", { value: p.id, disabled: p.allowed ? null : true }, p.label + (p.key === "missing" ? " (needs a key)" : "")))));
     }
     const current = M ? String(M.current).split(/[:/]/)[0] : "";
     const preset = (id) => providers.find((p) => p.id === id);
-    const name = h("input", { class: "input", spellcheck: "false", "aria-label": "Model name" });
+    const name = h("input", { class: "input", spellcheck: "false", "aria-label": "Model name", list: "settings-models" });
+    const names = h("datalist", { id: "settings-models" });
+    const namesNote = h("p", { class: "muted small" });
+    // The models the provider really offers this key, so a name is picked rather than recalled.
+    const offer = async (p) => {
+      clear(names); namesNote.textContent = "";
+      if (!p || p.id === "demo" || p.key === "missing" || p.allowed === false) return;
+      const at = baseRow.hidden ? "" : base.value.trim();
+      const r = await attempt(() => api("POST", "/models/list", at ? { spec: p.id, base: at } : { spec: p.id }));
+      if (pick.value !== p.id || !r || !Array.isArray(r.models)) return;
+      names.append(...r.models.map((m) => h("option", { value: m })));
+      if (r.models.length) namesNote.textContent = `${r.models.length} model${r.models.length === 1 ? "" : "s"} from ${p.label} — start typing to pick one`;
+    };
     const base = h("input", { class: "input", spellcheck: "false", placeholder: "https://your-endpoint/v1", "aria-label": "Server address" });
     const baseRow = h("label", { class: "field" }, "Server address", base);
-    const nameRow = h("label", { class: "field" }, "Model name", name);
+    const nameRow = h("label", { class: "field" }, "Model name", name, names, namesNote);
     const keyBox = h("div", { class: "stack" });
     const note = h("p", { class: "muted small" });
     const show = () => {
@@ -1531,24 +1546,43 @@
       base.value = p.base || "";
       baseRow.hidden = !(p.group === "local" && p.id !== "ollama") && p.id !== "custom";
       note.textContent = p.note;
+      offer(p);
       clear(keyBox);
       if (p.key === "missing") {
         const k = h("input", { class: "input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "Paste your API key" });
+        const ask = h("div", { class: "notice warn key-ask", hidden: true });
+        const store = async (target) => {
+          if (await attempt(() => api("POST", "/models/key", { provider: target.id, key: k.value }))) {
+            toast(`Key stored for ${target.label}. Checking it…`);
+            await loadModels(); renderMain();
+            // A stored key is not a working one: prove it with one real answer.
+            const r = await testModel(target.default_model ? `${target.id}:${target.default_model}` : target.id);
+            S.modelTest = r; if (S.view === "settings") renderMain();
+          }
+        };
         keyBox.append(h("label", { class: "field" }, "API key", h("div", { class: "row" }, h("span", { class: "grow" }, k),
           h("button", { type: "button", class: "btn", onclick: async () => {
-            if (await attempt(() => api("POST", "/models/key", { provider: p.id, key: k.value }))) {
-              toast(`Key stored for ${p.label}. Checking it…`);
-              await loadModels(); renderMain();
-              // A stored key is not a working one: prove it with one real answer.
-              const r = await testModel(`${p.id}:${p.default_model}`);
-              S.modelTest = r; if (S.view === "settings") renderMain();
+            // A key with another provider's shape is asked about before it is stored.
+            const hint = await attempt(() => api("POST", "/models/key/hint", { provider: p.id, key: k.value }));
+            const other = hint && hint.suggest;
+            if (other && other.provider && !k.dataset.anyway) {
+              clear(ask);
+              const an = (name) => (/^([AEIOU]|LM\b)/i.test(name) ? "an " : "a ") + name;
+              ask.append(h("span", {}, `This looks like ${an(other.label)} key, not ${an(p.label)} one.`),
+                h("button", { type: "button", class: "btn primary", onclick: () => store(preset(other.provider) || { id: other.provider, label: other.label, default_model: "" }) }, `Save under ${other.label}`),
+                h("button", { type: "button", class: "btn", onclick: () => { k.dataset.anyway = "1"; store(p); } }, `Keep it under ${p.label}`));
+              ask.hidden = false;
+              return;
             }
+            store(p);
           } }, "Save key"))),
+          ask,
           h("p", { class: "muted small" }, "Stored in Windows Credential Manager, never in a file.", p.get ? " Get one at " + p.get : ""));
       } else if (p.key) keyBox.append(h("div", {}, h("span", { class: "pill ok" }, icon("check"), p.key === "environment" ? "key found in the environment" : "key stored in Windows Credential Manager")));
     };
     pick.addEventListener("change", show);
-    if (providers.length) { pick.value = (providers.find((p) => p.id === current) || providers.find((p) => p.id === "demo") || providers[0]).id; show(); }
+    base.addEventListener("change", () => offer(preset(pick.value)));
+    if (providers.length) { pick.value = (providers.find((p) => p.id === current) || providers.find((p) => p.allowed !== false && p.key !== "missing" && p.id !== "demo") || providers[0]).id; show(); }
     const themeSel = h("select", { class: "input", "aria-label": "Theme", onchange: (e) => { document.documentElement.dataset.theme = e.target.value; local("cipher.theme", e.target.value); renderSideFoot(); } },
       [["light", "Light"], ["dark", "Dark"]].map(([v, l]) => h("option", { value: v, selected: (isDark() ? "dark" : "light") === v ? true : null }, l)));
     const modeSel = h("select", { class: "input", "aria-label": "Permission mode", onchange: (e) => { setMode(e.target.value); renderMain(); } },

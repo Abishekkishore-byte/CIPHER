@@ -1,4 +1,74 @@
-# Functional audit — 2026-11-13
+# Functional audit — 2026-12-11 (v0.5.0)
+
+Every suite run against the release build in `dist/` (`CIPHER_0.5.0_x64-setup.exe`, sha256
+`45a4785b…7d12`; the zip `9c8540c9…9810`), after the fixes listed below. Run again with the
+suites in `e2e/` (see `e2e/README.md`).
+
+## Result
+
+| what | how | checks | result |
+|---|---|---|---|
+| Rust tests, every crate, the desktop shell included | `cargo test --workspace` | 499 | all pass |
+| CLI and HTTP API: every command, permission modes, sessions, trails, keys, connected apps, `cipher serve`, the wire formats against fake servers (every request searched for the project's secrets), **`cipher models available`** | `python -I e2e/cli_api.py` | 114 | all pass |
+| Web console, every feature, checked against the files on disk; **the key question before saving, the model list from the provider** | `node e2e/console.mjs` | 53 | all pass |
+| Desktop app: **opens on API keys, no demo offered, a key under the wrong provider recognised over IPC**, opening a project, the console in the window, the IPC boundary (seven commands, the two new ones included, refused to the console), one instance, no orphaned engine, reopening | `node e2e/desktop.mjs` | 24 | all pass |
+| Package: checksums, contents, the engine with a bare PATH, no machine paths in any binary | `e2e/package.ps1` | 12 | all pass |
+| Every console view and state, light, dark and phone width | `node e2e/screenshots.mjs` | 26 views | rendered and reviewed |
+| The desktop shell in both themes, every state (no key, stored, connected, refused, a key under the wrong provider, the model list, keyboard navigation) | the real `ui/` files with a stand-in for IPC, in a browser | by hand | reviewed |
+| The landing page, dark and light, desktop and phone (no horizontal overflow at 390 px), with and without motion | a local server | by hand | reviewed |
+| **A real provider**: the owner's stored Google key against Google's API, for a completion and for a model listing | `cipher models test gemini`, `cipher models available gemini` | 2 | refused by Google (`API_KEY_SERVICE_BLOCKED`), and both now say what to do about it |
+
+## Defects found and fixed
+
+| # | what was wrong | why it mattered | fixed |
+|---|---|---|---|
+| 1 | With no project open, *File → Open Project…* fell back to the scripted demo model. | A project could open on a model with no AI behind it, silently. | the provider used last, else Ollama when running, else OpenRouter — and it says so if that does not answer |
+| 2 | The scripted demo was offered in the app: a first-screen card, *File → Open the Demo Project*, *Model → Demo*, and the console's model lists. | The owner wants working mode from the first minute. | removed from the app; the console lists it only in a session started with `cipher demo` |
+| 3 | A key pasted under the wrong provider was stored, then failed with a generic refusal. | The commonest first-run failure, and the one the owner hit: a Google Cloud key filed under Gemini. | the key's shape is checked first — "This looks like an Anthropic key, not an OpenAI one" — in the app, the console and the terminal |
+| 4 | Google's `API_KEY_SERVICE_BLOCKED` was explained as "wrong, expired, or not allowed". | True, but no help: the fix is almost always that AI Studio and Cloud keys are not interchangeable. | each Google reason (`…SERVICE_BLOCKED`, `SERVICE_DISABLED`, `API_KEY_INVALID`) says what to do; verified against Google |
+| 5 | Model names were typed from memory. | Providers rename and retire models; a stale default fails at the first request. | the model field lists what the provider reports for this key (`cipher models available`); a listing never follows a redirect with the key |
+| 6 | After a restart the app forgot which keys had answered. | Every provider looked equally untested. | the last real check is kept (never a key; error text scrubbed of anything key-shaped), shown as "checked 2 h ago"; opening a project still needs a fresh answer |
+| 7 | An error raised on one view of the old welcome page appeared inside another, hidden one. | Failures could be invisible. | one notice area above every view |
+| 8 | The console's settings fell back to the demo when the current provider was not in the list. | Same as 2. | falls back to the first ready provider |
+| 9 | The landing page's social card cut its own text off ("…for a tool you approved   ed"). | Every shared link showed it. | redrawn, black and white |
+| 10 | QUICKSTART.md (shipped inside the installer) named the 0.3.0 installer and a welcome screen two versions old; the README and the download page told people to press *Try the demo*. | The first document a new owner opens was wrong. | rewritten for the keys-first app |
+| 11 | `e2e/cli_api.py` could not run twice: git's read-only object files stopped its clean-up. | The suite only worked on a fresh checkout. | clean-up clears the read-only flag |
+| 12 | The console suite's stand-in server answered `GET /models` with a chat reply, and each such request shifted its scripted replies. | A listing would have quietly reordered the conversation under test. | it answers listings as a server would, outside the script |
+
+Found while making the black-and-white versions and fixed before release, so not counted above: a
+doubled border on warning pills, a legend whose four swatches became identical without colour,
+a refusal reason struck through so it was hard to read, and "a Anthropic" in the new question.
+
+## Behaviour worth knowing
+
+- **Black and white is the design, not a theme.** States are told apart by shape: filled (ok),
+  half or dashed (warning), inverted (refused, failed), hatched (blocked), boxed (a reference).
+- **A remembered check is shown, never trusted.** The keys screen says "connected · checked 2 h
+  ago"; *Choose a folder* asks the model again before anything opens.
+- **The key question is a hint, not a gate.** "Keep it under …" stores it where the owner said.
+  Custom endpoints are never questioned: a proxy may take another provider's keys.
+- **Panels wait for the turn.** While an approval is pending, the console's Values and Audit
+  panels load once it is answered — reads wait for the turn, by design.
+- **8 GB machines:** `cargo test --workspace` at full parallelism stalls in the linker (six
+  debug links at once exhausted memory here); `-j 2` runs it cleanly. Desktop and installer builds
+  need a path without spaces: see the build note in the repo's scripts.
+
+## Not tested, and why
+
+- **A real model driving CIPHER end to end.** The only key on this machine (Google) is refused
+  by Google for this API. Every wire format was driven against stand-ins, every request searched
+  for secrets. One working free-tier key — Gemini from aistudio.google.com, Groq or OpenRouter —
+  closes this.
+- **Secret detection's seven known misses** (webhook URLs, `curl -u`, `sshpass -p`, `redis-cli -a`,
+  a Vault token, a Java setter): they come from the held-out benchmark set, which is never tuned
+  against; fixing them by name would make the reported recall meaningless.
+- **The Windows resource merge warning** at link time (".rsrc merge failure: multiple
+  non-default manifests"): 0.4.0 shipped with the same; the app runs and passes its suite.
+- **Other machines**, high DPI, no WebView2, macOS and Linux (no builds are provided for those).
+
+---
+
+# Earlier audit — 2026-11-13 (v0.4.0)
 
 v0.4.0, every function and capability, each one exercised against the shipped binaries. Run
 again with the suites in `e2e/` (see `e2e/README.md`).

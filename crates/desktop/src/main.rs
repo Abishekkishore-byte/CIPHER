@@ -57,6 +57,24 @@ fn has_key(p: &presets::Preset) -> bool {
     p.key_env.map_or(true, |env| keys::status(p.id, Some(env)).is_some())
 }
 
+/// The provider to use when the owner has not chosen one for this action: the one they used
+/// last, else Ollama when it is running here, else OpenRouter's free router. Never the scripted
+/// demo — a project opened from the app works with a real model, and one that does not answer
+/// says so before anything opens.
+fn default_provider_from(prefs: &Prefs, ollama: bool) -> String {
+    match prefs.provider.as_deref() {
+        Some(p) if p != "demo" => p.to_string(),
+        _ if ollama => "ollama".into(),
+        _ => "openrouter".into(),
+    }
+}
+
+fn default_provider(app: &AppHandle) -> String {
+    let st = app.state::<AppState>();
+    let prefs = st.prefs.lock().unwrap();
+    default_provider_from(&prefs, ollama_running())
+}
+
 // ---- preferences ------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -86,6 +104,53 @@ struct Prefs {
     provider: Option<String>,
     #[serde(default)]
     picks: BTreeMap<String, Pick>,
+    /// The last real check of each provider, so the keys screen can say which ones answered
+    /// after a restart. Never a key: whether it answered, which model, when, and why not.
+    #[serde(default)]
+    checks: BTreeMap<String, Check>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Check {
+    ok: bool,
+    /// Seconds since the Unix epoch.
+    at: u64,
+    /// The model spec and address that were checked.
+    model: String,
+    #[serde(default)]
+    base: Option<String>,
+    /// What the model answered, or why it did not — scrubbed of anything key-shaped.
+    text: String,
+}
+
+/// Provider errors sometimes quote part of the key back ("Incorrect API key provided: sk-…").
+/// Before such text is kept on disk, any long unbroken run of key characters is cut out.
+fn scrub(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        // Real keys run from about 32 characters up; model names stay well under 24.
+        if run.chars().count() >= 24 {
+            out.push('…');
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '*' {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out.chars().take(600).collect()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn prefs_path() -> Option<PathBuf> {
@@ -108,14 +173,6 @@ fn save_prefs(prefs: &Prefs) {
             let _ = std::fs::write(p, text);
         }
     }
-}
-
-fn demo_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("cipher-demo")
 }
 
 fn ollama_running() -> bool {
@@ -462,7 +519,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
             };
             json!({
                 "id": p.id, "label": p.label, "group": p.group, "note": p.note, "get": p.get,
-                "model": model, "base": base,
+                "model": model, "base": base, "check": prefs.checks.get(p.id),
                 // Where the owner may type a server address: local servers and custom endpoints.
                 "edit_base": p.wire == presets::Wire::OpenAi && (p.group == Group::Local || p.id == "custom"),
                 "key": key, "key_env": p.key_env, "running": running,
@@ -499,22 +556,14 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
     };
     json!({
         "version": VERSION,
-        "demo_path": demo_dir().to_string_lossy(),
         // A real model by default: Ollama when it is actually running here, otherwise
         // OpenRouter's free router. The scripted demo is never the default.
-        "default_model": prefs.provider.clone().unwrap_or_else(|| if ollama { "ollama".into() } else { "openrouter".into() }),
+        "default_model": default_provider_from(&prefs, ollama),
         "models": models,
         "recent": recent,
         "error": st.error.lock().unwrap().take(),
         "reopen": reopen,
     })
-}
-
-#[tauri::command]
-async fn open_demo(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open(&app, demo_dir(), "demo".into(), None, true, false))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -555,11 +604,21 @@ fn save_key(app: AppHandle, provider: String, key: String) -> Result<(), String>
     Ok(())
 }
 
+/// The provider a pasted key looks like it belongs to, when that is not `provider`. The page
+/// asks before saving, so a Google key does not end up filed under OpenAI by a slip.
+#[tauri::command]
+fn key_hint(provider: String, key: String) -> Option<Value> {
+    let other = keys::belongs_elsewhere(&provider, &key).and_then(presets::preset)?;
+    Some(json!({"provider": other.id, "label": other.label}))
+}
+
 /// Ask the chosen model one fixed question: "connected" means it answered. Nothing from any
 /// project is sent; the key never comes back to the page.
 #[tauri::command]
-async fn test_model(model: String, base: Option<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Result<Value, String> {
+    let spec = model.clone();
+    let checked_base = base.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
         if choice == cipher_model::Choice::Demo {
             return Err("the demo is scripted, with no AI behind it: there is no model to connect".to_string());
@@ -567,6 +626,31 @@ async fn test_model(model: String, base: Option<String>) -> Result<Value, String
         let health = cipher_model::health_check(&choice)?;
         Ok(json!({"model": choice.spec(), "reply": health.reply, "millis": health.millis as u64,
                   "on_device": choice.stays_on_device()}))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // Remember the outcome, so the keys screen still knows after a restart.
+    let provider = provider_of(&spec).to_string();
+    if presets::preset(&provider).is_some_and(|p| p.group != Group::Demo) {
+        let text = match &result {
+            Ok(v) => format!("answered in {} ms", v["millis"].as_u64().unwrap_or(0)),
+            Err(e) => scrub(e),
+        };
+        let st = app.state::<AppState>();
+        let mut prefs = st.prefs.lock().unwrap();
+        prefs.checks.insert(provider, Check { ok: result.is_ok(), at: now_secs(), model: spec, base: checked_base, text });
+        save_prefs(&prefs);
+    }
+    result
+}
+
+/// The models a provider offers to the stored key, asked of the provider: the list that is
+/// true today, rather than a name typed from memory.
+#[tauri::command]
+async fn list_models(model: String, base: Option<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
+        cipher_model::list_models(&choice)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -670,7 +754,6 @@ fn connection_remove(name: String) -> Result<(), String> {
 fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
     let file = SubmenuBuilder::new(app, "File")
         .item(&MenuItemBuilder::with_id("open", "Open Project…").accelerator("CmdOrCtrl+O").build(app)?)
-        .item(&MenuItemBuilder::with_id("demo", "Open the Demo Project").build(app)?)
         .item(&MenuItemBuilder::with_id("reveal", "Show Project in Explorer").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("close", "Close Project").accelerator("CmdOrCtrl+W").build(app)?)
@@ -683,7 +766,7 @@ fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
     let current = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| e.model.clone());
     let picks = app.state::<AppState>().prefs.lock().unwrap().picks.clone();
     let mut last_group = None;
-    for p in presets::PRESETS {
+    for p in presets::PRESETS.iter().filter(|p| p.group != Group::Demo) {
         if last_group.is_some() && last_group != Some(p.group) {
             model = model.separator();
         }
@@ -691,7 +774,7 @@ fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
         // A custom endpoint is usable once it has an address and a key.
         let available = has_key(p) && (p.id != "custom" || picks.get("custom").is_some_and(|k| k.base.is_some()));
         let text = match (available, p.group) {
-            (false, _) => format!("{}  (add a key on the welcome screen)", p.label),
+            (false, _) => format!("{}  (add a key under API keys)", p.label),
             (true, Group::Local) => format!("{}  — on this device", p.label),
             _ => p.label.to_string(),
         };
@@ -724,10 +807,9 @@ fn on_menu(app: &AppHandle, id: &str) {
         "open" => in_background(app, |app| {
             let Some(path) = choose_folder() else { return Ok(()) };
             let current = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| (e.model.clone(), e.base.clone()));
-            let (model, base) = current.unwrap_or_else(|| (if ollama_running() { "ollama".into() } else { "demo".into() }, None));
+            let (model, base) = current.unwrap_or_else(|| (default_provider(app), None));
             open(app, path, model, base, false, true)
         }),
-        "demo" => in_background(app, |app| open(app, demo_dir(), "demo".into(), None, true, false)),
         "reveal" => {
             if let Some(engine) = state.engine.lock().unwrap().as_ref() {
                 let _ = Command::new("explorer").arg(&engine.project).spawn();
@@ -814,7 +896,7 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, open_demo, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
+        .invoke_handler(tauri::generate_handler![state, key_hint, list_models, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
             connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;
@@ -876,6 +958,17 @@ mod tests {
         assert_eq!(model_label("ollama"), "Ollama");
         assert_eq!(provider_of("openrouter:meta-llama/x:free"), "openrouter");
         assert_eq!(provider_of("local:llama3.1"), "ollama");
+    }
+
+    #[test]
+    fn what_is_kept_about_a_check_never_carries_a_key() {
+        let said = "the provider refused the API key (HTTP 401). It said: Incorrect API key provided: sk-proj-abcdEFGH1234ijklMNOP5678.";
+        let kept = scrub(said);
+        assert!(!kept.contains("abcdEFGH1234"), "{kept}");
+        assert!(kept.contains("Incorrect API key provided: …"), "{kept}");
+        // Ordinary words, model names and numbers survive.
+        assert_eq!(scrub("answered in 612 ms by gemini-2.5-flash"), "answered in 612 ms by gemini-2.5-flash");
+        assert_eq!(scrub("unknown model deepseek-chat-v3-0324"), "unknown model deepseek-chat-v3-0324");
     }
 
     #[test]

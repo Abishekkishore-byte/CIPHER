@@ -12,12 +12,12 @@ edits, runs commands and uses git; it never holds the key.
 engine (`landing/`, deployed with `scripts/landing.ps1 -Deploy`).
 
 **As an app:** install `CIPHER_<version>_x64-setup.exe` (per-user, no admin) and open **CIPHER**
-from the Start menu — its own window, a welcome screen with *Try the demo* and *Open a project
-folder*, native menus, no terminal. **No model or key needed to try it.** See
-[QUICKSTART.md](QUICKSTART.md).
+from the Start menu — its own window in black and white, with **API keys** (paste one, it is
+tested on the spot), **Projects** and **Connected apps**; native menus, no terminal. A free-tier
+key (Gemini, Groq, OpenRouter) is enough to start. See [QUICKSTART.md](QUICKSTART.md).
 
 ```bash
-cipher demo                  # a sample project and the console on it (scripted model, no AI)
+cipher models connect gemini # store a key (hidden prompt) and check the model answers
 cipher ui                    # the web console for this project, in your browser
 cipher                       # an interactive session in the current directory
 cipher "fix the failing test"

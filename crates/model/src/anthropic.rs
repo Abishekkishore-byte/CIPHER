@@ -10,7 +10,7 @@ use cipher_core::model::{Message, ModelError, ModelProvider, ModelRequest, Model
 use cipher_core::tool::ToolCall;
 use serde_json::{json, Value};
 
-const VERSION: &str = "2023-06-01";
+pub(crate) const VERSION: &str = "2023-06-01";
 const MAX_TOKENS: u32 = 8192;
 
 pub struct Anthropic {

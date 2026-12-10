@@ -478,3 +478,63 @@ fn vertex_over_http_never_sends_a_secret() {
     assert!(second["tools"][0]["functionDeclarations"].as_array().unwrap().len() >= 10);
     assert!(second["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains("CREDENTIAL_01"));
 }
+
+// ---- listing a provider's models ----------------------------------------------------------
+
+#[test]
+fn listing_models_asks_the_provider_with_the_key_and_keeps_only_chat_models() {
+    let server = serve(vec![json!({"data": [
+        {"id": "models/gemini-2.5-flash"}, {"id": "models/text-embedding-004"}, {"id": "models/gemini-2.5-pro"},
+        {"id": "models/imagen-4.0-generate"}, {"id": "models/gemini-2.5-flash"}
+    ]})]);
+    // A variable of its own, so this test never reads a key the owner stored for themselves.
+    std::env::set_var("CIPHER_WIRE_LIST_KEY", "AIza-listing-test-key");
+    let choice = cipher_model::Choice::OpenAi {
+        provider: "gemini".into(),
+        base: format!("{}/v1beta/openai", server.base),
+        model: "anything".into(),
+        key_env: Some("CIPHER_WIRE_LIST_KEY".into()),
+        on_device: false,
+    };
+    let names = cipher_model::list_models(&choice).unwrap();
+    assert_eq!(names, ["gemini-2.5-flash", "gemini-2.5-pro"]);
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].request_line, "GET /v1beta/openai/models HTTP/1.1");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer AIza-listing-test-key"));
+    assert!(seen[0].body.is_empty(), "a listing sends nothing but the key: {}", seen[0].raw());
+}
+
+#[test]
+fn listing_ollama_models_reads_what_is_installed() {
+    let server = serve(vec![json!({"models": [{"name": "qwen2.5-coder:7b"}, {"name": "nomic-embed-text:latest"}, {"name": "llama3.1:8b"}]})]);
+    let choice = cipher_model::Choice::Ollama { host: server.base.clone(), model: "x".into() };
+    assert_eq!(cipher_model::list_models(&choice).unwrap(), ["llama3.1:8b", "qwen2.5-coder:7b"]);
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen[0].request_line, "GET /api/tags HTTP/1.1");
+    assert!(seen[0].header("authorization").is_none());
+}
+
+#[test]
+fn a_refused_listing_is_explained_like_a_refused_completion() {
+    let blocked = json!([{"error": {"code": 403, "message": "Requests to this API are blocked.", "details": [{"reason": "API_KEY_SERVICE_BLOCKED"}]}}]).to_string();
+    let server = serve_statuses(vec![("403 Forbidden", "", blocked)]);
+    let choice = cipher_model::Choice::OpenAi {
+        provider: "lmstudio".into(), base: server.base.clone(), model: "m".into(), key_env: None, on_device: true,
+    };
+    let err = cipher_model::list_models(&choice).unwrap_err();
+    assert!(err.contains("aistudio.google.com") && err.contains("HTTP 403"), "{err}");
+}
+
+#[test]
+fn a_listing_never_follows_a_redirect_with_the_key() {
+    let server = serve_statuses(vec![("302 Found", "Location: http://127.0.0.1:9/elsewhere\r\n", String::new())]);
+    std::env::set_var("CIPHER_WIRE_REDIRECT_KEY", "sk-or-v1-redirect-test");
+    let choice = cipher_model::Choice::OpenAi {
+        provider: "openrouter".into(), base: server.base.clone(), model: "m".into(),
+        key_env: Some("CIPHER_WIRE_REDIRECT_KEY".into()), on_device: false,
+    };
+    let err = cipher_model::list_models(&choice).unwrap_err();
+    assert!(err.contains("302") || err.contains("redirect"), "{err}");
+    assert_eq!(server.seen.lock().unwrap().len(), 1, "the redirect was followed");
+}

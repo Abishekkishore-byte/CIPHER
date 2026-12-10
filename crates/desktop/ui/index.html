@@ -7,106 +7,86 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar" aria-label="Projects">
-    <div class="side-top">
-      <img class="mark" src="icon.png" alt="">
-      <div class="side-title"><b>CIPHER</b><span id="version"></span></div>
+<div class="shell">
+  <nav class="rail" aria-label="CIPHER">
+    <div class="brand">
+      <img src="icon.png" alt="">
+      <span>CIPHER</span><span class="ver" id="version"></span>
     </div>
-    <button type="button" class="new-project" id="open-side">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Open a folder
-    </button>
-    <div class="side-label">Recent projects</div>
-    <ul class="recent" id="recent"></ul>
-    <p class="side-empty" id="recent-empty">Projects you open show up here, with the model you used.</p>
-    <p class="side-foot">Everything runs on this computer. The console listens on 127.0.0.1 only, and a cloud model is only ever handed references.</p>
-  </aside>
+    <ul class="tabs" role="tablist">
+      <li><button type="button" class="tab" role="tab" data-tab="keys" aria-selected="true">API keys <span class="count" id="count-keys"></span></button></li>
+      <li><button type="button" class="tab" role="tab" data-tab="projects">Projects <span class="count" id="count-projects"></span></button></li>
+      <li><button type="button" class="tab" role="tab" data-tab="apps">Connected apps <span class="count" id="count-apps"></span></button></li>
+    </ul>
+    <p class="foot">Keys are kept in Windows Credential Manager. The console listens on 127.0.0.1 only, and a cloud model is only ever handed references.</p>
+  </nav>
 
-  <main class="main">
-    <div class="inner">
-      <header class="hero">
-        <h1>Where are we working?</h1>
-        <p>Open a project and CIPHER works in it: reads, edits, runs commands and uses your apps. Any secret it meets stays a reference the model can use but never read.</p>
+  <main class="pane">
+    <div class="notice" role="alert"><div id="error" hidden><span id="error-text"></span><button type="button" id="error-close" aria-label="Dismiss">✕</button></div></div>
+
+    <!-- API keys -->
+    <section class="view" data-view="keys">
+      <header class="head">
+        <h1>API keys</h1>
+        <p>Add a key for the model you want to work with. It is tested the moment you save it, and kept in Windows Credential Manager, never in a file. A cloud model only ever sees references, never your secrets.</p>
       </header>
+      <h2 class="section">Cloud · free tier <span class="n" id="n-free"></span></h2>
+      <div class="list" id="list-free"></div>
+      <h2 class="section">Cloud · paid <span class="n" id="n-paid"></span></h2>
+      <div class="list" id="list-paid"></div>
+      <h2 class="section">On this computer <span class="n" id="n-local"></span></h2>
+      <div class="list" id="list-local"></div>
+    </section>
 
-      <div class="notice error" id="error" role="alert" hidden></div>
+    <!-- Projects -->
+    <section class="view" data-view="projects" hidden>
+      <header class="head">
+        <h1>Projects</h1>
+        <p>Pick a model that is ready, then a folder. CIPHER opens its console on that folder and works there.</p>
+      </header>
+      <div class="box">
+        <label class="field"><span>Model</span><select id="open-provider"></select></label>
+        <label class="field" id="open-model-field"><span>Model name</span><input id="open-model" list="open-models" spellcheck="false" autocomplete="off"></label>
+        <datalist id="open-models"></datalist>
+        <p class="ready-line models-note" id="open-models-note"></p>
+        <label class="field" id="open-base-field" hidden><span>Server address</span><input id="open-base" spellcheck="false" autocomplete="off"></label>
+        <p class="ready-line" id="open-state"></p>
+        <div class="actions">
+          <label class="check"><input type="checkbox" id="open-init" checked> Keep sessions and audit trails in <code>.cipher/</code></label>
+          <button type="button" class="btn primary" id="open-pick">Choose a folder…</button>
+        </div>
+      </div>
+      <h2 class="section">Recent</h2>
+      <ul class="recent" id="recent"></ul>
+      <p class="empty" id="recent-empty" hidden>Nothing opened yet.</p>
+    </section>
 
-      <section class="card" aria-labelledby="open-title">
-        <div class="card-head">
-          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
-          <div><h2 id="open-title">Open a project folder</h2><p>Pick the model, then the folder. You can switch models later from the console.</p></div>
-        </div>
-        <fieldset class="models" id="models">
-          <legend>Model</legend>
-          <label class="field"><span>Provider</span><select id="provider"></select></label>
-          <p class="where" id="where"></p>
-          <label class="field" id="model-field"><span>Model</span><input id="model-name" spellcheck="false" autocomplete="off"></label>
-          <label class="field" id="base-field" hidden><span>Server address</span><input id="base-url" spellcheck="false" autocomplete="off"></label>
-          <div class="key" id="key-box" hidden>
-            <p class="key-have" id="key-have" hidden><span class="dot ok"></span><span id="key-have-text"></span><button type="button" class="btn small" id="key-remove">Remove</button></p>
-            <div id="key-need" hidden>
-              <div class="key-row"><input type="password" id="key-input" placeholder="Paste your API key" autocomplete="off" spellcheck="false"><button type="button" class="btn small primary" id="key-save">Save key</button></div>
-              <p class="hint">Stored in Windows Credential Manager, never in a file. <button type="button" class="link" id="key-get">Get a key</button></p>
-            </div>
-          </div>
-          <p class="hint" id="provider-note"></p>
-          <div class="conn" id="conn-row">
-            <p class="conn-state" id="conn" role="status">Not checked yet</p>
-            <button type="button" class="btn small" id="test">Test connection</button>
-          </div>
-        </fieldset>
-        <div class="card-foot">
-          <label class="check"><input type="checkbox" id="init" checked> Keep sessions and audit trails in the project (<code>.cipher/</code>)</label>
-          <button type="button" class="btn primary" id="open">Choose a folder…</button>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="demo-title">
-        <div class="card-head">
-          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 5.1L19 10.5l-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/></svg></span>
-          <div><h2 id="demo-title">New here? Take the tour</h2><p>No model and no key. A sample project with fake secrets in <code id="demo-path">your home folder</code>, run by a scripted stand-in.</p></div>
-          <button type="button" class="btn" id="demo">Open the demo</button>
-        </div>
-        <ul class="facts">
-          <li>Secrets reach the agent only as references like <code>CREDENTIAL_01</code></li>
-          <li>Risky actions wait for your approval</li>
-          <li>An edit keeps the real key, though the agent never saw it</li>
-          <li>A prompt injection is caught, and a file is never read</li>
-        </ul>
-      </section>
-
-      <details class="card apps">
-        <summary>
-          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5M6 7.5h12v3.5a6 6 0 0 1-12 0zM12 17v4.5"/></svg></span>
-          <span class="sum"><b>Connected apps</b><span>Blender, a browser, GitHub and more, over MCP. None of them is ever handed your secrets.</span></span>
-          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </summary>
-        <div class="apps-body">
-          <p class="hint">Enabled apps start with the next project you open. Their actions ask first unless you allow a tool.</p>
-          <ul class="app-list" id="app-list"></ul>
-          <div class="app-add">
-            <label class="field"><span>Add an app</span><select id="app-preset"></select></label>
-            <p class="hint" id="app-desc"></p>
-            <div id="app-params"></div>
-            <button type="button" class="btn small primary" id="app-add">Add</button>
-          </div>
-          <details class="app-import">
-            <summary>Import from Claude Desktop or Cursor</summary>
-            <p class="hint">Paste their <code>mcpServers</code> JSON. Tokens in it are moved to Windows Credential Manager, not kept in a file.</p>
-            <textarea id="app-json" rows="5" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}'></textarea>
-            <button type="button" class="btn small" id="app-import">Import</button>
-          </details>
-        </div>
-      </details>
-    </div>
+    <!-- Connected apps -->
+    <section class="view" data-view="apps" hidden>
+      <header class="head">
+        <h1>Connected apps</h1>
+        <p>Blender, a browser, GitHub and more, over MCP. They start with the next project you open, their actions ask first, and none of them is ever handed your secrets.</p>
+      </header>
+      <div class="list" id="app-list"></div>
+      <h2 class="section">Add an app</h2>
+      <div class="box">
+        <label class="field"><span>App</span><select id="app-preset"></select></label>
+        <p class="hint" id="app-desc"></p>
+        <div class="stack" id="app-params"></div>
+        <div class="actions"><span></span><button type="button" class="btn primary" id="app-add">Add</button></div>
+      </div>
+      <h2 class="section">Import from Claude Desktop or Cursor</h2>
+      <div class="box">
+        <p class="hint">Paste their <code>mcpServers</code> JSON. Tokens in it are moved to Windows Credential Manager, not kept in a file.</p>
+        <textarea id="app-json" rows="5" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}'></textarea>
+        <div class="actions"><span></span><button type="button" class="btn" id="app-import">Import</button></div>
+      </div>
+    </section>
   </main>
 </div>
 
 <div class="busy" id="busy" hidden>
-  <div class="busy-card" role="status">
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="busy-text">Starting CIPHER…</span>
-  </div>
+  <div class="busy-card" role="status"><span class="spinner" aria-hidden="true"></span><span id="busy-text">Working…</span></div>
 </div>
 <script src="main.js"></script>
 </body>

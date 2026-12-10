@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CIPHER — an AI agent that never sees your secrets</title>
 <meta name="description" content="CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model only as references, and become real again only on the way to disk, for a tool you approved. A desktop app for Windows.">
-<meta name="theme-color" content="#0b0d12">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta property="og:type" content="website">
 <meta property="og:title" content="CIPHER — an AI agent that never sees your secrets">
 <meta property="og:description" content="Secrets reach the model as references like CREDENTIAL_01, and become real again only on the way to disk, for a tool you approved.">
@@ -39,7 +40,7 @@
   <section class="hero" id="top">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <a class="eyebrow" href="/download"><span class="pill">v0.3.0</span> New: the desktop app for Windows <span aria-hidden="true">→</span></a>
+        <a class="eyebrow" href="/download"><span class="pill">v0.5.0</span> New: API keys first, a black-and-white app, and undo for every edit <span aria-hidden="true">→</span></a>
         <h1>An AI agent that never sees <span class="grad">your secrets.</span></h1>
         <p class="lede">CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code>, and turn back into real values only on the way to disk, for a tool you approved.</p>
         <div class="cta-row hero-cta">
@@ -49,11 +50,11 @@
           </a>
           <a class="btn btn-ghost btn-lg" id="hero-try" href="#demo">Try it in your browser</a>
         </div>
-        <p class="fine" id="hero-fine">Free · 5.7 MB · Windows 10 and 11 · no admin rights</p>
+        <p class="fine" id="hero-fine">Free · 7.6 MB · Windows 10 and 11 · no admin rights</p>
         <ul class="proof" aria-label="At a glance">
           <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span><b>Runs on your PC</b>listens on 127.0.0.1 only</span></li>
           <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m9 12 2.2 2.2L15.5 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>Asks before acting</b>every edit waits for you</span></li>
-          <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span><b>Any model</b>Ollama, OpenAI or Anthropic</span></li>
+          <li><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span><b>Any model</b>local, free tier or paid</span></li>
         </ul>
       </div>
 
@@ -70,7 +71,7 @@
 <pre class="hv-code"><code><span class="c"># Settings for the orders service.</span>
 API_KEY = <span class="s">"</span><span class="sv" data-real="sk-live-64b5ff45e7cc…" data-ref="CREDENTIAL_01">CREDENTIAL_01</span><span class="s">"</span>
 DATABASE_URL = <span class="s">"postgres://orders:</span><span class="sv" data-real="5efc85d1a2…" data-ref="CREDENTIAL_02">CREDENTIAL_02</span><span class="s">@db.internal/orders"</span>
-TIMEOUT = <span class="n">60</span>
+TIMEOUT = <span class="n">60</span><span class="caret" aria-hidden="true"></span>
 </code></pre>
           <div class="hv-foot" id="hv-foot" aria-live="polite">
             <span class="hv-badge model">Sent to the model: 0 raw secrets</span>
@@ -84,6 +85,15 @@ TIMEOUT = <span class="n">60</span>
         </ol>
         <figcaption class="sr-only">The same config.py two ways: on disk it holds a real API key and database password; the model is shown CREDENTIAL_01 and CREDENTIAL_02 instead.</figcaption>
       </figure>
+    </div>
+  </section>
+
+  <!-- Works with: one key from any of these -------------------------------------------- -->
+  <section class="ticker" aria-labelledby="ticker-label">
+    <p class="ticker-label" id="ticker-label">Bring your own model — one key from any of these</p>
+    <div class="ticker-window">
+      <ul class="ticker-track"><li>Google Gemini</li><li>Groq</li><li>OpenRouter</li><li>OpenAI</li><li>Anthropic</li><li>Mistral</li><li>Cerebras</li><li>DeepSeek</li><li>Together AI</li><li>Vertex AI</li><li>Ollama</li><li>LM Studio</li><li>llama.cpp</li><li>vLLM</li><li>any OpenAI-compatible API</li></ul>
+      <ul class="ticker-track" aria-hidden="true"><li>Google Gemini</li><li>Groq</li><li>OpenRouter</li><li>OpenAI</li><li>Anthropic</li><li>Mistral</li><li>Cerebras</li><li>DeepSeek</li><li>Together AI</li><li>Vertex AI</li><li>Ollama</li><li>LM Studio</li><li>llama.cpp</li><li>vLLM</li><li>any OpenAI-compatible API</li></ul>
     </div>
   </section>
 
@@ -209,13 +219,13 @@ TIMEOUT = <span class="sa-new">60</span></pre>
     <div class="wrap">
       <p class="kicker">The app</p>
       <h2 id="product-title">A desktop app, not a terminal</h2>
-      <p class="sub">Install it, open it, and watch the whole mechanism in the built-in demo, with no model and no key needed. Then point it at your own project.</p>
+      <p class="sub">Install it, paste one API key, and open your project. The model works on your files and meets every secret as a reference.</p>
 
       <div class="tour">
         <div class="tour-tabs" role="tablist" aria-label="Tour of the app" aria-orientation="vertical">
           <button type="button" role="tab" id="tour-tab-start" aria-controls="tour-start" aria-selected="true">
             <span class="tour-n">1</span>
-            <span class="tour-copy"><b>Start in a minute</b><span>Try the demo with no model and no key, or open any project folder and pick a model: Ollama on your machine, OpenAI or Anthropic.</span></span>
+            <span class="tour-copy"><b>Start with one key</b><span>Paste a key for a free cloud tier, a paid API, or use a model on your machine. It is tested the moment you save it and kept in Windows Credential Manager, never in a file.</span></span>
           </button>
           <button type="button" role="tab" id="tour-tab-approve" aria-controls="tour-approve" aria-selected="false" tabindex="-1">
             <span class="tour-n">2</span>
@@ -231,8 +241,8 @@ TIMEOUT = <span class="sa-new">60</span></pre>
 
         <div class="tour-stage">
           <figure class="tour-panel" id="tour-start" role="tabpanel" aria-labelledby="tour-tab-start">
-            <img src="/img/welcome.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER welcome screen: Try the demo, Open a project folder with a model choice, and recent projects." width="1650" height="1093" loading="lazy">
-            <figcaption class="tour-chip"><span class="tc-dot ok"></span>The demo needs no model and no key</figcaption>
+            <img src="/img/welcome.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER app's API keys screen: each provider with its status, one key stored and connected, the others waiting for a key." width="1650" height="1093" loading="lazy">
+            <figcaption class="tour-chip"><span class="tc-dot ok"></span>Connected means the model really answered</figcaption>
           </figure>
           <figure class="tour-panel" id="tour-approve" role="tabpanel" aria-labelledby="tour-tab-approve" hidden>
             <img src="/img/approval.webp" srcset="/img/approval-small.webp 825w, /img/approval.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093" loading="lazy">
@@ -319,7 +329,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
           <div class="fx-text">
             <span class="fx-tag evidence">Evidence</span>
             <h3>Tamper-evident receipts</h3>
-            <p>Every decision is chained to the one before it with SHA-256. Edit a saved trail and <code>cipher audit verify</code> shows exactly where the chain breaks.</p>
+            <p>Every decision is chained to the one before it with SHA-256. Edit a saved trail and <code>cipher audit verify</code> shows exactly where the chain breaks. <code>cipher audit pack</code> bundles a session for an auditor and checks the pack holds none of your values.</p>
           </div>
           <ol class="fx-art chain" aria-hidden="true">
             <li><b>#1</b><span>read_file · allowed</span><code>a41c…07be</code></li>
@@ -340,18 +350,38 @@ TIMEOUT = <span class="sa-new">60</span></pre>
           <p>Saved conversations are encrypted with XChaCha20-Poly1305 under a key kept outside the project, with an optional passphrase.</p>
         </article>
 
+        <!-- New in 0.5 -->
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 12h8M12 8v8"/><path d="m4 20 16-16"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>Sandboxed commands</h3>
+          <p>With <code>--sandbox</code>, Windows itself refuses any write outside your project, git hooks included. <code>--sandbox=offline</code> takes the network away too. No admin rights needed.</p>
+        </article>
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>Undo any edit</h3>
+          <p>Every file CIPHER writes can be put back, from the app or with <code>cipher undo</code>, even after a restart. It never overwrites a change you made since.</p>
+        </article>
+        <article class="fx fx-icon s4">
+          <span class="fx-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 3 8.3 7 10 4-1.7 7-5.6 7-10V6z"/><path d="M9.5 10.5h5M9.5 13.5h5"/></svg></span>
+          <span class="fx-tag guard">Guardrails</span>
+          <h3>A last check that sees through disguises</h3>
+          <p>Before anything is sent, every part of the request is searched for your values: split by invisible characters, base64- or percent-encoded, or hidden in a larger blob.</p>
+        </article>
+
         <!-- Stack -->
         <article class="fx fx-stack s12">
           <div class="fx-text">
             <span class="fx-tag stack">Works with your stack</span>
             <h3>Any model, your tools, a local API</h3>
-            <p>Run a model on your machine with Ollama, or use OpenAI or Anthropic. A remote model only ever receives references, and CIPHER refuses to send it anything else. Files, search, git and a shell stay confined to the project. Third-party MCP tools go through the same gate. A local API comes with Python and Node clients.</p>
+            <p>Start free with OpenRouter's free models (the default), run a model on your machine (Ollama, LM Studio, llama.cpp, vLLM), use another free tier (Groq, Gemini, Mistral, Cerebras) or a paid API (OpenAI, Anthropic, DeepSeek, Together, Google Vertex AI), or point it at any OpenAI-compatible endpoint. CIPHER says a model is connected only after it has really answered. Keys stay in Windows Credential Manager. A remote model only ever receives references, and CIPHER refuses to send it anything else. Files, search, git and a shell stay confined to the project, and with <code>--sandbox</code> Windows itself enforces it, with no network at all if you choose. Connected apps (Blender, a browser, GitHub and more) go through the same gate, each tool pinned as you approved it. A local API comes with Python and Node clients.</p>
           </div>
           <ul class="stack-list" aria-label="Works with">
-            <li><b>Ollama</b><span>on your machine</span></li>
-            <li><b>OpenAI</b><span>references only</span></li>
-            <li><b>Anthropic</b><span>references only</span></li>
-            <li><b>MCP tools</b><span>behind the gate</span></li>
+            <li><b>Ollama, LM Studio</b><span>on your machine</span></li>
+            <li><b>Groq, Gemini</b><span>free tiers, references only</span></li>
+            <li><b>OpenAI, Anthropic</b><span>references only</span></li>
+            <li><b>Connected apps</b><span>pinned, behind the gate</span></li>
             <li><b>Python</b><span>API client</span></li>
             <li><b>Node</b><span>API client</span></li>
           </ul>
@@ -366,14 +396,14 @@ TIMEOUT = <span class="sa-new">60</span></pre>
       <div class="dl-head">
         <p class="kicker">Download</p>
         <h2 id="download-title">Get CIPHER for Windows</h2>
-        <p class="sub">Version 0.3.0 · released 11 October 2026 · free</p>
+        <p class="sub">Version 0.5.0 · released 6 December 2026 · free</p>
       </div>
       <p class="os-note" id="os-note" hidden></p>
       <div class="dl-options">
         <article class="dl-option recommended">
           <div class="dl-option-head">
             <span class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M3 5.5 10.5 4.4v7H3zm0 13 7.5 1.1v-7H3zm8.5 1.3L21 21V12.5h-9.5zm0-15.6v7.3H21V3z"/></svg></span>
-            <div><h3>Installer</h3><p class="dl-meta">.exe · 5.7 MB</p></div>
+            <div><h3>Installer</h3><p class="dl-meta">.exe · 7.6 MB</p></div>
             <span class="badge rec">Recommended</span>
           </div>
           <ul class="ticks">
@@ -386,7 +416,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
         <article class="dl-option">
           <div class="dl-option-head">
             <span class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5 12 12l8-4.5M12 12v9"/></svg></span>
-            <div><h3>Portable zip</h3><p class="dl-meta">.zip · 8.7 MB</p></div>
+            <div><h3>Portable zip</h3><p class="dl-meta">.zip · 11.2 MB</p></div>
           </div>
           <ul class="ticks">
             <li>Nothing to install — unzip anywhere and open <b>CIPHER Desktop.exe</b></li>
@@ -398,7 +428,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
       </div>
       <ul class="reqs" aria-label="Requirements">
         <li><b>Windows 10 or 11</b><span>64-bit</span></li>
-        <li><b>About 25 MB</b><span>of disk space</span></li>
+        <li><b>About 30 MB</b><span>of disk space</span></li>
         <li><b>No account</b><span>the demo needs no AI and no key</span></li>
         <li><b>Stays local</b><span>listens on 127.0.0.1 only</span></li>
       </ul>
@@ -433,6 +463,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
           <summary>What counts as a secret?</summary>
           <div class="faq-a">
             <p>In files: API keys and tokens from the major providers, private keys, passwords in connection strings and URLs, and values assigned to anything named like a secret, in code, <code>.env</code>, YAML, XML, command lines and headers.</p>
+            <p>Indian and payment identifiers wherever they appear, each confirmed by its own check digit: Aadhaar (masked numbers and Virtual IDs too), PAN, GSTIN, card numbers and UPI addresses. Webhook URLs and passwords given to a command (<code>curl -u</code>, <code>sshpass -p</code>, <code>mysql -p</code>) too.</p>
             <p>In what you type: account numbers, ID numbers such as Aadhaar, phone numbers, email addresses, people, organisations and addresses.</p>
           </div>
         </details>
@@ -451,7 +482,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
         </details>
         <details>
           <summary>Which models does it work with?</summary>
-          <div class="faq-a"><p>Ollama on your own machine, OpenAI and Anthropic. Pick one when you open a project. Whichever you choose, a remote model only ever receives references, and third-party tools connected over MCP go through the same approval gate as the built-in ones.</p></div>
+          <div class="faq-a"><p>Models on your own machine (Ollama, LM Studio, llama.cpp, vLLM), free cloud tiers (Groq, Gemini, OpenRouter, Mistral, Cerebras), paid APIs (OpenAI, Anthropic, DeepSeek, Together, Google Vertex AI) or any OpenAI-compatible endpoint. New installs start with OpenRouter's free router, which needs only a free key. Pick one when you open a project, and switch any time. Whichever you choose, a remote model only ever receives references, and third-party tools connected over MCP go through the same approval gate as the built-in ones.</p></div>
         </details>
         <details>
           <summary>Does it run on Mac or Linux?</summary>
@@ -461,7 +492,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
         <h3 class="faq-group">This release</h3>
         <details>
           <summary>How mature is it?</summary>
-          <div class="faq-a"><p>It's an early release. The harness is covered by hundreds of automated tests and was checked end to end with the demo model, but we haven't yet driven it end to end with a real AI model in our own testing.</p></div>
+          <div class="faq-a"><p>It's an early release. The harness is covered by nearly 500 automated tests, including a leak-test suite, and was checked end to end with the demo model and stand-in providers that speak each provider's real format. We haven't yet driven it end to end with a real AI model in our own testing.</p></div>
         </details>
         <details>
           <summary>Why does Windows warn about the installer?</summary>
@@ -487,6 +518,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
   </div>
 </footer>
 
+<script src="/motion.js" defer></script>
 <script type="module" src="/main.js"></script>
 </body>
 </html>

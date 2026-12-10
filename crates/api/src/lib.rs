@@ -81,6 +81,17 @@ pub trait Models: Send + Sync {
     fn build(&self, spec: &str, base: Option<&str>) -> Result<Box<dyn ModelProvider>, String>;
     /// Store a pasted API key where the operating system keeps secrets.
     fn save_key(&self, provider: &str, key: &str) -> Result<(), String>;
+    /// The provider a pasted key looks like it belongs to, when that is not `provider`:
+    /// `{provider, label}`, or `null`. Shown before saving; never a reason to refuse a key.
+    fn key_hint(&self, provider: &str, key: &str) -> Value {
+        let _ = (provider, key);
+        Value::Null
+    }
+    /// The models the provider of `spec` offers to its key: `{models: [...]}` or `{error}`.
+    fn available(&self, spec: &str, base: Option<&str>) -> Value {
+        let _ = (spec, base);
+        json!({"error": "listing models is not available here"})
+    }
     /// Ask `spec` one fixed question and report whether it really answered: `{connected, model,
     /// reply, millis}` or `{connected: false, error}`. Nothing from any project is sent.
     fn test(&self, spec: &str, base: Option<&str>) -> Value {
@@ -474,6 +485,23 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
                     return error(400, "\"spec\" is required, e.g. openrouter or groq:llama-3.3-70b-versatile");
                 };
                 (200, models.test(spec, body.get("base").and_then(Value::as_str)))
+            }
+            None => error(404, "models are not managed here"),
+        }),
+        (Method::Post, ["models", "list"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let Some(spec) = body.get("spec").and_then(Value::as_str) else {
+                    return error(400, "\"spec\" is required, e.g. groq or ollama");
+                };
+                (200, models.available(spec, body.get("base").and_then(Value::as_str)))
+            }
+            None => error(404, "models are not managed here"),
+        }),
+        (Method::Post, ["models", "key", "hint"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let provider = body.get("provider").and_then(Value::as_str).unwrap_or_default();
+                let key = body.get("key").and_then(Value::as_str).unwrap_or_default();
+                (200, json!({"suggest": models.key_hint(provider, key)}))
             }
             None => error(404, "models are not managed here"),
         }),

@@ -2,7 +2,7 @@
 // project, the console inside the window, no IPC for the console, reopening, one instance, and
 // no engine left behind. Everything in a scratch profile (APPDATA, CIPHER_HOME, connections).
 import { attach } from "./cdp.mjs";
-import { WORK, BIN, APP as BUILT_APP } from "./paths.mjs";
+import { WORK, BIN, APP as BUILT_APP, REPO } from "./paths.mjs";
 import { spawn, execFileSync, execSync } from "node:child_process";
 import { rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from "node:fs";
 
@@ -43,25 +43,39 @@ try {
   const js = (code) => page.eval(code);
   const text = (sel) => js(`return [...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent).join('\\n')`);
 
-  // ---- the welcome screen --------------------------------------------------------------
-  check("the window opens on the welcome screen", (await text("h1")).includes("Where are we working?"), await text("body"));
-  check("it shows its version", (await text("#version")).includes("0.4.0"), await text("#version"));
-  const options = await js(`return [...document.querySelectorAll('#provider option')].map(o => o.value)`);
-  check("the provider list has local, cloud and demo choices", ["demo", "ollama", "lmstudio", "groq", "openai", "custom"].every((v) => options.includes(v)), options);
-  await js(`const s = document.getElementById('provider'); s.value = 'groq'; s.dispatchEvent(new Event('change'))`);
-  check("a cloud provider without a key cannot open a folder yet", await js(`return document.getElementById('open').disabled && !document.getElementById('key-need').hidden`));
-  await js(`const s = document.getElementById('provider'); s.value = 'ollama'; s.dispatchEvent(new Event('change'))`);
-  check("Ollama not running is said plainly", /isn't running|not running/i.test(await text("#provider-note")), await text("#provider-note"));
-  await js(`const s = document.getElementById('provider'); s.value = 'demo'; s.dispatchEvent(new Event('change'))`);
-  check("the demo can open a folder", await js(`return !document.getElementById('open').disabled`));
-  await js(`document.querySelector('details.apps').open = true`);
+  // ---- the welcome screen: API keys, Projects, Connected apps ----------------------------
+  check("the window opens on the API keys screen", (await text(".view:not([hidden]) h1")).includes("API keys"), await text("body"));
+  const version = readFileSync(`${REPO}/Cargo.toml`, "utf8").match(/^version = "(.+)"/m)[1];
+  check("it shows its version", (await text("#version")).includes(version), await text("#version"));
+  const rows = await js(`return [...document.querySelectorAll('.row[data-provider]')].map(r => r.dataset.provider)`);
+  check("the key list has local and cloud providers", ["ollama", "lmstudio", "groq", "openai", "custom"].every((v) => rows.includes(v)), rows);
+  check("the scripted demo is not offered", !rows.includes("demo") && !(await js(`return [...document.querySelectorAll('#open-provider option')].some(o => o.value === 'demo')`)), rows);
+  // Groq is the provider this suite assumes has no key (the console suite does the same with Cerebras).
+  const groq = await js(`const r = document.querySelector('.row[data-provider="groq"]'); return r.querySelector('.chip').textContent + ' | ' + r.querySelector('button').textContent`);
+  if (groq.startsWith("no key")) {
+    check("a provider without a key says so and offers to add one", groq === "no key | Add key", groq);
+    await js(`document.querySelector('.row[data-provider="groq"] button').click()`);
+    check("…and Add key opens a hidden key field", await js(`const i = document.getElementById('key-groq'); return !!i && i.type === 'password'`));
+    await js(`document.querySelector('.row[data-provider="groq"] .btn').click()`);
+    await js(`document.querySelector('.tab[data-tab="projects"]').click()`);
+    check("a provider without a key cannot be chosen to open a folder", await js(`return document.querySelector('#open-provider option[value="groq"]').disabled`));
+    await js(`document.querySelector('.tab[data-tab="keys"]').click()`);
+  }
+  const hint = await js(`return JSON.stringify(await window.__TAURI__.core.invoke('key_hint', { provider: 'openai', key: 'sk-ant-api03-not-a-real-key' }))`);
+  check("a key pasted under the wrong provider is recognised", /"provider":"anthropic"/.test(hint), hint);
+  const none = await js(`return JSON.stringify(await window.__TAURI__.core.invoke('key_hint', { provider: 'gemini', key: 'AIza-not-a-real-key' }))`);
+  check("…and a key under its own provider is not questioned", none === "null", none);
+  const ollama = await js(`const r = document.querySelector('.row[data-provider="ollama"]'); return r.querySelector('.chip').textContent + ' | ' + r.querySelector('.row-note').textContent`);
+  if (!ollama.startsWith("running")) check("Ollama not running is said plainly", /not running/i.test(ollama), ollama);
+  await js(`document.querySelector('.tab[data-tab="apps"]').click()`);
+  await sleep(600);
   const presets = await js(`return [...document.querySelectorAll('#app-preset option')].map(o => o.value)`);
   check("connected apps offers the presets", ["blender", "browser", "github"].every((p) => presets.includes(p)), presets);
   await js(`const s = document.getElementById('app-preset'); s.value = 'fetch'; s.dispatchEvent(new Event('change')); document.getElementById('app-add').click()`);
   await sleep(1200);
   check("an app added on the welcome screen is saved", readFileSync(`${A}/conn-desktop.json`, "utf8").includes('"fetch"'));
   check("…and listed", (await text("#app-list")).includes("Web fetch") || (await text("#app-list")).includes("fetch"), await text("#app-list"));
-  await js(`[...document.querySelectorAll('#app-list li')].find(l => l.textContent.includes('fetch')).querySelector('.btn').click()`);
+  await js(`[...[...document.querySelectorAll('#app-list .row')].find(l => /fetch/i.test(l.textContent)).querySelectorAll('button')].find(b => b.textContent === 'Remove').click()`);
   await sleep(1000);
   check("…and removed", !readFileSync(`${A}/conn-desktop.json`, "utf8").includes('"fetch"'));
 
@@ -79,7 +93,7 @@ try {
   const ipc = await js(`
     if (!window.__TAURI__ || !window.__TAURI__.core) return 'no ipc object';
     const out = [];
-    for (const [cmd, args] of [['state', {}], ['connections_state', {}], ['save_key', { provider: 'cerebras', key: 'x' }], ['open_project', { path: 'C:/', model: 'demo', base: null, init: false }]]) {
+    for (const [cmd, args] of [['state', {}], ['connections_state', {}], ['save_key', { provider: 'cerebras', key: 'x' }], ['open_project', { path: 'C:/', model: 'demo', base: null, init: false }], ['key_hint', { provider: 'openai', key: 'sk-ant-x' }], ['list_models', { model: 'groq', base: null }], ['test_model', { model: 'groq', base: null }]]) {
       try { await window.__TAURI__.core.invoke(cmd, args); out.push(cmd + ': ALLOWED'); } catch (e) { out.push(cmd + ': ' + (/not allowed/.test(String(e)) ? 'refused' : String(e))); }
     }
     return out.join('; ');`);
