@@ -107,7 +107,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "gemini", label: "Google Gemini", group: Group::FreeTier, wire: Wire::OpenAi,
         base: "https://generativelanguage.googleapis.com/v1beta/openai", key_env: Some("GEMINI_API_KEY"),
-        default_model: "gemini-2.5-flash", on_device: false,
+        default_model: "gemini-3.5-flash-lite", on_device: false,
         note: "Gemini through its OpenAI-compatible endpoint, with a free tier.", get: "https://aistudio.google.com/apikey",
     },
     Preset {
