@@ -364,6 +364,24 @@ pub fn list_models(choice: &Choice) -> Result<Vec<String>, String> {
     Ok(model_names(&body))
 }
 
+/// The model to use from a provider's listing, so nobody has to know model names: the preset's
+/// default when the key can use it, else the first name matching what each provider calls its
+/// fast general model, else the default anyway (and the connection check will say if it is gone).
+pub fn pick_model(provider: &str, available: &[String]) -> String {
+    let default = presets::preset(provider).map(|p| p.default_model).unwrap_or_default();
+    if available.iter().any(|m| m == default) || available.is_empty() {
+        return default.to_string();
+    }
+    let usable = |m: &&String| !["preview", "image", "live", "tts", "computer-use", "research", "exp"].iter().any(|w| m.contains(w));
+    const PREFER: &[&str] = &["flash-lite", "flash", "mini", "haiku", "sonnet", "versatile", "small", "chat", "instruct"];
+    for word in PREFER {
+        if let Some(m) = available.iter().filter(usable).filter(|m| m.contains(word)).max() {
+            return m.clone();
+        }
+    }
+    available.iter().find(|m| usable(m)).cloned().unwrap_or_else(|| default.to_string())
+}
+
 /// The model names in a listing: `data[].id` (OpenAI, Anthropic, most others) or
 /// `models[].name` (Ollama). Google's ids come as `models/gemini-…`; the prefix is dropped,
 /// because the chat endpoint takes the bare name.
@@ -500,6 +518,19 @@ pub(crate) mod http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_picked_from_what_the_key_can_use() {
+        let have = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(pick_model("gemini", &have(&["gemini-2.5-pro", "gemini-3.5-flash-lite"])), "gemini-3.5-flash-lite");
+        // The default is gone: the newest fast general model, never a preview or an image model.
+        assert_eq!(
+            pick_model("gemini", &have(&["gemini-3.1-flash-lite", "gemini-3.6-flash-lite", "gemini-3.7-flash-lite-preview", "gemini-3-pro-image"])),
+            "gemini-3.6-flash-lite"
+        );
+        assert_eq!(pick_model("groq", &have(&["whisper-large", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"])), "llama-3.3-70b-versatile");
+        assert_eq!(pick_model("openai", &[]), presets::preset("openai").unwrap().default_model);
+    }
 
     #[test]
     fn the_default_is_a_model_on_this_device() {

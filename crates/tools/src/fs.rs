@@ -32,6 +32,16 @@ fn arg<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
 
 /// Resolve a path argument through the workspace boundary, flattening both failure modes into
 /// the one message a model should see.
+/// `text` with Windows line endings.
+fn to_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Whether every line break in `text` is CRLF (and it has at least one).
+fn is_crlf(text: &str) -> bool {
+    text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count()
+}
+
 fn path_arg(ws: &Workspace, arguments: &Value, name: &str) -> Result<PathBuf, String> {
     let raw = arg(arguments, name)?;
     ws.resolve(raw).map_err(|e| format!("{raw}: {e}"))
@@ -144,6 +154,13 @@ impl Tool for WriteFile {
         }
         // What was there, so the change can be undone (see cipher_core::checkpoint).
         let before = fs::read(&path).ok();
+        // A model writes `\n`. Rewriting a Windows-style file keeps its line endings, so the
+        // change is the change made and not every line of the file.
+        let content = match before.as_deref().map(std::str::from_utf8) {
+            Some(Ok(old)) if is_crlf(old) => to_crlf(content),
+            _ => content.to_string(),
+        };
+        let content = content.as_str();
         match fs::write(&path, content) {
             Ok(()) => {
                 cx.record("write_file", &shown, before, content.as_bytes());
@@ -203,6 +220,16 @@ impl Tool for EditFile {
             Ok(t) => t,
             Err(e) => return ToolResult::err("edit_file", format!("{shown}: {e}")),
         };
+
+        // Git checks files out with CRLF on Windows and a model writes `\n`, so a multi-line
+        // `old` would never match. If the text is not there as written, look for it in the
+        // file's own line endings and keep them.
+        let (old, new) = if !original.contains(old) && original.contains("\r\n") {
+            (to_crlf(old), to_crlf(new))
+        } else {
+            (old.to_string(), new.to_string())
+        };
+        let (old, new) = (old.as_str(), new.as_str());
 
         // Ambiguity is refused rather than resolved by guessing. "First match wins" silently
         // edits the wrong call site in a file that repeats a line, and the run continues as if
@@ -371,6 +398,23 @@ mod tests {
         assert!(result.content.contains("appears 2 times"), "{}", result.content);
         // And nothing was written.
         assert!(fs::read_to_string(ws.resolve("src/app.py").unwrap()).unwrap().contains("run()"));
+    }
+
+    #[test]
+    fn a_model_writing_lf_can_edit_a_crlf_file_and_it_stays_crlf() {
+        let (_g, ws) = fixture();
+        let path = ws.root().join("win.py");
+        std::fs::write(&path, "def f():\r\n    a = 1\r\n    return a\r\n").unwrap();
+        let out = EditFile::new(ws.clone()).call(
+            &json!({"path": "win.py", "old": "    a = 1\n    return a", "new": "    a = 2\n    return a"}),
+            &mut cx(&ws),
+        );
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "def f():\r\n    a = 2\r\n    return a\r\n");
+
+        let out = WriteFile::new(ws.clone()).call(&json!({"path": "win.py", "content": "x = 1\ny = 2\n"}), &mut cx(&ws));
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x = 1\r\ny = 2\r\n");
     }
 
     #[test]

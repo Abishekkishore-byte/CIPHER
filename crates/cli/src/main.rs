@@ -1491,6 +1491,21 @@ struct ConsoleModels {
 impl cipher_api::Models for ConsoleModels {
     fn list(&self) -> serde_json::Value {
         use cipher_model::{keys, presets};
+        // Each local server is asked at once: on Windows a closed port waits out the timeout
+        // rather than refusing, and one after another they held the model list for seconds.
+        let running: std::collections::HashMap<&str, bool> = std::thread::scope(|s| {
+            let probes: Vec<_> = presets::PRESETS
+                .iter()
+                .filter(|p| p.group == Group::Local)
+                .map(|p| {
+                    s.spawn(move || {
+                        let base = if p.id == "ollama" { cipher_model::ollama_host() } else { p.base.to_string() };
+                        (p.id, local_server_up(&base, p.id == "ollama"))
+                    })
+                })
+                .collect();
+            probes.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
         let providers: Vec<serde_json::Value> = presets::PRESETS
             .iter()
             .map(|p| {
@@ -1500,7 +1515,10 @@ impl cipher_api::Models for ConsoleModels {
                     None => "missing",
                 });
                 let allowed = self.privacy != Privacy::Paranoid || matches!(p.group, Group::Local | Group::Demo);
+                // A local server counts only while something answers at its address.
+                let running = running.get(p.id).copied();
                 serde_json::json!({
+                    "running": running,
                     "id": p.id, "label": p.label, "group": p.group, "note": p.note, "get": p.get,
                     "default_model": p.default_model, "base": p.base, "key": key, "allowed": allowed,
                     "needs_base": p.id == "custom",

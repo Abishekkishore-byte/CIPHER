@@ -40,7 +40,7 @@
   <section class="hero" id="top">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <a class="eyebrow" href="/download"><span class="pill">v0.5.0</span> New: API keys first, a black-and-white app, and undo for every edit <span aria-hidden="true">→</span></a>
+        <a class="eyebrow" href="/download"><span class="pill">v0.5.1</span> New: paste any key and CIPHER connects itself <span aria-hidden="true">→</span></a>
         <h1>An AI agent that never sees <span class="grad">your secrets.</span></h1>
         <p class="lede">CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code>, and turn back into real values only on the way to disk, for a tool you approved.</p>
         <div class="cta-row hero-cta">
@@ -225,7 +225,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
         <div class="tour-tabs" role="tablist" aria-label="Tour of the app" aria-orientation="vertical">
           <button type="button" role="tab" id="tour-tab-start" aria-controls="tour-start" aria-selected="true">
             <span class="tour-n">1</span>
-            <span class="tour-copy"><b>Start with one key</b><span>Paste a key for a free cloud tier, a paid API, or use a model on your machine. It is tested the moment you save it and kept in Windows Credential Manager, never in a file.</span></span>
+            <span class="tour-copy"><b>Paste any key</b><span>CIPHER recognises the provider, picks a model the key can use and checks it answers — no lists, no model names. The key is kept in Windows Credential Manager, never in a file.</span></span>
           </button>
           <button type="button" role="tab" id="tour-tab-approve" aria-controls="tour-approve" aria-selected="false" tabindex="-1">
             <span class="tour-n">2</span>
@@ -241,8 +241,8 @@ TIMEOUT = <span class="sa-new">60</span></pre>
 
         <div class="tour-stage">
           <figure class="tour-panel" id="tour-start" role="tabpanel" aria-labelledby="tour-tab-start">
-            <img src="/img/welcome.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER app's API keys screen: each provider with its status, one key stored and connected, the others waiting for a key." width="1650" height="1093" loading="lazy">
-            <figcaption class="tour-chip"><span class="tc-dot ok"></span>Connected means the model really answered</figcaption>
+            <img src="/img/welcome.webp" srcset="/img/welcome-small.webp 825w, /img/welcome.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER app's Home: Google Gemini connected, its model, and a button to open a project folder." width="1650" height="1093" loading="lazy">
+            <figcaption class="tour-chip"><span class="tc-dot ok"></span>Ready means the model really answered</figcaption>
           </figure>
           <figure class="tour-panel" id="tour-approve" role="tabpanel" aria-labelledby="tour-tab-approve" hidden>
             <img src="/img/approval.webp" srcset="/img/approval-small.webp 825w, /img/approval.webp 1650w" sizes="(max-width: 980px) 100vw, 720px" alt="The CIPHER desktop app asking for approval before writing config.py. The file content shows API_KEY and a database password as the references CREDENTIAL_01 and CREDENTIAL_02." width="1650" height="1093" loading="lazy">
@@ -396,7 +396,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
       <div class="dl-head">
         <p class="kicker">Download</p>
         <h2 id="download-title">Get CIPHER for Windows</h2>
-        <p class="sub">Version 0.5.0 · released 6 December 2026 · free</p>
+        <p class="sub">Version 0.5.1 · released 11 December 2026 · free</p>
       </div>
       <p class="os-note" id="os-note" hidden></p>
       <div class="dl-options">

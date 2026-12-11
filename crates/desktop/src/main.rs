@@ -568,8 +568,9 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
 
 #[tauri::command]
 async fn open_project(app: AppHandle, path: String, model: String, base: Option<String>, init: bool) -> Result<(), String> {
-    let demo = Path::new(&path).join(".cipher").join("demo").exists();
-    tauri::async_runtime::spawn_blocking(move || open(&app, PathBuf::from(path), model, base, demo, init))
+    // Never a demo session from the app, whatever a folder says about itself: a sample project
+    // made by an older CIPHER opens like any other folder, on the model the owner chose.
+    tauri::async_runtime::spawn_blocking(move || open(&app, PathBuf::from(path), model, base, false, init))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -642,6 +643,83 @@ async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Resu
         save_prefs(&prefs);
     }
     result
+}
+
+/// Paste any key, and CIPHER does the rest: recognise the provider from the key's shape, store
+/// it there, ask the provider which models the key may use, pick one, and prove it answers.
+/// Only the providers the shape names are tried, in order — a key is never sent to a provider
+/// that did not issue it, to find out. A failed attempt puts back whatever key was stored before.
+/// A key of no known shape comes back as `{ask: [...]}`, and the owner says which provider.
+#[tauri::command]
+async fn auto_connect(app: AppHandle, key: String, provider: Option<String>) -> Result<Value, String> {
+    let outcome = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        let key = keys::validate(&key)?.to_string();
+        // With the store shut out, what was stored before cannot be read back, so a failed try
+        // could not be undone: refuse to store anything at all.
+        let shut_out = std::env::var_os("CIPHER_NO_CREDENTIAL_STORE").is_some();
+        let order: Vec<&'static str> = match provider.as_deref().and_then(presets::preset) {
+            Some(p) => vec![p.id],
+            None => match keys::candidates(&key) {
+                Some(c) => c,
+                None => {
+                    let ask: Vec<Value> = presets::PRESETS
+                        .iter()
+                        .filter(|p| p.key_env.is_some() && p.id != "custom")
+                        .map(|p| json!({"provider": p.id, "label": p.label}))
+                        .collect();
+                    return Ok(json!({"ask": ask}));
+                }
+            },
+        };
+        if shut_out {
+            return Err("the credential store is shut out (CIPHER_NO_CREDENTIAL_STORE), so no key can be stored".into());
+        }
+        let mut failures = Vec::new();
+        for id in order {
+            let p = presets::preset(id).ok_or("unknown provider")?;
+            if let Some(env) = p.key_env.filter(|env| std::env::var(env).is_ok_and(|v| !v.trim().is_empty())) {
+                failures.push(format!("{}: {env} is set and takes precedence over a pasted key; unset it first", p.label));
+                continue;
+            }
+            let before = keys::get(p.id, None).map(|(k, _)| zeroize::Zeroizing::new(k));
+            keys::set(p.id, &key)?;
+            let tried = (|| {
+                let available = cipher_model::list_models(&Choice::parse(p.id)?).unwrap_or_default();
+                let model = cipher_model::pick_model(p.id, &available);
+                let choice = Choice::parse(&format!("{}:{model}", p.id))?;
+                let health = cipher_model::health_check(&choice)?;
+                Ok::<_, String>(json!({"provider": p.id, "label": p.label, "model": model, "spec": choice.spec(),
+                    "millis": health.millis as u64, "models": available}))
+            })();
+            match tried {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    let _ = match &before {
+                        Some(old) => keys::set(p.id, old),
+                        None => keys::remove(p.id).map(|_| ()),
+                    };
+                    failures.push(format!("{}: {e}", p.label));
+                }
+            }
+        }
+        Err(failures.join("\n"))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Ok(v) = &outcome {
+        if let (Some(provider), Some(model), Some(spec)) = (v["provider"].as_str(), v["model"].as_str(), v["spec"].as_str()) {
+            let st = app.state::<AppState>();
+            let mut prefs = st.prefs.lock().unwrap();
+            prefs.picks.insert(provider.into(), Pick { model: model.into(), base: None });
+            prefs.provider = Some(provider.into());
+            let text = format!("answered in {} ms", v["millis"].as_u64().unwrap_or(0));
+            prefs.checks.insert(provider.into(), Check { ok: true, at: now_secs(), model: spec.into(), base: None, text });
+            save_prefs(&prefs);
+            drop(prefs);
+            let _ = build_menu(&app);
+        }
+    }
+    outcome
 }
 
 /// The models a provider offers to the stored key, asked of the provider: the list that is
@@ -864,7 +942,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let base = pick.and_then(|k| k.base);
                 let current = state.engine.lock().unwrap().as_ref().map(|e| (e.project.clone(), e.demo));
                 match current {
-                    Some((project, demo)) => in_background(app, move |app| open(app, project, model, base, demo, false)),
+                    Some((project, _)) => in_background(app, move |app| open(app, project, model, base, false, false)),
                     // No project open: the choice is made when one is opened.
                     None => set_model_checks(&state, None),
                 }
@@ -896,7 +974,7 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, key_hint, list_models, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
+        .invoke_handler(tauri::generate_handler![state, key_hint, auto_connect, list_models, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
             connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;

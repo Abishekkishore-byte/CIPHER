@@ -152,6 +152,9 @@ impl ModelRequest {
             if let Message::Assistant { calls, .. } = message {
                 for call in calls {
                     parts.push((Some(i), format!("{} {}", call.tool, call.arguments)));
+                    if let Some(data) = &call.provider_data {
+                        parts.push((Some(i), data.to_string()));
+                    }
                 }
             }
         }

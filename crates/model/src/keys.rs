@@ -94,6 +94,21 @@ pub fn belongs_elsewhere(provider: &str, key: &str) -> Option<&'static str> {
     (!family.contains(&provider)).then(|| family[0])
 }
 
+/// Where a pasted key could belong, in the order to try: the providers its shape names, or, for a
+/// shape several providers share, those few. `None`: the shape says nothing, and the owner is
+/// asked — a key is never sent to a provider that did not issue it just to find out.
+pub fn candidates(key: &str) -> Option<Vec<&'static str>> {
+    if let Some(family) = family(key) {
+        return Some(family.to_vec());
+    }
+    let key = key.trim();
+    // A bare `sk-` is OpenAI's older shape and DeepSeek's current one.
+    if key.starts_with("sk-") {
+        return Some(vec!["openai", "deepseek"]);
+    }
+    None
+}
+
 /// Store `key` for `provider` in the credential store, replacing any earlier one.
 pub fn set(provider: &str, key: &str) -> Result<(), String> {
     let key = validate(key)?;
@@ -132,6 +147,15 @@ pub(crate) fn use_mock_store() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pasted_key_is_matched_to_the_providers_that_could_have_issued_it() {
+        assert_eq!(super::candidates("AIzaSyX").unwrap(), ["gemini", "vertex"]);
+        assert_eq!(super::candidates("gsk_x").unwrap(), ["groq"]);
+        assert_eq!(super::candidates("sk-0123").unwrap(), ["openai", "deepseek"]);
+        assert_eq!(super::candidates("sk-proj-x").unwrap(), ["openai"]);
+        assert!(super::candidates("Xk3pQ9wZr7Lm2Vb8").is_none());
+    }
+
     #[test]
     fn a_key_under_the_wrong_provider_is_noticed() {
         assert_eq!(super::belongs_elsewhere("openai", "sk-ant-api03-abc"), Some("anthropic"));

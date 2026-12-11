@@ -377,7 +377,11 @@
   const isDemo = () => !!(S.project && /^demo/.test((S.models && S.models.current) || S.project.model));
   // A console started on the scripted stand-in (`cipher demo`) may switch back to it; one started
   // on a real model — always, from the app — is never offered it.
-  const demoSession = () => !!(S.project && /^demo/.test(S.project.model || ""));
+  // Fixed at the first look: switching away from the demo must not take the way back with it.
+  const demoSession = () => {
+    if (S.demoStarted === undefined && S.project) S.demoStarted = /^demo/.test(S.project.model || "");
+    return !!S.demoStarted;
+  };
   const totals = () => S.sessions.reduce((t, s) => {
     const p = s.privacy || {};
     for (const k of ["protected", "raw_values_exposed", "minimized", "refusals", "blocked", "injections_blocked", "rehydrations", "capabilities_issued"]) t[k] = (t[k] || 0) + (p[k] || 0);
@@ -829,21 +833,25 @@
     clear(pop);
     const providers = Array.isArray(S.models.providers) ? S.models.providers : [];
     const now = String(S.models.current || "").split(/[:/]/)[0];
-    for (const [g, label] of [["local", "On this computer"], ["free_tier", "Cloud, free tier"], ["paid", "Cloud, paid"], ["demo", "No AI"]].filter(([g]) => g !== "demo" || demoSession())) {
-      const list = providers.filter((p) => p.group === g && p.id !== "custom");
-      if (!list.length) continue;
-      pop.append(h("div", { class: "grp" }, label));
+    // Only what can be switched to now: a key stored, a local server answering. Everything else is
+    // one click away in Settings, not a long list of things that would not work.
+    const usable = (p) => p.id !== "custom" && p.allowed && p.key !== "missing" && p.running !== false && (p.group !== "demo" || demoSession());
+    const ready = providers.filter(usable);
+    pop.append(h("div", { class: "grp" }, ready.length ? "Switch model" : "No other model is ready"));
+    for (const [g] of [["local"], ["free_tier"], ["paid"], ["demo"]]) {
+      const list = ready.filter((p) => p.group === g);
       for (const p of list) {
-        const ready = p.allowed && p.key !== "missing";
+        const ready = true;
         pop.append(h("button", { type: "button", class: p.id === now ? "sel" : null, onmousedown: async (e) => {
           e.preventDefault();
           pop.hidden = true;
           if (!ready) { toast(p.allowed ? `${p.label} needs an API key. Add it in Settings.` : "Paranoid mode allows models on this computer only.", !p.allowed); return go("settings"); }
           await switchModel(p.id === "demo" ? "demo" : `${p.id}:${p.default_model}`);
-        } }, h("b", {}, p.label), h("span", {}, p.allowed ? (p.key === "missing" ? "needs an API key" : p.note) : "not allowed in paranoid mode")));
+        } }, h("b", {}, p.id === now ? `✓  ${p.label}` : p.label), h("span", {}, p.group === "local" ? "on this computer" : p.default_model)));
       }
     }
-    pop.append(h("button", { type: "button", onmousedown: (e) => { e.preventDefault(); pop.hidden = true; go("settings"); } }, h("b", {}, "More model settings…"), h("span", {}, "Model names, keys, custom endpoints")));
+    pop.append(h("div", { class: "sep" }));
+    pop.append(h("button", { type: "button", onmousedown: (e) => { e.preventDefault(); pop.hidden = true; go("settings"); } }, h("b", {}, "Add a provider or key…"), h("span", {}, "Paste a key in Settings, or choose a model name")));
     pop.hidden = false;
     const close = (e) => { if (!pop.contains(e.target)) { pop.hidden = true; document.removeEventListener("mousedown", close); } };
     setTimeout(() => document.addEventListener("mousedown", close), 0);

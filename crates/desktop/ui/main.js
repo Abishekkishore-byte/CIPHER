@@ -45,6 +45,7 @@
   }
 
   // ---- tabs ----
+  // ---- sections ----
   const tabs = [...document.querySelectorAll(".tab")];
   function switchTab(name, focus) {
     for (const t of tabs) {
@@ -55,15 +56,13 @@
     }
     for (const v of document.querySelectorAll(".view")) v.hidden = v.dataset.view !== name;
     if (name === "apps") refreshApps();
+    if (name === "home") renderHome();
   }
-  // A tab list as the platform expects one: arrows and Home/End move between the sections, and
-  // Ctrl+1, 2, 3 jump straight to one from anywhere.
   tabs.forEach((t, i) => {
     t.addEventListener("click", () => switchTab(t.dataset.tab));
     t.addEventListener("keydown", (e) => {
-      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-      const to = step ? (i + step + tabs.length) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -1;
-      if (to >= 0) { e.preventDefault(); switchTab(tabs[to].dataset.tab, true); }
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) { e.preventDefault(); switchTab(tabs[(i + step + tabs.length) % tabs.length].dataset.tab, true); }
     });
   });
   window.addEventListener("keydown", (e) => {
@@ -72,13 +71,14 @@
       switchTab(tabs[Number(e.key) - 1].dataset.tab, true);
     }
   });
-  switchTab("keys");
 
   // ---- what the app reports, and what this window has learned ----
   let models = [];          // providers, without the scripted demo: this app is for real work
   let state = null;
   let expanded = null;      // the provider whose editor is open
-  const results = new Map(); // provider id -> { kind: "ok" | "bad" | "busy", text, spec }
+  const results = new Map(); // provider id -> { kind: "ok" | "bad" | "busy", text, spec, fresh }
+  let active = null;        // the provider Home uses
+  let changing = false;     // the owner pressed Change
 
   const GROUPS = [["free_tier", "list-free", "n-free"], ["paid", "list-paid", "n-paid"], ["local", "list-local", "n-local"]];
   const byId = (id) => models.find((m) => m.id === id);
@@ -86,14 +86,13 @@
   const ready = (m) => (m.group === "local" ? m.running === true : hasKey(m));
   const specOf = (m, name, base) => ({ model: `${m.id}:${(name || m.model || "").trim()}`, base: m.edit_base ? ((base ?? m.base) || "").trim() || null : null });
   const sameSpec = (a, b) => a && b && a.model === b.model && a.base === b.base;
+  const renderProjectState = () => renderHome();
 
   async function refresh() {
     try { state = await invoke("state"); } catch (e) { showError(String(e)); return; }
     $("version").textContent = `v${state.version}`;
     if (state.error) showError(state.error);
     models = state.models.filter((m) => m.group !== "demo");
-    // What the app remembers of earlier real checks: shown, but never counted as fresh — a
-    // project opens only after an answer in this session.
     for (const m of models) {
       if (!m.check || (results.has(m.id) && results.get(m.id).fresh)) continue;
       const c = m.check;
@@ -101,11 +100,157 @@
         text: `${c.ok ? "Connected" : "Not connected"} · ${c.model.slice(c.model.indexOf(":") + 1)} · checked ${ago(c.at)}${c.ok ? "" : `. ${c.text}`}` });
     }
     renderKeys();
-    renderProjects();
-    // The project open when the app was last closed comes back by itself, once.
+    renderHome();
     if (state.reopen) {
       go(`Opening ${state.reopen.name}…`, "open_project", { path: state.reopen.path, model: state.reopen.model, base: state.reopen.base, init: false });
     }
+  }
+
+  // =====================================================================================
+  // Home: find a model by itself, or take any pasted key; then a folder.
+  // =====================================================================================
+
+  /** The model to use without asking: the one used last if it is still ready, else one that
+   *  answered before, else anything ready (a stored key, Ollama running). */
+  function pickActive() {
+    const last = byId(state.default_model);
+    if (last && ready(last)) return last;
+    const answered = models.find((m) => ready(m) && results.get(m.id)?.kind === "ok");
+    return answered || models.find(ready) || null;
+  }
+
+  function renderHome() {
+    if (!state) return;
+    if (!active || !ready(active)) active = pickActive();
+    const connect = changing || !active;
+    $("connect").hidden = !connect;
+    $("ready").hidden = connect;
+    renderRecent();
+    if (connect) {
+      const local = models.find((m) => m.group === "local" && m.running);
+      const aside = $("aside");
+      aside.replaceChildren();
+      if (changing && active) {
+        aside.append("Or use one that is ready: ");
+        models.filter(ready).forEach((m, i) => {
+          if (i) aside.append(" · ");
+          aside.append(h("button", { type: "button", class: "link", onclick: () => { active = m; changing = false; renderHome(); autoTest(); } }, m.label));
+        });
+        aside.append(" · ", h("button", { type: "button", class: "link", onclick: () => { changing = false; renderHome(); } }, "Cancel"));
+      } else if (local) {
+        aside.append(`${local.label} is running on this computer. `, h("button", { type: "button", class: "link", onclick: () => { active = local; renderHome(); autoTest(); } }, `Use ${local.label}`));
+      } else {
+        aside.append("No key yet? ", h("button", { type: "button", class: "link", onclick: () => openLink("https://aistudio.google.com/apikey") }, "Get a free Gemini key"), " in a minute.");
+      }
+      if (!$("paste-key").value) setTimeout(() => $("paste-key").focus(), 0);
+      return;
+    }
+    $("model-label").textContent = active.label;
+    const r = results.get(active.id);
+    const current = (r && r.spec && r.spec.model.startsWith(active.id + ":")) ? r.spec.model.slice(active.id.length + 1) : active.model;
+    fillModels(active, current);
+    const dot = $("model-dot"), st = $("model-state");
+    if (r && r.kind === "busy") { dot.className = "pulse busy"; st.className = "model-state"; st.textContent = "checking…"; $("ready-title").textContent = "Checking your model"; }
+    else if (r && r.kind === "ok") { dot.className = "pulse ok"; st.className = "model-state"; st.textContent = r.fresh ? (r.text.match(/\d+ ms/) || ["ready"])[0] : "ready"; $("ready-title").textContent = "Ready to work"; }
+    else if (r && r.kind === "bad") { dot.className = "pulse"; st.className = "model-state bad"; st.textContent = "not answering"; $("ready-title").textContent = "Your model did not answer"; }
+    else { dot.className = "pulse"; st.className = "model-state"; st.textContent = ""; $("ready-title").textContent = "Ready to work"; }
+    $("model-state").title = r ? r.text : "";
+  }
+
+  // The model menu offers what the provider says this key can use.
+  const lists = new Map();
+  async function fillModels(m, current) {
+    const sel = $("model-name");
+    if (sel.dataset.for !== m.id) {
+      sel.dataset.for = m.id;
+      sel.replaceChildren(h("option", { value: current, selected: true }, current));
+    }
+    if (!lists.has(m.id)) lists.set(m.id, invoke("list_models", { model: `${m.id}:${m.model}`, base: m.edit_base ? m.base : null }).catch(() => []));
+    const names = await lists.get(m.id);
+    if (sel.dataset.for !== m.id || !Array.isArray(names) || !names.length) return;
+    const all = names.includes(current) ? names : [current, ...names];
+    if (sel.options.length === all.length) return;
+    sel.replaceChildren(...all.map((n) => h("option", { value: n, selected: n === current }, n)));
+  }
+  $("model-name").addEventListener("change", () => { if (active) { active.model = $("model-name").value; autoTest(); } });
+
+  /** Ask the active model one fixed question, quietly, so Home can say it is ready. */
+  async function autoTest() {
+    if (!active) return false;
+    const spec = specOf(active, $("model-name").value || active.model);
+    results.set(active.id, { kind: "busy", text: "", spec });
+    renderHome();
+    const ok = await test(active, spec);
+    renderHome();
+    return ok;
+  }
+
+  $("model-change").addEventListener("click", () => { changing = true; renderHome(); });
+
+  $("paste").addEventListener("submit", (e) => { e.preventDefault(); connect(); });
+  async function connect(provider) {
+    const key = $("paste-key").value.trim();
+    const status = $("paste-status");
+    if (!key) { status.className = "status"; status.textContent = "Paste a key first."; return; }
+    showError("");
+    $("choose").hidden = true;
+    $("paste-go").disabled = true;
+    status.className = "status busy";
+    status.textContent = provider ? `Trying ${byId(provider)?.label || provider}…` : "Recognising the key, finding a model, checking it answers…";
+    let r;
+    try { r = await invoke("auto_connect", { key, provider: provider || null }); }
+    catch (e) {
+      $("paste-go").disabled = false;
+      status.className = "status bad";
+      status.textContent = `Not connected.\n${String(e)}`;
+      return;
+    }
+    $("paste-go").disabled = false;
+    if (r.ask) {
+      status.className = "status"; status.textContent = "";
+      $("choose-list").replaceChildren(...r.ask.map((p) => h("button", { type: "button", class: "chip-btn", onclick: () => connect(p.provider) }, p.label)));
+      $("choose").hidden = false;
+      return;
+    }
+    $("paste-key").value = "";
+    status.className = "status"; status.textContent = "";
+    lists.set(r.provider, Promise.resolve(r.models || []));
+    changing = false;
+    await refresh();
+    active = byId(r.provider);
+    if (active) active.model = r.model;
+    results.set(r.provider, { kind: "ok", fresh: true, text: `Connected · ${r.model} · answered in ${r.millis} ms`, spec: { model: r.spec, base: null } });
+    renderKeys();
+    renderHome();
+  }
+
+  $("open-folder").addEventListener("click", async () => {
+    if (!active) return;
+    showError("");
+    const spec = specOf(active, $("model-name").value || active.model);
+    const r = results.get(active.id);
+    if (!(r && r.kind === "ok" && r.fresh && sameSpec(r.spec, spec))) {
+      if (!(await autoTest())) { showError(`${active.label} did not answer, so no project was opened.\n${results.get(active.id).text}`); return; }
+    }
+    const path = await invoke("pick_folder").catch((e) => { showError(String(e)); return null; });
+    if (!path) return;
+    go("Starting CIPHER…", "open_project", { path, model: spec.model, base: spec.base, init: true });
+  });
+
+  function renderRecent() {
+    const list = $("recent");
+    const items = (state.recent || []).filter((r) => r.model !== "demo");
+    $("recent-wrap").hidden = !items.length;
+    list.replaceChildren(...items.map((r) => {
+      const li = h("li", { class: r.exists ? "" : "gone", title: r.exists ? `Open ${r.path}` : `${r.path} is not there any more` },
+        h("span", { class: "rec-ico", "aria-hidden": "true" }, (r.name || "?").slice(0, 1).toUpperCase()),
+        h("span", { class: "rec-text" }, h("span", { class: "rec-name" }, r.name), h("span", { class: "rec-path" }, `${r.path} · ${r.model_label}`)),
+        h("button", { type: "button", class: "btn quiet small rec-forget", "aria-label": `Remove ${r.name} from this list`,
+          onclick: async (e) => { e.stopPropagation(); await invoke("forget", { path: r.path }); refresh(); } }, "✕"));
+      if (r.exists) li.addEventListener("click", () => go(`Opening ${r.name}…`, "open_project", { path: r.path, model: r.model, base: r.base, init: false }));
+      return li;
+    }));
+    $("count-keys").textContent = models.filter(ready).length || "";
   }
 
   // =====================================================================================
@@ -310,81 +455,6 @@
     $("count-keys").textContent = n ? String(n) : "";
   }
 
-  // =====================================================================================
-  // Projects
-  // =====================================================================================
-
-  // Only a ready model can be chosen: with none ready, the select's fallback option must not count.
-  const chosen = () => { const m = byId($("open-provider").value); return m && ready(m) ? m : null; };
-
-  function renderProjects() {
-    const select = $("open-provider");
-    const keep = select.value;
-    const want = [keep, state.default_model].find((id) => byId(id) && ready(byId(id))) || (models.find(ready) || {}).id;
-    select.replaceChildren(
-      ...[["free_tier", "Cloud · free tier"], ["paid", "Cloud · paid"], ["local", "On this computer"]].map(([g, label]) =>
-        h("optgroup", { label },
-          models.filter((m) => m.group === g).map((m) =>
-            h("option", { value: m.id, disabled: !ready(m), selected: m.id === want },
-              m.label + (ready(m) ? "" : m.group === "local" ? " — not running" : " — no key"))))));
-    showChosen();
-
-    const list = $("recent");
-    list.replaceChildren(...state.recent.map((r) =>
-      h("li", {},
-        h("div", {},
-          h("div", { class: "rec-name" }, r.name, r.exists ? null : h("span", { class: "gone" }, "folder not found")),
-          h("div", { class: "rec-path" }, r.path),
-          h("div", { class: "rec-model" }, r.model_label)),
-        h("div", { class: "rec-actions" },
-          h("button", { type: "button", class: "btn small", disabled: !r.exists, title: r.exists ? `Open ${r.path}` : `${r.path} is not there any more`,
-            onclick: () => go(`Opening ${r.name}…`, "open_project", { path: r.path, model: r.model, base: r.base, init: false }) }, "Open"),
-          h("button", { type: "button", class: "btn small quiet", title: "Remove from this list", "aria-label": `Remove ${r.name} from this list`,
-            onclick: async () => { await invoke("forget", { path: r.path }); refresh(); } }, "✕")))));
-    const n = list.children.length;
-    $("recent-empty").hidden = n > 0;
-    $("count-projects").textContent = n ? String(n) : "";
-  }
-
-  function showChosen() {
-    const m = chosen();
-    $("open-model-field").hidden = !m;
-    $("open-base-field").hidden = !m || !m.edit_base;
-    if (m) {
-      $("open-model").value = m.model;
-      $("open-model").placeholder = m.model || "model name";
-      $("open-base").value = m.base || "";
-      $("open-base").placeholder = m.id === "custom" ? "https://your-endpoint/v1" : m.base;
-    }
-    offerModels(m);
-    renderProjectState();
-  }
-
-  function renderProjectState() {
-    const m = chosen();
-    const line = $("open-state");
-    const pick = $("open-pick");
-    if (!m) {
-      line.className = "ready-line warn";
-      line.replaceChildren("No model is ready yet. ", h("button", { type: "button", class: "link", onclick: () => switchTab("keys") }, "Add an API key"), " first.");
-      pick.disabled = true;
-      return;
-    }
-    if (m.edit_base && !$("open-base").value.trim()) {
-      line.className = "ready-line warn";
-      line.textContent = "Give the server address first.";
-      pick.disabled = true;
-      return;
-    }
-    const r = results.get(m.id);
-    const spec = specOf(m, $("open-model").value, $("open-base").value);
-    pick.disabled = false;
-    if (r && sameSpec(r.spec, spec) && r.kind === "ok") { line.className = "ready-line ok"; line.textContent = r.text; }
-    else if (r && sameSpec(r.spec, spec) && r.kind === "bad") { line.className = "ready-line warn"; line.textContent = r.text; }
-    else { line.className = "ready-line"; line.textContent = `${m.label} · ${spec.model.slice(m.id.length + 1)} — tested when you open a folder`; }
-    if (r && r.kind === "ok" && !r.fresh && sameSpec(r.spec, spec)) line.textContent += " — checked again when you open a folder";
-  }
-
   /** "just now", "5 min ago", "2 h ago", "3 d ago". */
   function ago(at) {
     const s = Math.max(0, Math.floor(Date.now() / 1000) - at);
@@ -394,52 +464,6 @@
     return `${Math.floor(s / 86400)} d ago`;
   }
 
-  // ---- the models a provider really offers, for the model field ----
-  const lists = new Map(); // provider id + address -> Promise<string[] | {error}>
-  async function offerModels(m) {
-    const note = $("open-models-note");
-    const list = $("open-models");
-    list.replaceChildren();
-    note.textContent = "";
-    if (!m) return;
-    const base = m.edit_base ? ($("open-base").value.trim() || null) : null;
-    const key = `${m.id}|${base || ""}`;
-    if (!lists.has(key)) {
-      lists.set(key, invoke("list_models", { model: `${m.id}:${m.model}`, base }).catch((e) => ({ error: String(e) })));
-    }
-    note.textContent = `Asking ${m.label} which models this key can use…`;
-    const got = await lists.get(key);
-    if ((chosen() || {}).id !== m.id) return; // the owner picked another provider meanwhile
-    if (Array.isArray(got)) {
-      list.replaceChildren(...got.map((name) => h("option", { value: name })));
-      note.textContent = got.length ? `${got.length} model${got.length === 1 ? "" : "s"} from ${m.label} — start typing to pick one` : "";
-    } else {
-      lists.delete(key); // try again next time
-      note.textContent = "";
-    }
-  }
-
-  $("open-provider").addEventListener("change", showChosen);
-  $("open-model").addEventListener("input", renderProjectState);
-  $("open-base").addEventListener("input", renderProjectState);
-
-  $("open-pick").addEventListener("click", async () => {
-    const m = chosen();
-    if (!m) return;
-    showError("");
-    const spec = specOf(m, $("open-model").value, $("open-base").value);
-    // Open only with a model that answers: a failed check says why, here, before any project opens.
-    const r = results.get(m.id);
-    if (!(r && r.kind === "ok" && r.fresh && sameSpec(r.spec, spec))) {
-      $("open-pick").disabled = true;
-      const ok = await test(m, spec);
-      $("open-pick").disabled = false;
-      if (!ok) { showError(`${m.label} did not answer, so no project was opened.\n${results.get(m.id).text}`); return; }
-    }
-    const path = await invoke("pick_folder").catch((e) => { showError(String(e)); return null; });
-    if (!path) return;
-    go("Starting CIPHER…", "open_project", { path, model: spec.model, base: spec.base, init: $("open-init").checked });
-  });
 
   // =====================================================================================
   // Connected apps
@@ -508,6 +532,7 @@
   // an editor is open, where a re-render would drop what the owner was typing.
   window.addEventListener("focus", () => { if (!expanded) refresh(); });
 
-  refresh();
+  // Start: find a model by itself and check it quietly, unless a project is about to reopen.
+  refresh().then(() => { if (state && !state.reopen && active && results.get(active.id)?.fresh !== true) autoTest(); });
   refreshApps();
 })();

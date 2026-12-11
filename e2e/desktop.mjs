@@ -26,7 +26,9 @@ await new Promise((resolve) => {
   scaffold.stdout.on("data", (d) => { out += d; if (out.includes("sign in")) { scaffold.kill(); resolve(); } });
   setTimeout(() => { scaffold.kill(); resolve(); }, 30000);
 });
-const env = { ...process.env, APPDATA: `${A}/appdata-desktop`, CIPHER_HOME: `${A}/home-desktop`, CIPHER_CONNECTIONS: `${A}/conn-desktop.json`,
+// The credential store is shut out: the owner's own keys must not change what this suite sees,
+// and Home must not test them against a real provider on every run.
+const env = { ...process.env, CIPHER_NO_CREDENTIAL_STORE: "1", APPDATA: `${A}/appdata-desktop`, CIPHER_HOME: `${A}/home-desktop`, CIPHER_CONNECTIONS: `${A}/conn-desktop.json`,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9350" };
 const procs = (pattern) => {
   const out = execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '${pattern}' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine }"`, { encoding: "utf8" });
@@ -43,24 +45,28 @@ try {
   const js = (code) => page.eval(code);
   const text = (sel) => js(`return [...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent).join('\\n')`);
 
-  // ---- the welcome screen: API keys, Projects, Connected apps ----------------------------
-  check("the window opens on the API keys screen", (await text(".view:not([hidden]) h1")).includes("API keys"), await text("body"));
+  // ---- Home: with no key anywhere, one box that takes any key ------------------------------
+  check("the window opens on Home, asking for a key", (await text(".view:not([hidden]) h1")).includes("Connect a model") && await js(`return !document.getElementById('connect').hidden && document.getElementById('ready').hidden`), await text("body"));
   const version = readFileSync(`${REPO}/Cargo.toml`, "utf8").match(/^version = "(.+)"/m)[1];
   check("it shows its version", (await text("#version")).includes(version), await text("#version"));
+  await js(`const k = document.getElementById('paste-key'); k.value = 'Xk3pQ9wZr7Lm2Vb8plainrandom'; document.getElementById('paste').requestSubmit()`);
+  let asked = "";
+  for (let i = 0; i < 20 && !asked; i++) { await sleep(250); asked = await js(`return document.getElementById('choose').hidden ? '' : [...document.querySelectorAll('#choose-list button')].map(b => b.textContent).join(',')`); }
+  check("a key of no known shape asks which provider, without trying any", /Groq/.test(asked) && !/Custom/.test(asked), asked);
+  check("…and nothing was stored", !(await js(`return (await window.__TAURI__.core.invoke('state')).models.some(m => m.key === 'stored')`)));
+  await js(`document.getElementById('paste-key').value = ''`);
+
+  // ---- Keys: every provider, by hand -------------------------------------------------------
+  await js(`document.querySelector('.tab[data-tab="keys"]').click()`);
+  await sleep(300);
   const rows = await js(`return [...document.querySelectorAll('.row[data-provider]')].map(r => r.dataset.provider)`);
   check("the key list has local and cloud providers", ["ollama", "lmstudio", "groq", "openai", "custom"].every((v) => rows.includes(v)), rows);
-  check("the scripted demo is not offered", !rows.includes("demo") && !(await js(`return [...document.querySelectorAll('#open-provider option')].some(o => o.value === 'demo')`)), rows);
-  // Groq is the provider this suite assumes has no key (the console suite does the same with Cerebras).
+  check("the scripted demo is not offered", !rows.includes("demo"), rows);
   const groq = await js(`const r = document.querySelector('.row[data-provider="groq"]'); return r.querySelector('.chip').textContent + ' | ' + r.querySelector('button').textContent`);
-  if (groq.startsWith("no key")) {
-    check("a provider without a key says so and offers to add one", groq === "no key | Add key", groq);
-    await js(`document.querySelector('.row[data-provider="groq"] button').click()`);
-    check("…and Add key opens a hidden key field", await js(`const i = document.getElementById('key-groq'); return !!i && i.type === 'password'`));
-    await js(`document.querySelector('.row[data-provider="groq"] .btn').click()`);
-    await js(`document.querySelector('.tab[data-tab="projects"]').click()`);
-    check("a provider without a key cannot be chosen to open a folder", await js(`return document.querySelector('#open-provider option[value="groq"]').disabled`));
-    await js(`document.querySelector('.tab[data-tab="keys"]').click()`);
-  }
+  check("a provider without a key says so and offers to add one", groq === "no key | Add key", groq);
+  await js(`document.querySelector('.row[data-provider="groq"] button').click()`);
+  check("…and Add key opens a hidden key field", await js(`const i = document.getElementById('key-groq'); return !!i && i.type === 'password'`));
+  await js(`document.querySelector('.row[data-provider="groq"] .btn').click()`);
   const hint = await js(`return JSON.stringify(await window.__TAURI__.core.invoke('key_hint', { provider: 'openai', key: 'sk-ant-api03-not-a-real-key' }))`);
   check("a key pasted under the wrong provider is recognised", /"provider":"anthropic"/.test(hint), hint);
   const none = await js(`return JSON.stringify(await window.__TAURI__.core.invoke('key_hint', { provider: 'gemini', key: 'AIza-not-a-real-key' }))`);
@@ -93,7 +99,7 @@ try {
   const ipc = await js(`
     if (!window.__TAURI__ || !window.__TAURI__.core) return 'no ipc object';
     const out = [];
-    for (const [cmd, args] of [['state', {}], ['connections_state', {}], ['save_key', { provider: 'cerebras', key: 'x' }], ['open_project', { path: 'C:/', model: 'demo', base: null, init: false }], ['key_hint', { provider: 'openai', key: 'sk-ant-x' }], ['list_models', { model: 'groq', base: null }], ['test_model', { model: 'groq', base: null }]]) {
+    for (const [cmd, args] of [['state', {}], ['connections_state', {}], ['save_key', { provider: 'cerebras', key: 'x' }], ['open_project', { path: 'C:/', model: 'demo', base: null, init: false }], ['key_hint', { provider: 'openai', key: 'sk-ant-x' }], ['auto_connect', { key: 'gsk_x', provider: null }], ['list_models', { model: 'groq', base: null }], ['test_model', { model: 'groq', base: null }]]) {
       try { await window.__TAURI__.core.invoke(cmd, args); out.push(cmd + ': ALLOWED'); } catch (e) { out.push(cmd + ': ' + (/not allowed/.test(String(e)) ? 'refused' : String(e))); }
     }
     return out.join('; ');`);

@@ -3,6 +3,32 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.5.1 — 11 December 2026
+
+Found by driving CIPHER with a real model (Google Gemini) for the first time.
+
+**The app, simpler**
+- **Paste any key, and it connects itself.** Home is one box: CIPHER recognises the provider from
+  the key, stores it there, asks the provider which models the key may use, picks one, and checks
+  it answers. No provider list, no model names. A key of no known shape asks which provider it is
+  from; a key is never sent to a provider that did not issue it, and a failed try puts back the
+  key that was stored before.
+- **It finds a model by itself** at start: the one used last, else one that answered before, else
+  any stored key or a local server that is running, and checks it quietly.
+- A sleeker layout: a top bar (Home · Keys · Apps), one centred card with the connected model and
+  its model menu, recent projects as cards. The full provider list is under Keys.
+- The console's model menu lists only what can be switched to now (a key stored, a local server
+  that answers), instead of every provider.
+- The app never starts a demo session, even for a sample folder made by an older CIPHER.
+
+- **Gemini tool use works.** Current Gemini models require the `thought_signature` they attach to
+  each tool call to be sent back; CIPHER dropped it, so the second request of any task failed with
+  HTTP 400. It is now kept (opaquely) and returned only to the provider that issued it; Vertex too.
+- **Editing Windows files works.** A multi-line `edit_file` failed on CRLF files, which is how git
+  checks files out on Windows. It now matches and keeps the file's line endings, and `write_file`
+  keeps a CRLF file CRLF.
+- Gemini's default model is `gemini-3.5-flash-lite` (the old default is closed to new keys).
+
 ## 0.5.0 — 10 December 2026
 
 **The app**

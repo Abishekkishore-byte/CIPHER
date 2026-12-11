@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-api"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-core",
  "cipher-store",
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-api",
  "cipher-core",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "once_cell",
  "regex",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-desktop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-mcp",
  "cipher-model",
@@ -674,11 +674,12 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "zeroize",
 ]
 
 [[package]]
 name = "cipher-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "cipher-core",
@@ -692,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-model"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-core",
  "cipher-tools",
@@ -707,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -722,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-tools"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-core",
  "once_cell",
@@ -735,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-wasm"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cipher-core",
  "serde",

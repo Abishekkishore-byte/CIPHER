@@ -15,14 +15,13 @@ Apps*. Installing over an older version replaces it and keeps your keys, project
 Prefer nothing installed? Unzip `cipher-0.5.0-windows-x86_64.zip` anywhere and double-click
 `CIPHER Desktop.exe`.
 
-CIPHER opens in its own window — no terminal, no browser tab — with three sections down the
-left:
+CIPHER opens in its own window — no terminal, no browser tab — with three sections:
 
 | section | what is there |
 |---|---|
-| **API keys** | every provider, whether it is ready, and a field to paste its key. A key is tested the moment you save it |
-| **Projects** | pick a model that is ready, choose a folder, and the console opens on it; your recent projects |
-| **Connected apps** | Blender, a browser, GitHub and more over MCP, or import what Claude Desktop or Cursor already use |
+| **Home** | paste any key and it connects itself; the model in use, **Open a project folder**, and your recent projects |
+| **Keys** | every provider, whether it is ready, and a field for each key |
+| **Apps** | Blender, a browser, GitHub and more over MCP, or import what Claude Desktop or Cursor already use |
 
 Once a project is open, the menus do the rest:
 
@@ -38,9 +37,10 @@ engine as a command for the terminal — everything below works there too.
 
 ## 1. Connect a model — one key, one minute
 
-In the app: **API keys**, then **Add key** on a provider, paste, press Enter. CIPHER stores the
-key in Windows Credential Manager and asks the model one fixed question; it says **Connected**
-only when the model really answered, and otherwise says why in the provider's own words. In a
+In the app: paste any API key into the box on **Home** and press Enter. CIPHER recognises the
+provider from the key, stores it in Windows Credential Manager, picks a model the key can use and
+asks it one fixed question; it says **Ready** only when the model really answered, and otherwise
+says why in the provider's own words. (**Keys** lists every provider, for managing them by hand.) In a
 terminal: `cipher models connect gemini` (the key is typed at a hidden prompt) and
 `cipher models` to see every provider and whether it is ready.
 
@@ -49,8 +49,7 @@ A free tier is enough to start: **Google Gemini** (a key from aistudio.google.co
 refuse each other's keys, so put it under Vertex AI. Whichever you pick, the model only ever
 sees references like `CREDENTIAL_01`, never your secrets.
 
-Then **Projects** → choose the model → **Choose a folder…**. A project opens only with a model
-that has just answered.
+Then **Open a project folder**. A project opens only with a model that has just answered.
 
 **No key yet?** In a terminal, `cipher demo` creates a small project with generated, fake secrets
 (`./cipher-demo`), committed to a fresh git repository when git is installed, and opens the

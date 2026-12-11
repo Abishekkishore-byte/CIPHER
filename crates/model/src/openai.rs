@@ -40,7 +40,10 @@ impl OpenAiCompatible {
     }
 }
 
-fn wire_messages(request: &ModelRequest) -> Vec<Value> {
+/// Google's documented stand-in for a signature it did not issue (history from another model).
+const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
+
+fn wire_messages(request: &ModelRequest, provider: &str) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
         out.push(match message {
@@ -53,7 +56,7 @@ fn wire_messages(request: &ModelRequest) -> Vec<Value> {
                             .iter()
                             .enumerate()
                             .map(|(i, c)| {
-                                json!({
+                                let mut item = json!({
                                     "id": c.id.clone().unwrap_or_else(|| format!("call_{i}")),
                                     "type": "function",
                                     "function": {
@@ -61,7 +64,14 @@ fn wire_messages(request: &ModelRequest) -> Vec<Value> {
                                         // Back out to a string, the way this format wants it.
                                         "arguments": c.arguments.to_string(),
                                     }
-                                })
+                                });
+                                let own = c.provider_data.as_ref().filter(|d| d["provider"] == provider);
+                                if let Some(extra) = own.and_then(|d| d.get("extra_content")) {
+                                    item["extra_content"] = extra.clone();
+                                } else if provider == "gemini" && i == 0 && own.is_none() {
+                                    item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
+                                }
+                                item
                             })
                             .collect(),
                     );
@@ -88,7 +98,7 @@ impl ModelProvider for OpenAiCompatible {
     fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
         let mut body = json!({
             "model": self.model,
-            "messages": wire_messages(request),
+            "messages": wire_messages(request, &self.provider),
             "temperature": request.temperature,
         });
         if !request.tools.is_empty() {
@@ -123,7 +133,13 @@ impl ModelProvider for OpenAiCompatible {
             headers.push(("x-title", "CIPHER"));
         }
         let response = crate::http::post(&url, &headers, &body, 300)?;
-        parse(&response)
+        let mut reply = parse(&response)?;
+        for call in &mut reply.calls {
+            if let Some(data) = call.provider_data.as_mut() {
+                data["provider"] = json!(self.provider);
+            }
+        }
+        Ok(reply)
     }
 }
 
@@ -145,6 +161,7 @@ fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
                 json!({"_unparsed_arguments": raw})
             });
             let mut call = ToolCall::new(name, arguments);
+            call.provider_data = item.get("extra_content").map(|extra| json!({"extra_content": extra}));
             if let Some(id) = item.get("id").and_then(Value::as_str) {
                 call = call.with_id(id);
             }
@@ -206,7 +223,7 @@ mod tests {
             tool: "read_file".into(),
             content: "text".into(),
         });
-        let wire = wire_messages(&request);
+        let wire = wire_messages(&request, "openai");
         assert_eq!(wire[1]["tool_call_id"], "call_abc");
     }
 
@@ -217,9 +234,35 @@ mod tests {
             content: String::new(),
             calls: vec![ToolCall::new("read_file", json!({"path": "a"}))],
         });
-        let wire = wire_messages(&request);
+        let wire = wire_messages(&request, "openai");
         let arguments = wire[1]["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
         assert_eq!(serde_json::from_str::<Value>(arguments).unwrap()["path"], "a");
+    }
+
+    #[test]
+    fn a_thought_signature_goes_back_to_the_provider_that_issued_it_and_no_other() {
+        let response = json!({"choices": [{"message": {"tool_calls": [{
+            "id": "c1", "type": "function", "extra_content": {"google": {"thought_signature": "SIG123"}},
+            "function": {"name": "read_file", "arguments": "{}"}
+        }]}}]});
+        let mut call = parse(&response).unwrap().calls.remove(0);
+        call.provider_data.as_mut().unwrap()["provider"] = json!("gemini");
+        let mut request = ModelRequest::new("s", Target::RemoteModel);
+        request.push(Message::Assistant { content: String::new(), calls: vec![call] });
+        let back = wire_messages(&request, "gemini");
+        assert_eq!(back[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG123");
+        assert!(wire_messages(&request, "openai")[1]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn history_from_another_model_gets_googles_skip_marker_only_on_gemini() {
+        let mut request = ModelRequest::new("s", Target::RemoteModel);
+        request.push(Message::Assistant {
+            content: String::new(),
+            calls: vec![ToolCall::new("read_file", json!({"path": "a"}))],
+        });
+        assert_eq!(wire_messages(&request, "gemini")[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
+        assert!(wire_messages(&request, "groq")[1]["tool_calls"][0].get("extra_content").is_none());
     }
 
     #[test]

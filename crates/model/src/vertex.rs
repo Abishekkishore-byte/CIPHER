@@ -88,8 +88,16 @@ fn contents(request: &ModelRequest) -> Vec<Value> {
                 if !content.is_empty() {
                     parts.push(json!({"text": content}));
                 }
-                for call in calls {
-                    parts.push(json!({"functionCall": {"name": call.tool, "args": call.arguments}}));
+                for (i, call) in calls.iter().enumerate() {
+                    let mut part = json!({"functionCall": {"name": call.tool, "args": call.arguments}});
+                    let signature = call.provider_data.as_ref().and_then(|d| d.get("thoughtSignature"));
+                    if let Some(s) = signature {
+                        part["thoughtSignature"] = s.clone();
+                    } else if i == 0 {
+                        // Google's documented stand-in, for history another model produced.
+                        part["thoughtSignature"] = json!("skip_thought_signature_validator");
+                    }
+                    parts.push(part);
                 }
                 if parts.is_empty() {
                     parts.push(json!({"text": "(no output)"}));
@@ -153,6 +161,7 @@ fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
             let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
             let mut tc = ToolCall::new(name, call.get("args").cloned().unwrap_or_else(|| json!({})));
             tc.id = call.get("id").and_then(Value::as_str).map(str::to_string);
+            tc.provider_data = part.get("thoughtSignature").map(|s| json!({"thoughtSignature": s}));
             calls.push(tc);
         }
     }

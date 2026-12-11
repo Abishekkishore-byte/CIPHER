@@ -92,11 +92,16 @@ pub struct ToolCall {
     pub arguments: Value,
     /// Set when a model asked for this call, so the outcome can be reported back to it.
     pub id: Option<String>,
+    /// Data a provider attached to its call and requires back with the history, such as Gemini's
+    /// `thought_signature`. Opaque to the harness: never read, never executed, sent back only to
+    /// the provider that issued it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_data: Option<Value>,
 }
 
 impl ToolCall {
     pub fn new(tool: &str, arguments: Value) -> Self {
-        Self { tool: tool.into(), arguments, id: None }
+        Self { tool: tool.into(), arguments, id: None, provider_data: None }
     }
 
     pub fn with_id(mut self, id: impl Into<String>) -> Self {

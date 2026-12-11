@@ -7,83 +7,98 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="shell">
-  <nav class="rail" aria-label="CIPHER">
-    <div class="brand">
-      <img src="icon.png" alt="">
-      <span>CIPHER</span><span class="ver" id="version"></span>
-    </div>
-    <ul class="tabs" role="tablist">
-      <li><button type="button" class="tab" role="tab" data-tab="keys" aria-selected="true">API keys <span class="count" id="count-keys"></span></button></li>
-      <li><button type="button" class="tab" role="tab" data-tab="projects">Projects <span class="count" id="count-projects"></span></button></li>
-      <li><button type="button" class="tab" role="tab" data-tab="apps">Connected apps <span class="count" id="count-apps"></span></button></li>
-    </ul>
-    <p class="foot">Keys are kept in Windows Credential Manager. The console listens on 127.0.0.1 only, and a cloud model is only ever handed references.</p>
+<header class="bar">
+  <div class="brand"><img src="icon.png" alt=""><span>CIPHER</span><span class="ver" id="version"></span></div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" class="tab" role="tab" data-tab="home" aria-selected="true">Home</button>
+    <button type="button" class="tab" role="tab" data-tab="keys">Keys <span class="count" id="count-keys"></span></button>
+    <button type="button" class="tab" role="tab" data-tab="apps">Apps <span class="count" id="count-apps"></span></button>
   </nav>
+</header>
 
-  <main class="pane">
-    <div class="notice" role="alert"><div id="error" hidden><span id="error-text"></span><button type="button" id="error-close" aria-label="Dismiss">✕</button></div></div>
+<div class="notice" role="alert"><div id="error" hidden><span id="error-text"></span><button type="button" id="error-close" aria-label="Dismiss">✕</button></div></div>
 
-    <!-- API keys -->
-    <section class="view" data-view="keys">
-      <header class="head">
-        <h1>API keys</h1>
-        <p>Add a key for the model you want to work with. It is tested the moment you save it, and kept in Windows Credential Manager, never in a file. A cloud model only ever sees references, never your secrets.</p>
-      </header>
-      <h2 class="section">Cloud · free tier <span class="n" id="n-free"></span></h2>
-      <div class="list" id="list-free"></div>
-      <h2 class="section">Cloud · paid <span class="n" id="n-paid"></span></h2>
-      <div class="list" id="list-paid"></div>
-      <h2 class="section">On this computer <span class="n" id="n-local"></span></h2>
-      <div class="list" id="list-local"></div>
-    </section>
+<main>
+  <!-- Home: one card. A model, then a folder. -->
+  <section class="view home" data-view="home">
+    <div class="stage">
+      <img class="mark" src="icon.png" alt="">
 
-    <!-- Projects -->
-    <section class="view" data-view="projects" hidden>
-      <header class="head">
-        <h1>Projects</h1>
-        <p>Pick a model that is ready, then a folder. CIPHER opens its console on that folder and works there.</p>
-      </header>
-      <div class="box">
-        <label class="field"><span>Model</span><select id="open-provider"></select></label>
-        <label class="field" id="open-model-field"><span>Model name</span><input id="open-model" list="open-models" spellcheck="false" autocomplete="off"></label>
-        <datalist id="open-models"></datalist>
-        <p class="ready-line models-note" id="open-models-note"></p>
-        <label class="field" id="open-base-field" hidden><span>Server address</span><input id="open-base" spellcheck="false" autocomplete="off"></label>
-        <p class="ready-line" id="open-state"></p>
-        <div class="actions">
-          <label class="check"><input type="checkbox" id="open-init" checked> Keep sessions and audit trails in <code>.cipher/</code></label>
-          <button type="button" class="btn primary" id="open-pick">Choose a folder…</button>
+      <!-- No model yet: paste any key -->
+      <div id="connect" class="step" hidden>
+        <h1>Connect a model</h1>
+        <p class="lede">Paste any API key. CIPHER recognises the provider, picks a model the key can use, and checks that it answers.</p>
+        <form class="paste" id="paste" autocomplete="off">
+          <input id="paste-key" type="password" spellcheck="false" placeholder="Paste an API key" aria-label="API key">
+          <button type="submit" class="btn primary" id="paste-go">Connect</button>
+        </form>
+        <div class="choose" id="choose" hidden>
+          <p>Which provider is this key from?</p>
+          <div class="chips" id="choose-list"></div>
         </div>
+        <p class="status" id="paste-status" role="status"></p>
+        <p class="aside" id="aside"></p>
       </div>
+
+      <!-- A model is ready -->
+      <div id="ready" class="step" hidden>
+        <h1 id="ready-title">Ready</h1>
+        <div class="model">
+          <span class="pulse" id="model-dot" aria-hidden="true"></span>
+          <div class="model-text">
+            <b id="model-label"></b>
+            <label class="model-pick"><span class="sr-only">Model</span><select id="model-name"></select></label>
+          </div>
+          <span class="model-state" id="model-state"></span>
+          <button type="button" class="btn quiet small" id="model-change">Change</button>
+        </div>
+        <button type="button" class="btn primary big" id="open-folder">Open a project folder</button>
+        <p class="aside">Secrets in your files reach the model only as references like <code>CREDENTIAL_01</code>.</p>
+      </div>
+    </div>
+
+    <div class="recent-wrap" id="recent-wrap" hidden>
       <h2 class="section">Recent</h2>
       <ul class="recent" id="recent"></ul>
-      <p class="empty" id="recent-empty" hidden>Nothing opened yet.</p>
-    </section>
+    </div>
+  </section>
 
-    <!-- Connected apps -->
-    <section class="view" data-view="apps" hidden>
-      <header class="head">
-        <h1>Connected apps</h1>
-        <p>Blender, a browser, GitHub and more, over MCP. They start with the next project you open, their actions ask first, and none of them is ever handed your secrets.</p>
-      </header>
-      <div class="list" id="app-list"></div>
-      <h2 class="section">Add an app</h2>
-      <div class="box">
-        <label class="field"><span>App</span><select id="app-preset"></select></label>
-        <p class="hint" id="app-desc"></p>
-        <div class="stack" id="app-params"></div>
-        <div class="actions"><span></span><button type="button" class="btn primary" id="app-add">Add</button></div>
-      </div>
-      <h2 class="section">Import from Claude Desktop or Cursor</h2>
-      <div class="box">
-        <p class="hint">Paste their <code>mcpServers</code> JSON. Tokens in it are moved to Windows Credential Manager, not kept in a file.</p>
-        <textarea id="app-json" rows="5" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}'></textarea>
-        <div class="actions"><span></span><button type="button" class="btn" id="app-import">Import</button></div>
-      </div>
-    </section>
-  </main>
-</div>
+  <!-- Every provider, for when you want to manage them by hand -->
+  <section class="view" data-view="keys" hidden>
+    <header class="head">
+      <h1>Keys</h1>
+      <p>Every provider CIPHER knows. Keys are kept in Windows Credential Manager, never in a file. You rarely need this page: pasting a key on Home does the same, automatically.</p>
+    </header>
+    <h2 class="section">Cloud · free tier <span class="n" id="n-free"></span></h2>
+    <div class="list" id="list-free"></div>
+    <h2 class="section">Cloud · paid <span class="n" id="n-paid"></span></h2>
+    <div class="list" id="list-paid"></div>
+    <h2 class="section">On this computer <span class="n" id="n-local"></span></h2>
+    <div class="list" id="list-local"></div>
+  </section>
+
+  <!-- Connected apps -->
+  <section class="view" data-view="apps" hidden>
+    <header class="head">
+      <h1>Connected apps</h1>
+      <p>Blender, a browser, GitHub and more, over MCP. They start with the next project you open, their actions ask first, and none of them is ever handed your secrets.</p>
+    </header>
+    <div class="list" id="app-list"></div>
+    <h2 class="section">Add an app</h2>
+    <div class="box">
+      <label class="field"><span>App</span><select id="app-preset"></select></label>
+      <p class="hint" id="app-desc"></p>
+      <div class="stack" id="app-params"></div>
+      <div class="actions"><span></span><button type="button" class="btn primary" id="app-add">Add</button></div>
+    </div>
+    <h2 class="section">Import from Claude Desktop or Cursor</h2>
+    <div class="box">
+      <p class="hint">Paste their <code>mcpServers</code> JSON. Tokens in it are moved to Windows Credential Manager, not kept in a file.</p>
+      <textarea id="app-json" rows="5" spellcheck="false" placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["..."]}}}'></textarea>
+      <div class="actions"><span></span><button type="button" class="btn" id="app-import">Import</button></div>
+    </div>
+  </section>
+</main>
 
 <div class="busy" id="busy" hidden>
   <div class="busy-card" role="status"><span class="spinner" aria-hidden="true"></span><span id="busy-text">Working…</span></div>

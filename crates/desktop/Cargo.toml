@@ -19,3 +19,5 @@ cipher-model = { path = "../model" }
 # The owner's connections file and its presets. The app edits the list; only the engine starts servers.
 cipher-mcp = { path = "../mcp" }
 tauri-plugin-single-instance = "2"
+# Wipes a key held in memory while a pasted one is tried.
+zeroize = "1"
