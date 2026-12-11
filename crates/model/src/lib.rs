@@ -382,6 +382,19 @@ pub fn pick_model(provider: &str, available: &[String]) -> String {
     available.iter().find(|m| usable(m)).cloned().unwrap_or_else(|| default.to_string())
 }
 
+/// The model a provider names as the successor of a retired one, from its error ("…is no longer
+/// available… use models/gemini-3.5-flash-lite"). `None` when the error names none.
+pub fn successor(error: &str) -> Option<String> {
+    let lower = error.to_ascii_lowercase();
+    if !(lower.contains("no longer") || lower.contains("deprecated") || lower.contains("retired") || lower.contains("not found")) {
+        return None;
+    }
+    let at = lower.find("use models/").map(|i| i + "use models/".len())?;
+    let name: String = error[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect();
+    let name = name.trim_end_matches('.').to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The model names in a listing: `data[].id` (OpenAI, Anthropic, most others) or
 /// `models[].name` (Ollama). Google's ids come as `models/gemini-…`; the prefix is dropped,
 /// because the chat endpoint takes the bare name.
@@ -518,6 +531,13 @@ pub(crate) mod http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retired_models_named_successor_is_found() {
+        let said = "the provider does not know this model (HTTP 404). It said: This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
+        assert_eq!(successor(said).as_deref(), Some("gemini-3.5-flash-lite"));
+        assert_eq!(successor("HTTP 401: invalid key"), None);
+    }
 
     #[test]
     fn a_model_is_picked_from_what_the_key_can_use() {

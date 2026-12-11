@@ -685,9 +685,20 @@ async fn auto_connect(app: AppHandle, key: String, provider: Option<String>) -> 
             keys::set(p.id, &key)?;
             let tried = (|| {
                 let available = cipher_model::list_models(&Choice::parse(p.id)?).unwrap_or_default();
-                let model = cipher_model::pick_model(p.id, &available);
-                let choice = Choice::parse(&format!("{}:{model}", p.id))?;
-                let health = cipher_model::health_check(&choice)?;
+                let mut model = cipher_model::pick_model(p.id, &available);
+                let mut choice = Choice::parse(&format!("{}:{model}", p.id))?;
+                let health = match cipher_model::health_check(&choice) {
+                    Ok(h) => h,
+                    // A retired model whose successor the provider names: take the successor.
+                    Err(e) => match cipher_model::successor(&e) {
+                        Some(next) => {
+                            model = next;
+                            choice = Choice::parse(&format!("{}:{model}", p.id))?;
+                            cipher_model::health_check(&choice)?
+                        }
+                        None => return Err(e),
+                    },
+                };
                 Ok::<_, String>(json!({"provider": p.id, "label": p.label, "model": model, "spec": choice.spec(),
                     "millis": health.millis as u64, "models": available}))
             })();

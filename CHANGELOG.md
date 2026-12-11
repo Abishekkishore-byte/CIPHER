@@ -3,6 +3,14 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.5.2 — 11 December 2026
+
+- **A retired model fixes itself.** Google lists models it no longer serves to new keys, and its
+  refusal names the successor ("use models/gemini-3.5-flash-lite"). CIPHER now takes the named
+  successor, checks it, and says so ("gemini-2.5-flash-lite is retired; switched to
+  gemini-3.5-flash-lite") — in the console's Settings, on the app's Home, and when a pasted key
+  connects. Verified against Google with a real key.
+
 ## 0.5.1 — 11 December 2026
 
 Found by driving CIPHER with a real model (Google Gemini) for the first time.

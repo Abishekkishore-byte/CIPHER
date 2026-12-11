@@ -180,7 +180,17 @@
     const spec = specOf(active, $("model-name").value || active.model);
     results.set(active.id, { kind: "busy", text: "", spec });
     renderHome();
-    const ok = await test(active, spec);
+    let ok = await test(active, spec);
+    // A retired model whose successor the provider names: switch to it and check again.
+    const next = !ok && /use models\/([\w.-]+)/i.exec(results.get(active.id)?.text || "");
+    if (next) {
+      const to = next[1].replace(/\.$/, "");
+      active.model = to;
+      const sel = $("model-name");
+      if (![...sel.options].some((o) => o.value === to)) sel.append(h("option", { value: to }, to));
+      sel.value = to;
+      ok = await test(active, specOf(active, to));
+    }
     renderHome();
     return ok;
   }

@@ -1514,8 +1514,22 @@
   // ---- settings -----------------------------------------------------------------------
   // One fixed question to the model: the only honest way to say "connected".
   async function testModel(spec, base) {
-    const r = await attempt(() => api("POST", "/models/test", base ? { spec, base } : { spec }));
-    return r || { connected: false, error: "the engine did not answer" };
+    const once = async (s) => (await attempt(() => api("POST", "/models/test", base ? { spec: s, base } : { spec: s }))) || { connected: false, error: "the engine did not answer" };
+    const r = await once(spec);
+    r.spec = spec;
+    // A provider that retires a model often names its successor ("use models/X"): take it, check
+    // it, and say so — rather than leave the owner to read the error and retype a name.
+    const next = !r.connected && /use (?:models\/)?([\w.-]+-[\w.-]*\d[\w.-]*)/i.exec(r.error || "");
+    if (next && spec.includes(":") && next[1] !== spec.split(":")[1]) {
+      const to = `${spec.split(":")[0]}:${next[1]}`;
+      const again = await once(to);
+      if (again.connected) {
+        again.spec = to;
+        again.replaced = `${spec.split(":")[1]} is retired; switched to ${next[1]}.`;
+        return again;
+      }
+    }
+    return r;
   }
   function settingsPage() {
     if (!S.models) loadModels().then(() => { if (S.view === "settings") renderMain(); });
@@ -1605,7 +1619,7 @@
               h("div", { class: "row" }, h("span", { class: "muted" }, "Now"), h("b", {}, modelName()), h("span", { class: "pill " + (M.local ? "ok" : "accent") }, M.local ? "on this device" : "references only")),
               h("label", { class: "field" }, "Provider", pick), note, nameRow, baseRow, keyBox,
               S.modelTest ? (S.modelTest.connected
-                ? h("div", { class: "notice ok", role: "status" }, h("b", {}, "Connected. "), `${S.modelTest.model} answered in ${S.modelTest.millis} ms.`)
+                ? h("div", { class: "notice ok", role: "status" }, h("b", {}, "Connected. "), `${S.modelTest.replaced ? S.modelTest.replaced + " " : ""}${S.modelTest.model} answered in ${S.modelTest.millis} ms.`)
                 : h("div", { class: "notice bad", role: "alert" }, h("b", {}, "Not connected. "), S.modelTest.error || "")) : null,
               h("div", { class: "row" },
                 h("button", { type: "button", class: "btn primary", onclick: async (e) => {
@@ -1619,6 +1633,7 @@
                     const r = await testModel(spec, addr);
                     S.modelTest = r;
                     if (!r || !r.connected) { renderMain(); return; }
+                    if (r.replaced) { toast(r.replaced); await switchModel(r.spec, addr); return; }
                   }
                   await switchModel(spec, addr);
                 } }, "Use this model"),
