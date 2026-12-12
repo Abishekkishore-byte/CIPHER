@@ -47,7 +47,7 @@ try {
   await p.sleep(800);
   await shot("03-mention-a-file");
   await clear();
-  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[3].click()`);
+  await js(`document.querySelector('.composer .c-foot .cbtn[title="Choose the model"]').click()`);
   await p.sleep(800);
   await shot("04-model-picker");
   await p.key("Escape");

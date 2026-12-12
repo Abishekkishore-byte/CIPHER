@@ -40,7 +40,7 @@
   <section class="hero" id="top">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <a class="eyebrow" href="/download"><span class="pill">v0.5.2</span> New: paste any key and CIPHER connects itself <span aria-hidden="true">→</span></a>
+        <a class="eyebrow" href="/download"><span class="pill">v0.6.0</span> New: Power mode — real work from small, free models <span aria-hidden="true">→</span></a>
         <h1>An AI agent that never sees <span class="grad">your secrets.</span></h1>
         <p class="lede">CIPHER sits between your files and any AI model. Keys, passwords and personal data reach the model as references like <code class="ref">CREDENTIAL_01</code>, and turn back into real values only on the way to disk, for a tool you approved.</p>
         <div class="cta-row hero-cta">
@@ -396,7 +396,7 @@ TIMEOUT = <span class="sa-new">60</span></pre>
       <div class="dl-head">
         <p class="kicker">Download</p>
         <h2 id="download-title">Get CIPHER for Windows</h2>
-        <p class="sub">Version 0.5.2 · released 11 December 2026 · free</p>
+        <p class="sub">Version 0.6.0 · released 12 December 2026 · free</p>
       </div>
       <p class="os-note" id="os-note" hidden></p>
       <div class="dl-options">
@@ -477,8 +477,20 @@ TIMEOUT = <span class="sa-new">60</span></pre>
 
         <h3 class="faq-group">Using it</h3>
         <details>
+          <summary>Can a small or free model really do the work?</summary>
+          <div class="faq-a">
+            <p>That is what Power mode is for. Small models fail in known ways — they change things before looking, copy text loosely, and stop without checking. CIPHER gives them a step-by-step method, applies an edit that matches once spacing is set aside, shows the closest lines when one does not, and repairs tool calls written as almost-JSON. It is on by default for small models such as Gemini flash-lite.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Does it run on a Mac or an iPhone?</summary>
+          <div class="faq-a">
+            <p>The download here is for Windows 10 and 11. A macOS build (Apple silicon and Intel) is being prepared and will be offered here when it has been tested. iPhone and iPad are not supported: CIPHER works on your files and runs commands, which iOS does not allow an app to do.</p>
+          </div>
+        </details>
+        <details>
           <summary>Does the demo use AI?</summary>
-          <div class="faq-a"><p>No. The built-in demo model is a scripted stand-in, labelled as such everywhere it appears, so you can watch the whole mechanism (references, approvals, refusals, the audit trail) without an account or a key.</p></div>
+          <div class="faq-a"><p>No. The app always works with a real model you connect. The <code>cipher demo</code> command in a terminal runs a scripted stand-in, labelled as such everywhere it appears, so you can watch the whole mechanism (references, approvals, refusals, the audit trail) without an account or a key.</p></div>
         </details>
         <details>
           <summary>Which models does it work with?</summary>

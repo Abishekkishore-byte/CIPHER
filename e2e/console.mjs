@@ -270,7 +270,7 @@ try {
   await send("What is in config.py?");
   await idle();
   check("…and the next message goes to it", fakeRequests.length >= 2 && (await text("#thread .a-msg")).includes("fake local model"), `${fakeRequests.length} requests`);
-  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[3].click()`);
+  await js(`document.querySelector('.composer .c-foot .cbtn[title="Choose the model"]').click()`);
   await sleep(400);
   await js(`[...document.querySelectorAll('.composer .pop button')].find(b => b.textContent.includes('Demo')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
   await sleep(1200);
