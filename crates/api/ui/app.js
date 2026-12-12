@@ -25,7 +25,7 @@
   const S = {
     token: read(TOKEN_KEY), project: null, sessions: [], titles: new Map(), view: "chat", current: null,
     data: null, live: null, known: new Set(), revoked: new Set(), revealed: new Map(), open: new Set(), filters: new Set(),
-    trails: null, trail: null, crew: false, models: null, apps: null, changes: null, index: null,
+    trails: null, trail: null, crew: false, power: (() => { const v = local("cipher.power"); return v === "true" ? true : v === "false" ? false : null; })(), models: null, apps: null, changes: null, index: null,
     files: { entries: new Map(), expanded: new Set([""]), selected: null, content: null },
     playground: { text: "Send ₹25,000 to Ravi's account ending 8832.", purpose: "", stage: "execute", result: null },
     diffOpen: new Set(),
@@ -464,7 +464,7 @@
     S.failed = null;
     S.goals.set(id, goal);
     refreshThread(true);
-    const started = await attempt(() => api("POST", `/sessions/${id}/run`, { goal, interactive: true, crew: S.crew, mode: S.mode }));
+    const started = await attempt(() => api("POST", `/sessions/${id}/run`, { goal, interactive: true, crew: S.crew, mode: S.mode, ...(S.power === null ? {} : { power: S.power }) }));
     if (!started) { if (S.current === id) { S.live = null; refreshThread(); } return; }
     poll();
   }
@@ -788,9 +788,14 @@
       input.value += (input.value && !/\s$/.test(input.value) ? " " : "") + "@"; input.focus(); refreshPop(); } }, icon("at"));
     const modeBtn = h("button", { type: "button", class: "cbtn", onclick: cycleMode });
     const crewBtn = h("button", { type: "button", class: "cbtn", title: "Crew: a planner splits the goal between scoped agents", onclick: () => { S.crew = !S.crew; syncComposer(); } }, icon("users"), h("span", {}, "Crew"));
+    // Power mode: auto (on for small models) -> on -> off.
+    const powerBtn = h("button", { type: "button", class: "cbtn", onclick: () => {
+      S.power = S.power === null ? true : S.power === true ? false : null; local("cipher.power", JSON.stringify(S.power)); syncComposer();
+      toast(S.power === null ? "Power mode: automatic — on for small models" : `Power mode ${S.power ? "on" : "off"}`);
+    } }, icon("cpu"), h("span", {}, "Power"));
     const modelBtn = h("button", { type: "button", class: "cbtn", title: "Choose the model", onclick: () => openModelPopover() });
-    S.ui = { input, send, pop, queued, modeBtn, crewBtn, modelBtn };
-    const box = h("div", { class: "composer" }, pop, queued, input, h("div", { class: "c-foot" }, at, modeBtn, crewBtn, modelBtn, send));
+    S.ui = { input, send, pop, queued, modeBtn, crewBtn, powerBtn, modelBtn };
+    const box = h("div", { class: "composer" }, pop, queued, input, h("div", { class: "c-foot" }, at, modeBtn, crewBtn, powerBtn, modelBtn, send));
     syncComposer();
     return box;
   }
@@ -810,6 +815,12 @@
     u.modeBtn.setAttribute("aria-label", `Permission mode: ${m.label}. Click or press Shift+Tab to switch.`);
     u.crewBtn.classList.toggle("on", S.crew);
     u.crewBtn.setAttribute("aria-pressed", S.crew ? "true" : "false");
+    const small = /(^|[^a-z0-9])(lite|mini|nano|haiku|small|instant|tiny|[1-9]b)([^a-z0-9]|$)|gemma|phi/i.test(modelName());
+    const powerOn = S.power === null ? small : S.power;
+    u.powerBtn.classList.toggle("on", powerOn);
+    u.powerBtn.setAttribute("aria-pressed", powerOn ? "true" : "false");
+    clear(u.powerBtn).append(icon("cpu"), h("span", {}, S.power === null ? (small ? "Power · auto" : "Power") : S.power ? "Power on" : "Power off"));
+    u.powerBtn.title = "Power mode: a step-by-step method that lets a small model do real work. " + (S.power === null ? "Automatic: on for small models like this one." : "Click to change.");
     clear(u.modelBtn).append(h("span", { class: "mdot" + (modelLocal() ? " local" : "") }), h("span", {}, modelName()), icon("chevDown"));
     clear(u.queued);
     u.queued.hidden = !S.queue.length;

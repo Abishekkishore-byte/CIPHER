@@ -3,6 +3,33 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.0 — 12 December 2026
+
+**Power mode — real work from small models**
+- Small models fail in known ways, and CIPHER now covers each one. A working method (look first,
+  plan in three lines, one step at a time, check the result) goes to the model; it is on by
+  default for small models (flash-lite, mini, haiku, 7B, 8B…) and is a **Power** button in the
+  console and `--power` / `--no-power` in a terminal.
+- **Forgiving edits.** An edit whose text was copied with different spacing or indentation is
+  applied if it matches exactly one place once whitespace is set aside, in the file's own
+  indentation and line endings. One that matches nothing shows the model the closest lines, so
+  the next try copies them.
+- **Argument repair.** Tool arguments written as almost-JSON — a code fence, single quotes,
+  trailing commas, Python's True/False/None — are repaired instead of failing the call.
+- Verified with Google's gemini-3.5-flash-lite on a real bug: it looked, fixed, and ran the
+  test again to prove the fix.
+
+**Gemini: never the thought_signature error again**
+- Every tool call without a signature of its own carries Google's placeholder, and if Google
+  still refuses one, CIPHER resends once with placeholders throughout — the owner's turn goes on.
+  Vertex AI the same. Covered by a socket-level test.
+
+**macOS**
+- A universal macOS app (Apple silicon and Intel), built on GitHub's Mac runners for each
+  release and attached to it as a `.dmg`. Keys go to the macOS Keychain. Unsigned: the first
+  time, right-click the app and choose Open. iPhone and iPad are not supported: CIPHER works on
+  your files and runs commands, which iOS does not allow an app to do.
+
 ## 0.5.2 — 11 December 2026
 
 - **A retired model fixes itself.** Google lists models it no longer serves to new keys, and its

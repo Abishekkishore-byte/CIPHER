@@ -70,6 +70,11 @@ fn schema(value: &Value) -> Value {
 
 /// The core's flat messages as Gemini contents, consecutive same-role turns merged.
 fn contents(request: &ModelRequest) -> Vec<Value> {
+    contents_with(request, false)
+}
+
+/// `force`: send Google's placeholder on every call (see the OpenAI-format adapter).
+fn contents_with(request: &ModelRequest, force: bool) -> Vec<Value> {
     let mut out: Vec<(String, Vec<Value>)> = Vec::new();
     let mut push = |role: &str, parts: Vec<Value>| {
         if parts.is_empty() {
@@ -88,15 +93,11 @@ fn contents(request: &ModelRequest) -> Vec<Value> {
                 if !content.is_empty() {
                     parts.push(json!({"text": content}));
                 }
-                for (i, call) in calls.iter().enumerate() {
+                for call in calls {
                     let mut part = json!({"functionCall": {"name": call.tool, "args": call.arguments}});
-                    let signature = call.provider_data.as_ref().and_then(|d| d.get("thoughtSignature"));
-                    if let Some(s) = signature {
-                        part["thoughtSignature"] = s.clone();
-                    } else if i == 0 {
-                        // Google's documented stand-in, for history another model produced.
-                        part["thoughtSignature"] = json!("skip_thought_signature_validator");
-                    }
+                    let signature = call.provider_data.as_ref().and_then(|d| d.get("thoughtSignature")).filter(|_| !force);
+                    // Google's documented stand-in, for any call without a signature of its own.
+                    part["thoughtSignature"] = signature.cloned().unwrap_or_else(|| json!("skip_thought_signature_validator"));
                     parts.push(part);
                 }
                 if parts.is_empty() {
@@ -135,7 +136,13 @@ impl ModelProvider for Vertex {
                 .collect();
             body["tools"] = json!([{"functionDeclarations": declarations}]);
         }
-        let response = crate::http::post(&self.url(), &[("x-goog-api-key", &self.key)], &body, 300)?;
+        let response = match crate::http::post(&self.url(), &[("x-goog-api-key", &self.key)], &body, 300) {
+            Err(ModelError::Protocol(e)) if e.contains("thought_signature") || e.contains("thoughtSignature") => {
+                body["contents"] = Value::Array(contents_with(request, true));
+                crate::http::post(&self.url(), &[("x-goog-api-key", &self.key)], &body, 300)?
+            }
+            other => other?,
+        };
         parse(&response)
     }
 }

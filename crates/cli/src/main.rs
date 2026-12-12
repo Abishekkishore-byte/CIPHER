@@ -95,6 +95,8 @@ struct Options {
     port: Option<u16>,
     /// Run each goal with a planner and scoped workers instead of one agent.
     crew: bool,
+    /// `--power` / `--no-power`; none: Power mode follows the model's size.
+    power: Option<bool>,
     /// `--purpose`, `--allow`, `--forbid`: the owner's intent, combined with the project's.
     purpose: Option<String>,
     allow: Option<Vec<String>>,
@@ -177,6 +179,9 @@ OPTIONS
   --mcp <name>       start an MCP server declared in .cipher/config.yaml (repeatable)
   --no-connections   do not start the connections from `cipher connections` this time
   --resume[=ID]      continue the latest saved session, or the one named
+  --power            Power mode: a step-by-step method that lets a small model do real work
+                     (on by default for small models such as flash-lite, mini or 7B;
+                     --no-power turns it off)
   --crew             a planner splits the goal between scoped agents (researcher, coder,
                      tester, reviewer), each seeing only its task and its tools
   --purpose <name>   seal the session to an intent for this purpose (e.g. coding)
@@ -226,6 +231,7 @@ fn parse_args() -> Result<Options, String> {
     let mut resume = None;
     let mut port = None;
     let mut crew = false;
+    let mut power: Option<bool> = None;
     let mut purpose = None;
     let mut allow: Option<Vec<String>> = None;
     let mut forbid = Vec::new();
@@ -252,6 +258,8 @@ fn parse_args() -> Result<Options, String> {
             "--yes" | "-y" => yes = true,
             "--mode" => mode = Mode::parse(&args.next().ok_or("--mode needs ask, auto-edits or plan")?)?,
             "--crew" => crew = true,
+            "--power" => power = Some(true),
+            "--no-power" => power = Some(false),
             "--purpose" => purpose = Some(args.next().ok_or("--purpose needs a name")?),
             "--allow" => allow
                 .get_or_insert_with(Vec::new)
@@ -304,6 +312,7 @@ fn parse_args() -> Result<Options, String> {
         resume,
         port,
         crew,
+        power,
         purpose,
         allow,
         forbid,
@@ -744,6 +753,7 @@ fn main() {
         Some(which) => resume(&project_dir, store.as_ref(), which, &settings),
     };
     session.patterns = settings.patterns.clone();
+    session.power = options.power;
     let intent_lines = apply_rights(&mut session, &settings, &registry);
     // `--yes` is how a supply-chain attack drives an agent CLI (the Nx "s1ngularity" malware
     // ran installed agents with their checks switched off). Approving everything is only
@@ -1861,6 +1871,7 @@ fn demo(options: &Options) {
         resume: None,
         port: options.port,
         crew: false,
+        power: None,
         purpose: options.purpose.clone(),
         allow: options.allow.clone(),
         forbid: options.forbid.clone(),
@@ -3098,6 +3109,7 @@ mod tests {
             resume: None,
             port: None,
             crew: false,
+            power: None,
             purpose: None,
             allow: None,
             forbid: Vec::new(),

@@ -538,3 +538,25 @@ fn a_listing_never_follows_a_redirect_with_the_key() {
     assert!(err.contains("302") || err.contains("redirect"), "{err}");
     assert_eq!(server.seen.lock().unwrap().len(), 1, "the redirect was followed");
 }
+
+#[test]
+fn a_refused_thought_signature_is_resent_with_placeholders_and_the_turn_goes_on() {
+    use cipher_core::model::{Message, ModelProvider, ModelRequest};
+    use cipher_core::policy::Target;
+    use cipher_core::tool::ToolCall;
+    let refusal = json!([{"error": {"code": 400, "message": "Function call is missing a thought_signature in functionCall parts."}}]).to_string();
+    let server = serve_statuses(vec![("400 Bad Request", "", refusal), ("200 OK", "", chat_reply("Listed."))]);
+    let provider = OpenAiCompatible::new(server.base.clone(), "gemini-3.5-flash-lite".into(), "k".into()).provider("gemini");
+    let mut request = ModelRequest::new("s", Target::RemoteModel);
+    request.push(Message::user("hi"));
+    let mut signed = ToolCall::new("list_directory", json!({"path": "."})).with_id("c1");
+    signed.provider_data = Some(json!({"provider": "gemini", "extra_content": {"google": {"thought_signature": "STALE"}}}));
+    request.push(Message::Assistant { content: String::new(), calls: vec![signed] });
+    request.push(Message::Tool { id: "c1".into(), tool: "list_directory".into(), content: "a.py".into() });
+    let reply = provider.complete(&request).expect("the resend should succeed");
+    assert_eq!(reply.text, "Listed.");
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "exactly one resend");
+    assert!(seen[0].body.contains("STALE"));
+    assert!(!seen[1].body.contains("STALE") && seen[1].body.contains("skip_thought_signature_validator"), "{}", seen[1].body);
+}

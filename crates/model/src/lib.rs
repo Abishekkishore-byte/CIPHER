@@ -382,6 +382,67 @@ pub fn pick_model(provider: &str, available: &[String]) -> String {
     available.iter().find(|m| usable(m)).cloned().unwrap_or_else(|| default.to_string())
 }
 
+/// JSON as small models actually write it: wrapped in a code fence, with single quotes, trailing
+/// commas, or Python's `True`/`False`/`None`. Strict JSON first; then one careful repair pass that
+/// only rewrites outside of strings. `None` if even that does not parse — the call is then kept
+/// as unparsed, and the model is told.
+pub fn lenient_json(raw: &str) -> Option<serde_json::Value> {
+    if let Ok(v) = serde_json::from_str(raw) {
+        return Some(v);
+    }
+    let mut text = raw.trim();
+    if let Some(rest) = text.strip_prefix("```") {
+        text = rest.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim();
+        text = text.strip_suffix("```").unwrap_or(text).trim();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            // A string: copied as is, its quotes made double, inner double quotes escaped.
+            let quote = c;
+            out.push('"');
+            i += 1;
+            while i < chars.len() && chars[i] != quote {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    if chars[i + 1] == '\'' { out.push('\''); } else { out.push('\\'); out.push(chars[i + 1]); }
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' && quote == '\'' { out.push_str("\\\""); } else { out.push(chars[i]); }
+                i += 1;
+            }
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if c == ',' {
+            // A trailing comma before a closing bracket is dropped.
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if matches!(next, Some('}') | Some(']')) { i += 1; continue; }
+        }
+        let rest: String = chars[i..chars.len().min(i + 5)].iter().collect();
+        let word_start = i == 0 || !chars[i - 1].is_alphanumeric();
+        let mut replaced = false;
+        for (py, js) in [("True", "true"), ("False", "false"), ("None", "null")] {
+            let end = i + py.len();
+            if word_start && rest.starts_with(py) && chars.get(end).map_or(true, |c| !c.is_alphanumeric()) {
+                out.push_str(js);
+                i = end;
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            out.push(c);
+            i += 1;
+        }
+    }
+    serde_json::from_str(&out).ok()
+}
+
 /// The model a provider names as the successor of a retired one, from its error ("…is no longer
 /// available… use models/gemini-3.5-flash-lite"). `None` when the error names none.
 pub fn successor(error: &str) -> Option<String> {
@@ -531,6 +592,17 @@ pub(crate) mod http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_as_small_models_write_it_is_repaired() {
+        let v = lenient_json("```json\n{'path': 'a.py', 'recursive': True, 'limit': None,}\n```").unwrap();
+        assert_eq!(v, serde_json::json!({"path": "a.py", "recursive": true, "limit": null}));
+        // Words inside strings are left alone, and so are double quotes inside single ones.
+        let v = lenient_json("{'content': 'say \"True\" or None', 'n': [1, 2,]}").unwrap();
+        assert_eq!(v["content"], "say \"True\" or None");
+        assert_eq!(v["n"], serde_json::json!([1, 2]));
+        assert!(lenient_json("{path: broken").is_none());
+    }
 
     #[test]
     fn a_retired_models_named_successor_is_found() {

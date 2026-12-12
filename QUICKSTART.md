@@ -51,6 +51,14 @@ sees references like `CREDENTIAL_01`, never your secrets.
 
 Then **Open a project folder**. A project opens only with a model that has just answered.
 
+**A small or free model?** Power mode gives it a step-by-step method, forgiving edits and
+repaired tool calls, so it can do real work. It is on by default for small models (flash-lite,
+mini, 7B…); the **Power** button in the console, or `--power` / `--no-power`, changes it.
+
+**On a Mac:** download `CIPHER_<version>_universal.dmg` from the release, drag CIPHER to
+Applications, and the first time right-click it and choose **Open** (the app is not signed yet).
+Keys go to the macOS Keychain.
+
 **No key yet?** In a terminal, `cipher demo` creates a small project with generated, fake secrets
 (`./cipher-demo`), committed to a fresh git repository when git is installed, and opens the
 console with a scripted stand-in model — clearly labelled, no AI. Everything around it is real:

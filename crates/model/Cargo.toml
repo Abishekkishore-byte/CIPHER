@@ -18,7 +18,7 @@ once_cell = { workspace = true }
 ureq = { version = "2", features = ["json", "tls"] }
 # API keys live in the operating system's credential store (Windows Credential Manager), never
 # in a file CIPHER writes. Elsewhere keys come from the environment only.
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 
 [dev-dependencies]
 cipher-tools = { path = "../tools" }

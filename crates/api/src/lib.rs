@@ -842,6 +842,8 @@ pub(crate) fn run_turn(
     approver: &dyn Approver,
 ) -> Value {
     let provider = state.provider();
+    // Power mode as the owner set it in the composer; absent, it follows the model's size.
+    session.power = body.get("power").and_then(Value::as_bool);
     let outcome = if body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
         cipher_core::crew::run_with_roles(
             goal,

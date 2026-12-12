@@ -126,6 +126,9 @@ pub struct Session {
     pub tools: Option<Vec<String>>,
     /// A role description added to the system prompt, for an agent with a narrower job.
     pub brief: Option<String>,
+    /// Power mode: a working method that lets a small model do real work. `None` decides by the
+    /// model's name (see [`small_model`]); `Some` is the owner's choice.
+    pub power: Option<bool>,
     /// Ask the owner about anything at or above this risk, on top of the tools that always ask.
     ///
     /// `None` suits a person at a terminal: they see every step as it happens, and a coding
@@ -176,6 +179,7 @@ impl Session {
             patterns: Vec::new(),
             tools: None,
             brief: None,
+            power: None,
             confirm_from: None,
             intent: None,
             passports: PassportStore::new(),
@@ -262,6 +266,28 @@ pub struct Outcome {
 
 /// The instructions that make the ref convention work. Without this a model shown
 /// `CREDENTIAL_01` will helpfully "fix" it by inventing a plausible-looking key.
+/// Whether a model's name marks it as a small one: the kind that does real work only with a
+/// method to follow. A guess from the name, and only ever used as the default for Power mode.
+pub fn small_model(name: &str) -> bool {
+    // Whole parts of the name, not substrings: "gemini" contains "mini" and is no smaller for it.
+    let name = name.to_ascii_lowercase();
+    const SMALL: &[&str] = &["lite", "mini", "nano", "haiku", "small", "instant", "tiny", "1b", "2b", "3b", "4b", "7b", "8b", "9b"];
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| SMALL.contains(&part) || part.starts_with("gemma") || part.starts_with("phi"))
+}
+
+/// Power mode: what a large model does by itself, written down for a small one. Each rule
+/// answers a failure small models are known for: acting before looking, many changes at once,
+/// copying text loosely, stopping without checking, and losing the thread in long replies.
+pub const POWER_METHOD: &str = "POWER MODE — follow this method exactly:\n\
+1. Before any change, look: list the folder, search for the names involved, read the file.\n\
+2. Say your plan in at most three short lines, then do one step at a time: one tool call per turn.\n\
+3. To edit, copy the text to replace exactly as read_file showed it, with a few lines of context. \
+If an edit fails, read the file again and use the closest lines the error shows.\n\
+4. After changing code, check it: run the project's tests or the file you changed, if there is a way.\n\
+5. When done, reply with what changed and how you checked it, in a few lines. Do not guess: if you \
+are unsure, look again with a tool.";
+
 fn system_prompt(workspace: &Path, brief: Option<&str>) -> String {
     let mut prompt = format!(
         "You are CIPHER, a careful software engineer working in the project at {}.\n\
@@ -368,7 +394,12 @@ pub fn run_with(
         }
         session.audit.record(Event::AgentStep { index, tool: None });
 
-        let mut request = ModelRequest::new(system_prompt(workspace, session.brief.as_deref()), target.clone())
+        let mut system = system_prompt(workspace, session.brief.as_deref());
+        if session.power.unwrap_or_else(|| small_model(&provider.name())) {
+            system.push_str("\n\n");
+            system.push_str(POWER_METHOD);
+        }
+        let mut request = ModelRequest::new(system, target.clone())
             .with_tools(specs.clone());
         request.messages = session.messages.clone();
 

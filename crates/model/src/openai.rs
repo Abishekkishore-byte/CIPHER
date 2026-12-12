@@ -44,6 +44,12 @@ impl OpenAiCompatible {
 const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
 
 fn wire_messages(request: &ModelRequest, provider: &str) -> Vec<Value> {
+    wire_messages_with(request, provider, false)
+}
+
+/// `force`: Google refused a signature anyway (stale, from another model, lost on the way), so
+/// every call is sent with its documented placeholder instead of whatever it carried.
+fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
         out.push(match message {
@@ -65,10 +71,13 @@ fn wire_messages(request: &ModelRequest, provider: &str) -> Vec<Value> {
                                         "arguments": c.arguments.to_string(),
                                     }
                                 });
-                                let own = c.provider_data.as_ref().filter(|d| d["provider"] == provider);
+                                let own = c.provider_data.as_ref().filter(|d| d["provider"] == provider && !force);
                                 if let Some(extra) = own.and_then(|d| d.get("extra_content")) {
                                     item["extra_content"] = extra.clone();
-                                } else if provider == "gemini" && i == 0 && own.is_none() {
+                                } else if provider == "gemini" {
+                                    // Any call without its own signature gets Google's placeholder:
+                                    // history from another model, or one whose signature was lost.
+                                    let _ = i;
                                     item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
                                 }
                                 item
@@ -132,7 +141,15 @@ impl ModelProvider for OpenAiCompatible {
         if self.provider == "openrouter" {
             headers.push(("x-title", "CIPHER"));
         }
-        let response = crate::http::post(&url, &headers, &body, 300)?;
+        let response = match crate::http::post(&url, &headers, &body, 300) {
+            // Google refused a tool call's signature: send the history once more with its
+            // documented placeholder on every call, rather than end the owner's turn on it.
+            Err(ModelError::Protocol(e)) if self.provider == "gemini" && e.contains("thought_signature") => {
+                body["messages"] = Value::Array(wire_messages_with(request, &self.provider, true));
+                crate::http::post(&url, &headers, &body, 300)?
+            }
+            other => other?,
+        };
         let mut reply = parse(&response)?;
         for call in &mut reply.calls {
             if let Some(data) = call.provider_data.as_mut() {
@@ -157,7 +174,7 @@ fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
             let raw = function.get("arguments").and_then(Value::as_str).unwrap_or("{}");
             // A model that emits not-quite-JSON here should get a chance to correct itself,
             // so the whole response is not failed over one bad call.
-            let arguments = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| {
+            let arguments = crate::lenient_json(raw).unwrap_or_else(|| {
                 json!({"_unparsed_arguments": raw})
             });
             let mut call = ToolCall::new(name, arguments);
@@ -252,6 +269,22 @@ mod tests {
         let back = wire_messages(&request, "gemini");
         assert_eq!(back[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG123");
         assert!(wire_messages(&request, "openai")[1]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn every_unsigned_call_and_every_call_when_forced_gets_the_placeholder_on_gemini() {
+        let mut request = ModelRequest::new("s", Target::RemoteModel);
+        let mut signed = ToolCall::new("read_file", json!({"path": "a"}));
+        signed.provider_data = Some(json!({"provider": "gemini", "extra_content": {"google": {"thought_signature": "OLD"}}}));
+        request.push(Message::Assistant {
+            content: String::new(),
+            calls: vec![signed, ToolCall::new("list_directory", json!({"path": "."}))],
+        });
+        let normal = wire_messages(&request, "gemini");
+        assert_eq!(normal[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "OLD");
+        assert_eq!(normal[1]["tool_calls"][1]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
+        let forced = wire_messages_with(&request, "gemini", true);
+        assert_eq!(forced[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
     }
 
     #[test]

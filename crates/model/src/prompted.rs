@@ -92,7 +92,7 @@ pub fn parse(reply: &str) -> ModelResponse {
             break;
         };
         let inner = after[..end].trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-        match serde_json::from_str::<Value>(inner) {
+        match crate::lenient_json(inner).ok_or(()) {
             Ok(v) if v.get("name").and_then(Value::as_str).is_some() => {
                 let name = v["name"].as_str().unwrap_or_default();
                 let arguments = v.get("arguments").cloned().filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}));

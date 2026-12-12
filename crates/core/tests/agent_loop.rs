@@ -605,3 +605,13 @@ fn without_untrusted_content_auto_approval_is_unchanged() {
     agent::run("Run the tests", &provider, &registry, &AutoApprove, &mut session, &workspace(), Budget::default());
     assert_eq!(shell.seen().len(), 1);
 }
+
+#[test]
+fn small_models_are_recognised_by_name_for_power_mode() {
+    for small in ["gemini/gemini-3.5-flash-lite", "openai/gpt-4.1-mini", "ollama/qwen2.5-coder:7b", "groq/llama-3.1-8b-instant", "anthropic/claude-haiku-5"] {
+        assert!(agent::small_model(small), "{small}");
+    }
+    for large in ["gemini/gemini-3.5-flash", "anthropic/claude-opus-5", "openai/gpt-5", "groq/llama-3.3-70b-versatile"] {
+        assert!(!agent::small_model(large), "{large}");
+    }
+}

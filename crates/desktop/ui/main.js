@@ -4,6 +4,9 @@
 (() => {
   const { invoke } = window.__TAURI__.core;
   const $ = (id) => document.getElementById(id);
+  // Where keys are kept on this machine: Windows Credential Manager, or the Keychain on a Mac.
+  const STORE = /Mac/.test(navigator.userAgent) ? "the macOS Keychain" : "Windows Credential Manager";
+  document.querySelectorAll(".store").forEach((el) => { el.textContent = STORE; });
 
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -339,7 +342,7 @@
     } else if (m.key === "stored") {
       box.append(
         h("div", { class: "line" },
-          h("p", { class: "say" }, "A key is stored in Windows Credential Manager."),
+          h("p", { class: "say" }, `A key is stored in ${STORE}.`),
           h("button", { type: "button", class: "btn small primary", onclick: () => test(m) }, "Test"),
           h("button", { type: "button", class: "btn small danger", onclick: () => removeKey(m) }, "Remove")),
         h("div", { class: "line" },
@@ -350,7 +353,7 @@
         h("div", { class: "line" },
           h("input", { id: `key-${m.id}`, type: "password", placeholder: `Paste your ${m.label} API key`, autocomplete: "off", spellcheck: "false" }),
           h("button", { type: "button", class: "btn small primary", onclick: () => saveKey(m) }, "Save and test")),
-        h("p", { class: "hint" }, "Kept in Windows Credential Manager, never in a file, and never shown again. ",
+        h("p", { class: "hint" }, `Kept in ${STORE}, never in a file, and never shown again. `,
           m.get ? h("button", { type: "button", class: "link", onclick: () => openLink(m.get) }, "Get a key ↗") : null));
     }
     box.append(resultLine(m));

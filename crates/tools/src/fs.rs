@@ -42,6 +42,64 @@ fn is_crlf(text: &str) -> bool {
     text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count()
 }
 
+/// The one place `old` matches `text` once whitespace is set aside: line by line, with each
+/// line's indentation and trailing spaces ignored. `Ok(range)` of the matching lines (byte
+/// offsets, whole lines); `Err(n)` with the number of matches when it is not exactly one.
+fn loose_match(text: &str, old: &str) -> Result<(usize, usize, String), usize> {
+    let want: Vec<&str> = old.lines().map(str::trim).collect();
+    let first = want.iter().position(|l| !l.is_empty()).unwrap_or(0);
+    let last = want.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    let want = &want[first..last.max(first)];
+    if want.is_empty() {
+        return Err(0);
+    }
+    // Byte offsets of every line start, so a match maps back onto the file exactly.
+    let mut starts = vec![0usize];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for at in 0..lines.len().saturating_sub(want.len() - 1) {
+        if want.iter().enumerate().all(|(k, w)| lines[at + k].trim() == *w) {
+            found.push(at);
+        }
+    }
+    match found.as_slice() {
+        [at] => {
+            let end_line = at + want.len();
+            let end = starts.get(end_line).copied().unwrap_or(text.len());
+            let indent: String = lines[*at].chars().take_while(|c| c.is_whitespace()).collect();
+            Ok((starts[*at], end, indent))
+        }
+        many => Err(many.len()),
+    }
+}
+
+/// The lines of `text` most like `old`, numbered, for an edit that matched nothing: a model that
+/// copied the text loosely can correct itself from these instead of guessing again.
+fn closest_lines(text: &str, old: &str) -> Option<String> {
+    let want: Vec<&str> = old.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    if want.is_empty() || lines.is_empty() {
+        return None;
+    }
+    let words = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<std::collections::HashSet<_>>();
+    let wanted: Vec<_> = want.iter().map(|l| words(l)).collect();
+    let score_line = |line: &str, w: &std::collections::HashSet<String>| {
+        let have = words(line);
+        if w.is_empty() { 0 } else { w.intersection(&have).count() * 100 / w.len() }
+    };
+    let span = want.len().min(lines.len());
+    let (best, score) = (0..=lines.len() - span)
+        .map(|at| (at, (0..span).map(|k| score_line(lines[at + k], &wanted[k])).sum::<usize>()))
+        .max_by_key(|&(_, sc)| sc)?;
+    if score == 0 {
+        return None;
+    }
+    let from = best.saturating_sub(1);
+    let to = (best + span + 1).min(lines.len());
+    Some((from..to).map(|i| format!("{:>4} | {}", i + 1, lines[i])).collect::<Vec<_>>().join("\n"))
+}
+
 fn path_arg(ws: &Workspace, arguments: &Value, name: &str) -> Result<PathBuf, String> {
     let raw = arg(arguments, name)?;
     ws.resolve(raw).map_err(|e| format!("{raw}: {e}"))
@@ -235,7 +293,42 @@ impl Tool for EditFile {
         // edits the wrong call site in a file that repeats a line, and the run continues as if
         // it had worked.
         match original.matches(old).count() {
-            0 => ToolResult::err("edit_file", format!("that text does not appear in {shown}")),
+            // Power for small models: text copied with different spacing or indentation is
+            // matched line by line, if it fits exactly one place; otherwise the closest lines
+            // are shown, so the next try can copy them.
+            0 => match loose_match(&original, old) {
+                Ok((start, end, indent)) => {
+                    let eol = if original[start..end].contains("\r\n") || is_crlf(&original) { "\r\n" } else { "\n" };
+                    let base = new.lines().find(|l| !l.trim().is_empty()).map_or(0, |l| l.len() - l.trim_start().len());
+                    let mut body: String = new
+                        .lines()
+                        .map(|l| {
+                            let cut = l.len() - l.trim_start().len();
+                            if l.trim().is_empty() { String::new() } else { format!("{indent}{}{}", " ".repeat(cut.saturating_sub(base)), l.trim_start()) }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(eol);
+                    if original[start..end].ends_with('\n') {
+                        body.push_str(eol);
+                    }
+                    let updated = format!("{}{body}{}", &original[..start], &original[end..]);
+                    match fs::write(&path, &updated) {
+                        Ok(()) => {
+                            cx.record("edit_file", &shown, Some(original.clone().into_bytes()), updated.as_bytes());
+                            ToolResult::ok(
+                                format!("Edited {shown} (the text matched once with spacing and indentation set aside)."),
+                                Provenance::ToolOutput { tool: "edit_file".into() },
+                            )
+                        }
+                        Err(e) => ToolResult::err("edit_file", format!("{shown}: {e}")),
+                    }
+                }
+                Err(n) if n > 1 => ToolResult::err("edit_file", format!("that text appears {n} times in {shown} once spacing is set aside; include more context to identify which one")),
+                Err(_) => ToolResult::err("edit_file", match closest_lines(&original, old) {
+                    Some(near) => format!("that text does not appear in {shown}. The closest lines are:\n{near}\nCopy the text exactly as it appears there."),
+                    None => format!("that text does not appear in {shown}"),
+                }),
+            },
             1 => {
                 let updated = original.replacen(old, new, 1);
                 match fs::write(&path, &updated) {
@@ -415,6 +508,29 @@ mod tests {
         let out = WriteFile::new(ws.clone()).call(&json!({"path": "win.py", "content": "x = 1\ny = 2\n"}), &mut cx(&ws));
         assert!(out.ok, "{}", out.content);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x = 1\r\ny = 2\r\n");
+    }
+
+    #[test]
+    fn an_edit_copied_with_the_wrong_indentation_still_applies_once() {
+        let (_g, ws) = fixture();
+        let path = ws.root().join("calc.py");
+        std::fs::write(&path, "def total(prices):\n    subtotal = 0\n    for p in prices:\n        subtotal = p\n    return subtotal\n").unwrap();
+        // A small model drops the indentation and adds a trailing space.
+        let out = EditFile::new(ws.clone()).call(
+            &json!({"path": "calc.py", "old": "for p in prices:\nsubtotal = p ", "new": "for p in prices:\n    subtotal += p"}),
+            &mut cx(&ws),
+        );
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "def total(prices):\n    subtotal = 0\n    for p in prices:\n        subtotal += p\n    return subtotal\n");
+    }
+
+    #[test]
+    fn an_edit_that_matches_nothing_shows_the_closest_lines() {
+        let (_g, ws) = fixture();
+        std::fs::write(ws.root().join("conf.py"), "import os\n\nTIMEOUT = 3\nRETRIES = 2\n").unwrap();
+        let out = EditFile::new(ws.clone()).call(&json!({"path": "conf.py", "old": "TIME_OUT = 3", "new": "TIMEOUT = 30"}), &mut cx(&ws));
+        assert!(!out.ok);
+        assert!(out.content.contains("closest lines") && out.content.contains("   3 | TIMEOUT = 3"), "{}", out.content);
     }
 
     #[test]
