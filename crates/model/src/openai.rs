@@ -48,7 +48,7 @@ fn wire_messages(request: &ModelRequest, provider: &str) -> Vec<Value> {
 }
 
 /// `force`: Google refused a signature anyway (stale, from another model, lost on the way), so
-/// every call is sent with its documented placeholder instead of whatever it carried.
+/// the required first call in each assistant tool-call message gets the documented placeholder.
 fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
@@ -57,6 +57,15 @@ fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Ve
             Message::Assistant { content, calls } => {
                 let mut m = json!({"role": "assistant", "content": content});
                 if !calls.is_empty() {
+                    // Google signs the first call in a parallel tool-call message; sibling
+                    // calls are intentionally unsigned. A fallback signature belongs only on
+                    // the first call when the whole message has no signature at all.
+                    let has_google_signature = calls.iter().any(|call| {
+                        call.provider_data.as_ref().is_some_and(|data| {
+                            data["provider"] == provider
+                                && data.pointer("/extra_content/google/thought_signature").is_some()
+                        })
+                    });
                     m["tool_calls"] = Value::Array(
                         calls
                             .iter()
@@ -71,13 +80,18 @@ fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Ve
                                         "arguments": c.arguments.to_string(),
                                     }
                                 });
-                                let own = c.provider_data.as_ref().filter(|d| d["provider"] == provider && !force);
-                                if let Some(extra) = own.and_then(|d| d.get("extra_content")) {
-                                    item["extra_content"] = extra.clone();
-                                } else if provider == "gemini" {
-                                    // Any call without its own signature gets Google's placeholder:
-                                    // history from another model, or one whose signature was lost.
-                                    let _ = i;
+                                let own = c.provider_data.as_ref().filter(|d| d["provider"] == provider);
+                                if !force {
+                                    if let Some(extra) = own.and_then(|d| d.get("extra_content")) {
+                                        item["extra_content"] = extra.clone();
+                                    } else if provider == "gemini" && i == 0 && !has_google_signature {
+                                        // This assistant tool-call message has no Google signature
+                                        // (for example, it came from another model's history).
+                                        item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
+                                    }
+                                } else if provider == "gemini" && i == 0 {
+                                    // Google refused the preserved signature; retry with the
+                                    // documented escape hatch on the required first call only.
                                     item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
                                 }
                                 item
@@ -150,17 +164,11 @@ impl ModelProvider for OpenAiCompatible {
             }
             other => other?,
         };
-        let mut reply = parse(&response)?;
-        for call in &mut reply.calls {
-            if let Some(data) = call.provider_data.as_mut() {
-                data["provider"] = json!(self.provider);
-            }
-        }
-        Ok(reply)
+        parse(&response, &self.provider)
     }
 }
 
-fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
+fn parse(response: &Value, provider: &str) -> Result<ModelResponse, ModelError> {
     let message = response
         .pointer("/choices/0/message")
         .ok_or_else(|| ModelError::Protocol("no choices in the reply".into()))?;
@@ -178,7 +186,9 @@ fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
                 json!({"_unparsed_arguments": raw})
             });
             let mut call = ToolCall::new(name, arguments);
-            call.provider_data = item.get("extra_content").map(|extra| json!({"extra_content": extra}));
+            call.provider_data = item
+                .get("extra_content")
+                .map(|extra| json!({"provider": provider, "extra_content": extra}));
             if let Some(id) = item.get("id").and_then(Value::as_str) {
                 call = call.with_id(id);
             }
@@ -196,7 +206,7 @@ mod tests {
     #[test]
     fn a_plain_reply_is_read() {
         let response = json!({"choices": [{"message": {"content": "All done."}}]});
-        assert_eq!(parse(&response).unwrap().text, "All done.");
+        assert_eq!(parse(&response, "openai").unwrap().text, "All done.");
     }
 
     #[test]
@@ -209,7 +219,7 @@ mod tests {
                 "function": {"name": "read_file", "arguments": "{\"path\": \"src/a.rs\"}"}
             }]
         }}]});
-        let parsed = parse(&response).unwrap();
+        let parsed = parse(&response, "openai").unwrap();
         assert_eq!(parsed.calls[0].arguments["path"], "src/a.rs");
         assert_eq!(parsed.calls[0].id.as_deref(), Some("call_abc"));
     }
@@ -222,14 +232,14 @@ mod tests {
                 "function": {"name": "read_file", "arguments": "{path: broken"}
             }]
         }}]});
-        let parsed = parse(&response).unwrap();
+        let parsed = parse(&response, "openai").unwrap();
         assert_eq!(parsed.calls.len(), 1, "the model should get a chance to correct itself");
         assert!(parsed.calls[0].arguments.get("_unparsed_arguments").is_some());
     }
 
     #[test]
     fn an_empty_reply_is_a_protocol_error() {
-        assert!(parse(&json!({"choices": []})).is_err());
+        assert!(parse(&json!({"choices": []}), "openai").is_err());
     }
 
     #[test]
@@ -262,8 +272,8 @@ mod tests {
             "id": "c1", "type": "function", "extra_content": {"google": {"thought_signature": "SIG123"}},
             "function": {"name": "read_file", "arguments": "{}"}
         }]}}]});
-        let mut call = parse(&response).unwrap().calls.remove(0);
-        call.provider_data.as_mut().unwrap()["provider"] = json!("gemini");
+        let call = parse(&response, "gemini").unwrap().calls.remove(0);
+        assert_eq!(call.provider_data.as_ref().unwrap()["provider"], "gemini");
         let mut request = ModelRequest::new("s", Target::RemoteModel);
         request.push(Message::Assistant { content: String::new(), calls: vec![call] });
         let back = wire_messages(&request, "gemini");
@@ -272,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn every_unsigned_call_and_every_call_when_forced_gets_the_placeholder_on_gemini() {
+    fn parallel_calls_preserve_only_the_signature_google_returned_on_the_first_call() {
         let mut request = ModelRequest::new("s", Target::RemoteModel);
         let mut signed = ToolCall::new("read_file", json!({"path": "a"}));
         signed.provider_data = Some(json!({"provider": "gemini", "extra_content": {"google": {"thought_signature": "OLD"}}}));
@@ -282,9 +292,10 @@ mod tests {
         });
         let normal = wire_messages(&request, "gemini");
         assert_eq!(normal[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "OLD");
-        assert_eq!(normal[1]["tool_calls"][1]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
+        assert!(normal[1]["tool_calls"][1].get("extra_content").is_none());
         let forced = wire_messages_with(&request, "gemini", true);
         assert_eq!(forced[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
+        assert!(forced[1]["tool_calls"][1].get("extra_content").is_none());
     }
 
     #[test]

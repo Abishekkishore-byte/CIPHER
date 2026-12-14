@@ -139,6 +139,7 @@ impl Choice {
             ));
         };
         let model = if rest.is_empty() { p.default_model.to_string() } else { rest.to_string() };
+        let model = presets::replacement_model(p.id, &model).unwrap_or(&model).to_string();
         let base = base.map(check_base_url).transpose()?;
         match p.wire {
             presets::Wire::Demo => Ok(Choice::Demo),
@@ -355,7 +356,7 @@ pub fn list_models(choice: &Choice) -> Result<Vec<String>, String> {
             vec![("x-api-key", key("anthropic", key_env)?), ("anthropic-version", anthropic::VERSION.to_string())],
         ),
         Choice::Vertex { .. } => {
-            return Err("Vertex AI does not list its models to an API key: type the model name, e.g. gemini-2.5-flash".into())
+            return Err(format!("Vertex AI does not list its models to an API key: type the model name, e.g. {}", presets::GEMINI_DEFAULT_MODEL))
         }
         Choice::Demo => return Ok(vec!["demo".into()]),
     };
@@ -606,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_retired_models_named_successor_is_found() {
-        let said = "the provider does not know this model (HTTP 404). It said: This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
+        let said = "the provider does not know this model (HTTP 404). It said: This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
         assert_eq!(successor(said).as_deref(), Some("gemini-3.5-flash-lite"));
         assert_eq!(successor("HTTP 401: invalid key"), None);
     }
@@ -670,6 +671,17 @@ mod tests {
             Choice::OpenAi { model, .. } => assert_eq!(model, "gpt-4o-mini"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn retired_gemini_flash_selections_are_upgraded_without_changing_custom_models() {
+        for provider in ["gemini", "google", "vertex"] {
+            let choice = Choice::parse(&format!("{provider}:gemini-2.5-flash")).unwrap();
+            assert_eq!(choice.model_name(), presets::GEMINI_DEFAULT_MODEL, "{provider}");
+        }
+
+        let custom = Choice::parse_with_base("custom:gemini-2.5-flash", Some("https://example.com/v1")).unwrap();
+        assert_eq!(custom.model_name(), "gemini-2.5-flash");
     }
 
     #[test]

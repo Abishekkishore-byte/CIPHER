@@ -81,6 +81,11 @@ pub trait Models: Send + Sync {
     fn build(&self, spec: &str, base: Option<&str>) -> Result<Box<dyn ModelProvider>, String>;
     /// Store a pasted API key where the operating system keeps secrets.
     fn save_key(&self, provider: &str, key: &str) -> Result<(), String>;
+    /// Remove a provider's saved key from the operating system credential store.
+    fn remove_key(&self, provider: &str) -> Result<bool, String> {
+        let _ = provider;
+        Err("removing API keys is not available here".into())
+    }
     /// The provider a pasted key looks like it belongs to, when that is not `provider`:
     /// `{provider, label}`, or `null`. Shown before saving; never a reason to refuse a key.
     fn key_hint(&self, provider: &str, key: &str) -> Value {
@@ -511,6 +516,16 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
                 let key = body.get("key").and_then(Value::as_str).unwrap_or_default();
                 match models.save_key(provider, key) {
                     Ok(()) => (200, json!({"stored": provider})),
+                    Err(e) => error(400, e),
+                }
+            }
+            None => error(404, "models are not managed here"),
+        }),
+        (Method::Post, ["models", "key", "remove"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let provider = body.get("provider").and_then(Value::as_str).unwrap_or_default();
+                match models.remove_key(provider) {
+                    Ok(removed) => (200, json!({"provider": provider, "removed": removed})),
                     Err(e) => error(400, e),
                 }
             }

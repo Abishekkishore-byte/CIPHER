@@ -1570,6 +1570,24 @@
     const nameRow = h("label", { class: "field" }, "Model name", name, names, namesNote);
     const keyBox = h("div", { class: "stack" });
     const note = h("p", { class: "muted small" });
+    const saveKey = async (target, input) => {
+      if (!input.value.trim()) { toast("Paste an API key first.", true); input.focus(); return; }
+      if (await attempt(() => api("POST", "/models/key", { provider: target.id, key: input.value }))) {
+        input.value = "";
+        toast(`Key stored for ${target.label}. Checking it…`);
+        await loadModels(); renderMain();
+        // A stored key is not a working one: prove it with one real answer.
+        const r = await testModel(target.default_model ? `${target.id}:${target.default_model}` : target.id);
+        S.modelTest = r; if (S.view === "settings") renderMain();
+      }
+    };
+    const removeKey = async (target) => {
+      if (!window.confirm(`Remove the saved ${target.label} API key from Windows Credential Manager?`)) return;
+      const result = await attempt(() => api("POST", "/models/key/remove", { provider: target.id }));
+      if (!result) return;
+      toast(result.removed ? `Removed the saved ${target.label} key.` : `No saved ${target.label} key was found.`, !result.removed);
+      await loadModels(); renderMain();
+    };
     const show = () => {
       const p = preset(pick.value);
       if (!p) return;
@@ -1581,19 +1599,11 @@
       note.textContent = p.note;
       offer(p);
       clear(keyBox);
-      if (p.key === "missing") {
+      if (p.key === "missing" || p.key === "stored") {
+        if (p.key === "stored") keyBox.append(h("span", { class: "pill ok" }, icon("check"), "key stored in Windows Credential Manager"));
         const k = h("input", { class: "input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "Paste your API key" });
         const ask = h("div", { class: "notice warn key-ask", hidden: true });
-        const store = async (target) => {
-          if (await attempt(() => api("POST", "/models/key", { provider: target.id, key: k.value }))) {
-            toast(`Key stored for ${target.label}. Checking it…`);
-            await loadModels(); renderMain();
-            // A stored key is not a working one: prove it with one real answer.
-            const r = await testModel(target.default_model ? `${target.id}:${target.default_model}` : target.id);
-            S.modelTest = r; if (S.view === "settings") renderMain();
-          }
-        };
-        keyBox.append(h("label", { class: "field" }, "API key", h("div", { class: "row" }, h("span", { class: "grow" }, k),
+        keyBox.append(h("label", { class: "field" }, p.key === "stored" ? "Replace API key" : "API key", h("div", { class: "row" }, h("span", { class: "grow" }, k),
           h("button", { type: "button", class: "btn", onclick: async () => {
             // A key with another provider's shape is asked about before it is stored.
             const hint = await attempt(() => api("POST", "/models/key/hint", { provider: p.id, key: k.value }));
@@ -1602,16 +1612,21 @@
               clear(ask);
               const an = (name) => (/^([AEIOU]|LM\b)/i.test(name) ? "an " : "a ") + name;
               ask.append(h("span", {}, `This looks like ${an(other.label)} key, not ${an(p.label)} one.`),
-                h("button", { type: "button", class: "btn primary", onclick: () => store(preset(other.provider) || { id: other.provider, label: other.label, default_model: "" }) }, `Save under ${other.label}`),
-                h("button", { type: "button", class: "btn", onclick: () => { k.dataset.anyway = "1"; store(p); } }, `Keep it under ${p.label}`));
+                h("button", { type: "button", class: "btn primary", onclick: () => saveKey(preset(other.provider) || { id: other.provider, label: other.label, default_model: "" }, k) }, `Save under ${other.label}`),
+                h("button", { type: "button", class: "btn", onclick: () => { k.dataset.anyway = "1"; saveKey(p, k); } }, `Keep it under ${p.label}`));
               ask.hidden = false;
               return;
             }
-            store(p);
-          } }, "Save key"))),
+            saveKey(p, k);
+          } }, p.key === "stored" ? "Save replacement" : "Save key"))),
           ask,
           h("p", { class: "muted small" }, "Stored in Windows Credential Manager, never in a file.", p.get ? " Get one at " + p.get : ""));
-      } else if (p.key) keyBox.append(h("div", {}, h("span", { class: "pill ok" }, icon("check"), p.key === "environment" ? "key found in the environment" : "key stored in Windows Credential Manager")));
+        if (p.key === "stored") keyBox.append(h("button", { type: "button", class: "btn danger", onclick: () => removeKey(p) }, "Remove saved key"));
+      } else if (p.key === "environment") {
+        keyBox.append(h("span", { class: "pill ok" }, icon("check"), `key found in ${p.key_env || "the environment"}`),
+          h("p", { class: "muted small" }, `This environment variable takes precedence. Change or remove ${p.key_env || "it"} where CIPHER was started.`));
+        if (p.key_stored) keyBox.append(h("button", { type: "button", class: "btn danger", onclick: () => removeKey(p) }, "Remove saved key from Credential Manager"));
+      }
     };
     pick.addEventListener("change", show);
     base.addEventListener("change", () => offer(preset(pick.value)));

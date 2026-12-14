@@ -246,6 +246,54 @@ fn openai_compatible_over_http_never_sends_a_secret() {
 }
 
 #[test]
+fn gemini_flash_lite_uses_google_openai_compatible_route_and_keeps_agent_tools_working() {
+    let (dir, ws) = project();
+    let server = serve(vec![
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "extra_content": {"google": {"thought_signature": "SIG_READ"}},
+            "function": {"name": "read_file", "arguments": json!({"path": "app/config.py"}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": null, "tool_calls": [{
+            "id": "call_2", "type": "function",
+            "extra_content": {"google": {"thought_signature": "SIG_WRITE"}},
+            "function": {"name": "write_file", "arguments": json!({"path": "app/config.py", "content": REWRITE}).to_string()}}]}}]}),
+        json!({"choices": [{"message": {"content": "Raised the timeout to 30s."}}]}),
+    ]);
+    let provider = OpenAiCompatible::new(
+        format!("{}/v1beta/openai", server.base),
+        cipher_model::presets::GEMINI_DEFAULT_MODEL.into(),
+        "test-gemini-key".into(),
+    )
+    .provider("gemini");
+    run_flagship(&provider, &server, dir.path(), &ws);
+
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen[0].request_line, "POST /v1beta/openai/chat/completions HTTP/1.1");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer test-gemini-key"));
+    let first: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(first["model"], cipher_model::presets::GEMINI_DEFAULT_MODEL);
+    assert!(first["tools"].as_array().unwrap().len() >= 10, "tool schemas were not sent");
+
+    let second: Value = serde_json::from_str(&seen[1].body).unwrap();
+    let read_call = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant" && m["tool_calls"].is_array())
+        .expect("the assistant tool call was not replayed");
+    assert_eq!(read_call["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG_READ");
+
+    let third: Value = serde_json::from_str(&seen[2].body).unwrap();
+    let calls: Vec<_> = third["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "assistant" && m["tool_calls"].is_array())
+        .collect();
+    assert_eq!(calls[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG_WRITE");
+}
+
+#[test]
 fn a_local_openai_compatible_server_gets_no_key_and_no_secret() {
     // LM Studio, llama.cpp and vLLM speak the OpenAI format on this machine and need no key.
     // Being on this device earns no exemption: the secrets stay references here too.
@@ -484,8 +532,8 @@ fn vertex_over_http_never_sends_a_secret() {
 #[test]
 fn listing_models_asks_the_provider_with_the_key_and_keeps_only_chat_models() {
     let server = serve(vec![json!({"data": [
-        {"id": "models/gemini-2.5-flash"}, {"id": "models/text-embedding-004"}, {"id": "models/gemini-2.5-pro"},
-        {"id": "models/imagen-4.0-generate"}, {"id": "models/gemini-2.5-flash"}
+        {"id": "models/gemini-3.5-flash-lite"}, {"id": "models/text-embedding-004"}, {"id": "models/gemini-3.5-flash"},
+        {"id": "models/imagen-4.0-generate"}, {"id": "models/gemini-3.5-flash-lite"}
     ]})]);
     // A variable of its own, so this test never reads a key the owner stored for themselves.
     std::env::set_var("CIPHER_WIRE_LIST_KEY", "AIza-listing-test-key");
@@ -497,7 +545,7 @@ fn listing_models_asks_the_provider_with_the_key_and_keeps_only_chat_models() {
         on_device: false,
     };
     let names = cipher_model::list_models(&choice).unwrap();
-    assert_eq!(names, ["gemini-2.5-flash", "gemini-2.5-pro"]);
+    assert_eq!(names, ["gemini-3.5-flash", "gemini-3.5-flash-lite"]);
     let seen = server.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].request_line, "GET /v1beta/openai/models HTTP/1.1");

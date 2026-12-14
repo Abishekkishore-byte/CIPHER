@@ -14,6 +14,11 @@
 
 use serde::Serialize;
 
+/// The current default shared by Google's Gemini API and Vertex AI.
+pub const GEMINI_DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
+
+const RETIRED_GEMINI_FLASH: &str = "gemini-2.5-flash";
+
 /// How a provider is reached and paid for, as the app groups them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,7 +112,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "gemini", label: "Google Gemini", group: Group::FreeTier, wire: Wire::OpenAi,
         base: "https://generativelanguage.googleapis.com/v1beta/openai", key_env: Some("GEMINI_API_KEY"),
-        default_model: "gemini-3.5-flash-lite", on_device: false,
+        default_model: GEMINI_DEFAULT_MODEL, on_device: false,
         note: "Gemini through its OpenAI-compatible endpoint, with a free tier.", get: "https://aistudio.google.com/apikey",
     },
     Preset {
@@ -136,7 +141,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "vertex", label: "Google Vertex AI", group: Group::Paid, wire: Wire::Vertex,
         base: crate::vertex::DEFAULT_BASE, key_env: Some("VERTEX_API_KEY"),
-        default_model: "gemini-2.5-flash", on_device: false,
+        default_model: GEMINI_DEFAULT_MODEL, on_device: false,
         note: "Gemini on Google Cloud, with a Vertex AI API key. Not the same service as Google AI Studio: each refuses the other's keys.",
         get: "https://console.cloud.google.com/vertex-ai",
     },
@@ -175,6 +180,17 @@ pub fn canonical(id: &str) -> &str {
     }
 }
 
+/// Upgrade the retired Google Flash model when it appears in an existing selection.
+/// This deliberately applies only to Google Gemini and Vertex presets; custom OpenAI-compatible
+/// endpoints are allowed to expose their own model with the same name.
+pub fn replacement_model(provider: &str, model: &str) -> Option<&'static str> {
+    if matches!(canonical(provider), "gemini" | "vertex") && model == RETIRED_GEMINI_FLASH {
+        Some(GEMINI_DEFAULT_MODEL)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +219,26 @@ mod tests {
                 assert!(crate::ollama::is_loopback(p.base), "{}", p.id);
             }
         }
+    }
+
+    #[test]
+    fn google_presets_use_the_current_flash_lite_model() {
+        let gemini = preset("gemini").unwrap();
+        assert_eq!(gemini.wire, Wire::OpenAi);
+        assert_eq!(gemini.base, "https://generativelanguage.googleapis.com/v1beta/openai");
+        assert_eq!(gemini.key_env, Some("GEMINI_API_KEY"));
+        assert_eq!(gemini.default_model, GEMINI_DEFAULT_MODEL);
+
+        let vertex = preset("vertex").unwrap();
+        assert_eq!(vertex.wire, Wire::Vertex);
+        assert_eq!(vertex.default_model, GEMINI_DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn retired_model_replacement_is_limited_to_google_providers() {
+        assert_eq!(replacement_model("gemini", RETIRED_GEMINI_FLASH), Some(GEMINI_DEFAULT_MODEL));
+        assert_eq!(replacement_model("google", RETIRED_GEMINI_FLASH), Some(GEMINI_DEFAULT_MODEL));
+        assert_eq!(replacement_model("vertex", RETIRED_GEMINI_FLASH), Some(GEMINI_DEFAULT_MODEL));
+        assert_eq!(replacement_model("custom", RETIRED_GEMINI_FLASH), None);
     }
 }

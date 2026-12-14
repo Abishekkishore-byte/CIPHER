@@ -46,10 +46,16 @@ fn serve_with_rights(provider: Box<dyn ModelProvider>, rights: &cipher_api::Righ
 }
 
 fn serve_full(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui: bool) -> Api {
-    serve_store(provider, rights, ui, false)
+    serve_store(provider, rights, ui, false, None)
 }
 
-fn serve_store(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui: bool, stored: bool) -> Api {
+fn serve_store(
+    provider: Box<dyn ModelProvider>,
+    rights: &cipher_api::Rights,
+    ui: bool,
+    stored: bool,
+    models: Option<Box<dyn cipher_api::Models>>,
+) -> Api {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.py"), format!("API_KEY = \"{KEY}\"\nTIMEOUT = 3\n")).unwrap();
     let ws = cipher_tools::Workspace::new(dir.path()).unwrap();
@@ -74,7 +80,7 @@ fn serve_store(provider: Box<dyn ModelProvider>, rights: &cipher_api::Rights, ui
             d
         }),
         files: Some(ws.clone()),
-        models: None,
+        models,
         apps: None,
     };
     let running = start(0, tokens.clone(), harness).unwrap();
@@ -85,12 +91,77 @@ fn serve(turns: Vec<ModelResponse>) -> Api {
     serve_with(Box::new(Scripted::new(turns)))
 }
 
+struct TestKeyStore(std::sync::Arc<std::sync::Mutex<bool>>);
+
+impl cipher_api::Models for TestKeyStore {
+    fn list(&self) -> Value {
+        json!([])
+    }
+
+    fn build(&self, _: &str, _: Option<&str>) -> Result<Box<dyn ModelProvider>, String> {
+        Err("not used by this test".into())
+    }
+
+    fn save_key(&self, provider: &str, _: &str) -> Result<(), String> {
+        if provider != "gemini" {
+            return Err("unknown provider".into());
+        }
+        *self.0.lock().unwrap() = true;
+        Ok(())
+    }
+
+    fn remove_key(&self, provider: &str) -> Result<bool, String> {
+        if provider != "gemini" {
+            return Err("unknown provider".into());
+        }
+        let mut stored = self.0.lock().unwrap();
+        Ok(std::mem::replace(&mut *stored, false))
+    }
+}
+
 fn call(tool: &str, arguments: Value) -> ModelResponse {
     ModelResponse { text: String::new(), calls: vec![ToolCall::new(tool, arguments)] }
 }
 
 fn reply(text: &str) -> ModelResponse {
     ModelResponse { text: text.into(), calls: vec![] }
+}
+
+#[test]
+fn api_keys_can_be_added_and_removed_by_the_operator_without_returning_the_key() {
+    let stored = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let api = serve_store(
+        Box::new(Scripted::new(vec![])),
+        &cipher_api::Rights::default(),
+        false,
+        false,
+        Some(Box::new(TestKeyStore(stored.clone()))),
+    );
+    let key = "temporary-test-key-never-return-this";
+    let (status, saved) = send(
+        "POST",
+        &api.url("/models/key"),
+        Some(&api.tokens.operator),
+        Some(json!({"provider": "gemini", "key": key})),
+    );
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["stored"], "gemini");
+    assert!(!saved.to_string().contains(key), "the API must never return a key");
+    assert!(*stored.lock().unwrap());
+
+    let path = api.url("/models/key/remove");
+    assert_eq!(send("POST", &path, None, Some(json!({"provider": "gemini"}))).0, 401);
+    assert_eq!(send("POST", &path, Some(&api.tokens.viewer), Some(json!({"provider": "gemini"}))).0, 403);
+    assert!(*stored.lock().unwrap(), "unauthorized requests must not remove the key");
+
+    let (status, removed) = send("POST", &path, Some(&api.tokens.operator), Some(json!({"provider": "gemini"})));
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed["removed"], true);
+    assert!(!removed.to_string().contains(key));
+    assert!(!*stored.lock().unwrap());
+
+    let (_, again) = send("POST", &path, Some(&api.tokens.operator), Some(json!({"provider": "gemini"})));
+    assert_eq!(again["removed"], false);
 }
 
 /// (status, body) for any request, success or not.
@@ -876,7 +947,7 @@ fn trails_are_saved_with_receipts_and_an_edit_shows() {
 
 #[test]
 fn saved_sessions_are_listed_by_their_first_message_which_stays_encrypted_on_disk() {
-    let api = serve_store(Box::new(Scripted::new(vec![reply("hi")])), &cipher_api::Rights::default(), true, true);
+    let api = serve_store(Box::new(Scripted::new(vec![reply("hi")])), &cipher_api::Rights::default(), true, true, None);
     let token = sign_in(&api);
     let id = new_session(&api, &token);
     send("POST", &api.url(&format!("/sessions/{id}/run")), Some(&token), Some(json!({"goal": "tidy the orders module"})));
@@ -889,7 +960,7 @@ fn saved_sessions_are_listed_by_their_first_message_which_stays_encrypted_on_dis
 
 #[test]
 fn a_resumed_session_continues_its_trail_instead_of_replacing_it() {
-    let api = serve_store(Box::new(Scripted::new(vec![])), &cipher_api::Rights::default(), true, true);
+    let api = serve_store(Box::new(Scripted::new(vec![])), &cipher_api::Rights::default(), true, true, None);
     let token = sign_in(&api);
     let id = new_session(&api, &token);
     let read = json!({"tool": "read_file", "arguments": {"path": "config.py"}});

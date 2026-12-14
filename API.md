@@ -41,6 +41,12 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
 | GET | `/sessions/{id}/messages` | operator | — | the conversation as the model saw it (references only, fences removed) |
 | POST | `/sessions/{id}/reveal` | operator | `{"reference"}` | `{reference, value}` — recorded as an exposure |
 | GET | `/project` | viewer | — | version, model, tools (risk, what each may restore), policy |
+| GET | `/models` | viewer | — | current model and providers (`key` is `missing`, `stored` or `environment`; key values are never returned) |
+| POST | `/models/key` | operator | `{"provider", "key"}` | stores/replaces a key in the OS credential store; response contains only the provider ID |
+| POST | `/models/key/remove` | operator | `{"provider"}` | removes that provider's saved key from the OS credential store; environment variables are unchanged |
+| POST | `/models/test` | operator | `{"spec", "base"?}` | asks one fixed question and reports whether the model answered |
+| POST | `/models/list` | operator | `{"spec", "base"?}` | lists models offered by that provider's configured key |
+| POST | `/model` | operator | `{"spec", "base"?}` | selects a model for new runs, after it is built successfully |
 | GET | `/saved` | viewer | — | sessions sealed to disk, from their plaintext headers; the 30 most recent also carry a `title` (their first message, references only), read by unsealing them with the engine's key — the title is never written to disk in the clear |
 | GET | `/trails`, `/trails/{id}` | viewer | — | saved trails with their receipt check (`intact`, `differs`, `broken`, `no_receipts`) |
 | POST | `/inspect` | operator | `{"text", "purpose"?, "stage"?}` | the playground: entities, and what each target would be handed; nothing kept |

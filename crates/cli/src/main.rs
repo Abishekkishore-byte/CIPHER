@@ -1524,13 +1524,15 @@ impl cipher_api::Models for ConsoleModels {
                     Some(keys::Source::CredentialStore) => "stored",
                     None => "missing",
                 });
+                let key_stored = p.key_env.is_some() && keys::status(p.id, None) == Some(keys::Source::CredentialStore);
                 let allowed = self.privacy != Privacy::Paranoid || matches!(p.group, Group::Local | Group::Demo);
                 // A local server counts only while something answers at its address.
                 let running = running.get(p.id).copied();
                 serde_json::json!({
                     "running": running,
                     "id": p.id, "label": p.label, "group": p.group, "note": p.note, "get": p.get,
-                    "default_model": p.default_model, "base": p.base, "key": key, "allowed": allowed,
+                    "default_model": p.default_model, "base": p.base, "key": key, "key_stored": key_stored,
+                    "key_env": p.key_env, "allowed": allowed,
                     "needs_base": p.id == "custom",
                 })
             })
@@ -1552,6 +1554,11 @@ impl cipher_api::Models for ConsoleModels {
     fn save_key(&self, provider: &str, key: &str) -> Result<(), String> {
         let p = cipher_model::presets::preset(provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
         cipher_model::keys::set(p.id, key)
+    }
+
+    fn remove_key(&self, provider: &str) -> Result<bool, String> {
+        let p = cipher_model::presets::preset(provider).filter(|p| p.key_env.is_some()).ok_or("that provider takes no key")?;
+        cipher_model::keys::remove(p.id)
     }
 
     fn key_hint(&self, provider: &str, key: &str) -> serde_json::Value {

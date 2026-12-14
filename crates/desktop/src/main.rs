@@ -158,10 +158,53 @@ fn prefs_path() -> Option<PathBuf> {
 }
 
 fn load_prefs() -> Prefs {
-    prefs_path()
+    let mut prefs = prefs_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if migrate_legacy_gemini_models(&mut prefs) {
+        save_prefs(&prefs);
+    }
+    prefs
+}
+
+/// Move saved model selections off the retired Gemini Flash endpoint. The preferences contain
+/// model names and project paths only; API keys remain in the OS credential store.
+fn migrate_legacy_gemini_models(prefs: &mut Prefs) -> bool {
+    let mut changed = false;
+
+    for (provider, pick) in &mut prefs.picks {
+        if let Some(model) = presets::replacement_model(provider, &pick.model) {
+            pick.model = model.to_string();
+            changed = true;
+        }
+    }
+
+    for recent in &mut prefs.recent {
+        if let Some((provider, model)) = recent.model.split_once(':') {
+            if let Some(replacement) = presets::replacement_model(provider, model) {
+                let provider = presets::canonical(provider).to_string();
+                recent.model = format!("{provider}:{replacement}");
+                changed = true;
+            }
+        }
+    }
+
+    let mut stale_checks = Vec::new();
+    for (provider, check) in &prefs.checks {
+        if let Some((model_provider, model)) = check.model.split_once(':') {
+            if presets::replacement_model(model_provider, model).is_some() {
+                stale_checks.push(provider.clone());
+            }
+        }
+    }
+
+    for provider in stale_checks {
+        // A previous connection result describes the retired model, so it must not be shown as
+        // the result for the replacement.
+        changed |= prefs.checks.remove(&provider).is_some();
+    }
+    changed
 }
 
 fn save_prefs(prefs: &Prefs) {
@@ -617,10 +660,12 @@ fn key_hint(provider: String, key: String) -> Option<Value> {
 /// project is sent; the key never comes back to the page.
 #[tauri::command]
 async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Result<Value, String> {
-    let spec = model.clone();
-    let checked_base = base.clone();
+    // Parse before the worker so legacy model names are normalized in the result and stored
+    // connection state as well as on the wire.
+    let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
+    let spec = choice.spec();
+    let checked_base = base;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
         if choice == cipher_model::Choice::Demo {
             return Err("the demo is scripted, with no AI behind it: there is no model to connect".to_string());
         }
@@ -1056,7 +1101,7 @@ mod tests {
         assert!(!kept.contains("abcdEFGH1234"), "{kept}");
         assert!(kept.contains("Incorrect API key provided: …"), "{kept}");
         // Ordinary words, model names and numbers survive.
-        assert_eq!(scrub("answered in 612 ms by gemini-2.5-flash"), "answered in 612 ms by gemini-2.5-flash");
+        assert_eq!(scrub("answered in 612 ms by gemini-3.5-flash-lite"), "answered in 612 ms by gemini-3.5-flash-lite");
         assert_eq!(scrub("unknown model deepseek-chat-v3-0324"), "unknown model deepseek-chat-v3-0324");
     }
 
@@ -1072,5 +1117,49 @@ mod tests {
         let prefs: Prefs = serde_json::from_str(old).unwrap();
         assert_eq!(prefs.recent[0].base, None);
         assert!(prefs.picks.is_empty());
+    }
+
+    #[test]
+    fn saved_gemini_models_migrate_without_touching_keys_or_other_preferences() {
+        let mut prefs = Prefs {
+            recent: vec![Recent {
+                path: "C:\\project".into(),
+                model: "gemini:gemini-2.5-flash".into(),
+                base: Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+            }],
+            last: Some("C:\\project".into()),
+            provider: Some("gemini".into()),
+            picks: BTreeMap::from([("gemini".into(), Pick {
+                model: "gemini-2.5-flash".into(),
+                base: Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+            })]),
+            checks: BTreeMap::from([
+                ("gemini".into(), Check {
+                    ok: true,
+                    at: 123,
+                    model: "gemini:gemini-2.5-flash".into(),
+                    base: None,
+                    text: "answered in 20 ms".into(),
+                }),
+                ("groq".into(), Check {
+                    ok: true,
+                    at: 124,
+                    model: "groq:llama-3.3-70b-versatile".into(),
+                    base: None,
+                    text: "answered in 21 ms".into(),
+                }),
+            ]),
+        };
+
+        assert!(migrate_legacy_gemini_models(&mut prefs));
+        assert_eq!(prefs.recent[0].model, "gemini:gemini-3.5-flash-lite");
+        assert_eq!(prefs.recent[0].base.as_deref(), Some("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assert_eq!(prefs.last.as_deref(), Some("C:\\project"));
+        assert_eq!(prefs.provider.as_deref(), Some("gemini"));
+        assert_eq!(prefs.picks["gemini"].model, "gemini-3.5-flash-lite");
+        assert_eq!(prefs.picks["gemini"].base.as_deref(), Some("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assert!(!prefs.checks.contains_key("gemini"));
+        assert_eq!(prefs.checks["groq"].model, "groq:llama-3.3-70b-versatile");
+        assert!(!migrate_legacy_gemini_models(&mut prefs));
     }
 }

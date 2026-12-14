@@ -137,13 +137,17 @@ terminal, `cipher models` lists them all and whether each is ready.
 | this computer | Ollama, LM Studio, llama.cpp, vLLM | start the server; `--model lmstudio:<model>` (`--base-url` for another port) |
 | cloud, free tier | OpenRouter, Groq, Google Gemini, Mistral, Cerebras | `cipher models set-key groq`, then `--model groq` |
 | cloud, paid | OpenAI, Anthropic, DeepSeek, Together | `cipher models set-key openai`, then `--model openai:gpt-4o` |
-| Google Cloud | Vertex AI (Gemini, API-key access) | `cipher models set-key vertex`, then `--model vertex:gemini-2.5-flash` |
+| Google Cloud | Vertex AI (Gemini, API-key access) | `cipher models connect vertex` (defaults to `gemini-3.5-flash-lite`) |
 | any OpenAI-compatible API | custom | `--model custom:<model> --base-url https://host/v1` |
 | none: the scripted stand-in (terminal only) | demo | `--model demo` |
 
 Keys are kept in Windows Credential Manager (an environment variable such as `GROQ_API_KEY`
 also works and takes precedence), never in a file. A model that cannot call tools natively, as
 many free ones cannot, is switched to prompted tool calls automatically.
+
+Google Gemini uses `https://generativelanguage.googleapis.com/v1beta/openai` with the model
+`gemini-3.5-flash-lite`. Its key is read from `GEMINI_API_KEY` when set, otherwise from Windows
+Credential Manager; requests use the OpenAI-compatible `Authorization: Bearer` header.
 
 A remote model only ever receives references; the harness refuses to send any request that
 still carries a protected value.
