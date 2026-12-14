@@ -53,6 +53,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* sidebar */
 .side-top { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px; }
+.brand-wordmark.mark { width: 138px; height: 35px; object-fit: cover; border-radius: 8px; }
+.side-top { min-height: 58px; background: radial-gradient(ellipse at 12% 0%, rgba(115, 94, 157, .14), transparent 70%); }
 .mark { width: 26px; height: 26px; flex: none; }
 .side-title { display: grid; min-width: 0; line-height: 1.25; flex: 1; }
 .side-title b { font-size: 14.5px; letter-spacing: .08em; }

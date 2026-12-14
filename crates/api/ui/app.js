@@ -580,8 +580,8 @@
     const search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", value: S.search });
     search.addEventListener("input", () => { S.search = search.value; renderSessions(); });
     side.append(
-      h("div", { class: "side-top" }, h("img", { class: "mark", src: "/ui/icon.svg", alt: "" }),
-        h("div", { class: "side-title" }, h("b", {}, "CIPHER"), h("span", { title: S.project.workspace }, projectName())),
+      h("div", { class: "side-top" }, h("img", { class: "mark brand-wordmark", src: "/ui/brand.svg", alt: "CIPHER-H" }),
+        h("div", { class: "side-title" }, h("b", {}, "WORKSPACE"), h("span", { title: S.project.workspace }, projectName())),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Hide the sidebar", title: "Hide the sidebar", onclick: toggleSidebar }, icon("sidebar"))),
       h("button", { type: "button", class: "new-session", onclick: newSession }, icon("plus"), "New session"),
       h("label", { class: "side-search" }, icon("search"), search, h("kbd", { title: "Search everything" }, "Ctrl K")),

@@ -54,7 +54,13 @@ main { padding-bottom: 60px; }
 .stage { width: min(560px, 100%); text-align: center; position: relative; }
 .stage::before { content: ""; position: absolute; inset: -120px -200px auto; height: 360px; z-index: -1; pointer-events: none;
   background: radial-gradient(closest-side, var(--glow), transparent); }
-.mark { width: 56px; height: 56px; margin-bottom: 22px; animation: rise .6s cubic-bezier(.2,.7,.2,1) both; }
+.mark { width: 190px; height: 48px; object-fit: cover; border-radius: 11px; margin-bottom: 22px; animation: rise .6s cubic-bezier(.2,.7,.2,1) both; }
+.brand img { width: 152px; height: 38px; object-fit: cover; border-radius: 9px; }
+.bar { border-bottom-color: color-mix(in srgb, #8975b4 28%, var(--line)); background: color-mix(in srgb, var(--bg) 92%, #81719c); }
+.tab[aria-selected="true"] { border-color: #776394; box-shadow: inset 0 -2px #8975b4; }
+.btn.primary { box-shadow: 0 8px 24px rgba(112, 91, 151, .22); }
+.card, .model, .paste { transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+.card:hover { border-color: color-mix(in srgb, #8975b4 40%, var(--line)); }
 .step { animation: rise .5s cubic-bezier(.2,.7,.2,1) both; }
 .step h1 { margin: 0 0 10px; font-size: 34px; line-height: 1.1; letter-spacing: -.025em; font-weight: 700; }
 .lede { margin: 0 auto 28px; max-width: 44ch; color: var(--muted); font-size: 15px; }

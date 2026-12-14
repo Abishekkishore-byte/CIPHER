@@ -54,11 +54,22 @@ p { margin: 0; }
 .nav-inner { display: flex; align-items: center; gap: 28px; height: 60px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 700; letter-spacing: .16em; font-size: 15px; }
 .brand:hover { text-decoration: none; }
+.brand img { width: 176px; height: 37px; object-fit: cover; border-radius: 9px; box-shadow: 0 5px 24px rgba(116, 103, 151, .22); }
 .brand.small { font-size: 13px; gap: 8px; }
 .nav nav { display: flex; gap: 22px; margin-left: auto; }
 .nav nav a { color: var(--ink-2); font-size: 14.5px; }
 .nav nav a:hover { color: var(--ink); text-decoration: none; }
 @media (max-width: 760px) { .nav nav { display: none; } .nav .btn { margin-left: auto; } }
+
+/* CIPHER-H visual system: cold silver, graphite and a restrained violet cast from the mark. */
+:root { --accent: #b9a9e8; --accent-2: #6e5a9d; --accent-ink: #111018; --violet: #c7b9f1; --violet-bg: #211c2d; }
+@media (prefers-color-scheme: light) { :root { --accent: #55427e; --accent-2: #76639d; --accent-ink: #fff; --violet: #55427e; --violet-bg: #eeeaf5; } }
+.nav { border-bottom-color: color-mix(in srgb, var(--accent) 18%, var(--line)); }
+.hero { background: radial-gradient(ellipse at 78% 14%, color-mix(in srgb, var(--accent-2) 19%, transparent), transparent 42%); }
+.hero h1 .grad { background-image: linear-gradient(110deg, #e9e4f4, #9b88c7 58%, #74628f); }
+.btn-primary { box-shadow: 0 8px 28px color-mix(in srgb, var(--accent-2) 24%, transparent); }
+.stage, .lab, .faq details { transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.stage:hover, .faq details:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); }
 
 /* buttons */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; border-radius: 11px; border: 1px solid var(--line);
