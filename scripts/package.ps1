@@ -33,22 +33,23 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 
 # 1. The engine (the `cipher` command), which the app runs and the installer bundles.
 Write-Host "building cipher $version (release)..."
-cargo build --release -p cipher-cli
+cargo build --release -p cipher-cli --target $triple
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $bins = "crates\desktop\binaries"
 New-Item -ItemType Directory -Force $bins | Out-Null
-Copy-Item "target\release\cipher.exe" "$bins\cipher-$triple.exe" -Force
+Copy-Item "target\$triple\release\cipher.exe" "$bins\cipher-$triple.exe" -Force
 $loader = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\webview2-com-sys-*\x64\WebView2Loader.dll" | Sort-Object FullName -Descending | Select-Object -First 1
 Copy-Item $loader.FullName "$bins\WebView2Loader.dll" -Force
 
 # 2. The desktop app and its installer.
 Write-Host "building CIPHER Desktop and its installer..."
 Push-Location "crates\desktop"
-cargo tauri build
+cargo tauri build --target $triple
 $built = $LASTEXITCODE
 Pop-Location
 if ($built -ne 0) { throw "cargo tauri build failed" }
-$setup = "target\release\bundle\nsis\CIPHER_${version}_x64-setup.exe"
+$targetDir = "target\$triple\release"
+$setup = "$targetDir\bundle\nsis\CIPHER_${version}_x64-setup.exe"
 Copy-Item $setup $dist -Force
 
 # 3. The portable zip: the same three files the installer puts down, plus docs and clients.
@@ -56,7 +57,7 @@ $name = "cipher-$version-windows-x86_64"
 $out = Join-Path $dist $name
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force (Join-Path $out "docs") | Out-Null
-Copy-Item "target\release\CIPHER Desktop.exe", "target\release\cipher.exe", "$bins\WebView2Loader.dll" $out
+Copy-Item "$targetDir\CIPHER Desktop.exe", "$targetDir\cipher.exe", "$bins\WebView2Loader.dll" $out
 Copy-Item "QUICKSTART.md", "README.md" $out
 Copy-Item "BLUEPRINT.md", "ARCHITECTURE.md", "THREAT_MODEL.md", "API.md", "FINAL_STATUS.md" (Join-Path $out "docs")
 Copy-Item -Recurse "clients" (Join-Path $out "clients")

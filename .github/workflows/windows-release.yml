@@ -1,0 +1,67 @@
+name: Windows release build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-toolchain
+
+      - name: Add GNU tools to PATH
+        shell: pwsh
+        run: '"C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append'
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --yes --no-progress
+
+      - name: Check the release toolchain
+        shell: pwsh
+        run: |
+          gcc --version
+          windres --version
+          makensis /VERSION
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version 2.11.4 --locked
+
+      - name: Test the workspace
+        run: cargo test --workspace --target x86_64-pc-windows-gnu --locked
+
+      - name: Build installer and portable zip
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"
+          }
+          ./scripts/package.ps1
+          $out = "dist\release-artifacts"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "dist\CIPHER_${version}_x64-setup.exe*", "dist\cipher-${version}-windows-x86_64.zip*" $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cipher-windows-release
+          path: dist/release-artifacts/*
+          if-no-files-found: error
+          retention-days: 14

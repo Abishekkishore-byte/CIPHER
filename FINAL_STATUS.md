@@ -1,4 +1,7 @@
-# CIPHER — Status (2026-12-10, v0.5.0: black and white, API keys first)
+# CIPHER — Status audit snapshot (2026-12-10, v0.5.0)
+
+This test ledger is the historical v0.5.0 snapshot. For later changes and regression checks,
+see [CHANGELOG.md](CHANGELOG.md).
 
 What is real, what is not, and what was not verified.
 

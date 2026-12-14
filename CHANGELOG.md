@@ -3,6 +3,26 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.1 — 14 December 2026
+
+**Gemini tool calls**
+- Preserve Google's `thought_signature` exactly on the tool call that carries it. Parallel
+  sibling calls stay unsigned, as Gemini requires; recovery placeholders are limited to the
+  first call in a tool-call message. This fixes the repeated HTTP 400 during tool use.
+- A saved `gemini-2.5-flash` selection now migrates to `gemini-3.5-flash-lite`; Gemini and Vertex
+  both default to Flash-Lite.
+
+**API keys**
+- The browser console can add, replace and remove saved provider keys. Keys remain in the OS
+  credential store; environment-provided keys are shown separately and aren't edited there.
+
+**Verified**
+- `cipher-model`: 73 unit and 15 wire tests, including sequential signature round trips and
+  Google's unsigned parallel siblings.
+- `cipher-api`: 35 HTTP tests; `cipher-cli`: 41 tests.
+- The Gemini request path was verified against a local HTTP stand-in; a live Google request
+  wasn't run because this build environment has no accessible Gemini key.
+
 ## 0.6.0 — 12 December 2026
 
 **Power mode — real work from small models**
@@ -19,10 +39,11 @@ what was not; FINAL_STATUS.md has the full ledger.
 - Verified with Google's gemini-3.5-flash-lite on a real bug: it looked, fixed, and ran the
   test again to prove the fix.
 
-**Gemini: never the thought_signature error again**
+**Gemini: initial thought_signature recovery**
 - Every tool call without a signature of its own carries Google's placeholder, and if Google
-  still refuses one, CIPHER resends once with placeholders throughout — the owner's turn goes on.
-  Vertex AI the same. Covered by a socket-level test.
+  still refuses one, CIPHER resends once with placeholders throughout. A later fix in 0.6.1
+  corrected placeholder handling for unsigned parallel calls. Vertex AI uses the native format.
+  Covered by a socket-level test.
 
 **macOS**
 - A universal macOS app (Apple silicon and Intel), built on GitHub's Mac runners for each
