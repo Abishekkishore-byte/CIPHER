@@ -45,8 +45,23 @@ jobs:
           windres --version
           makensis.exe /VERSION
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri.exe
+            target/tauri-cli
+          key: windows-tauri-cli-2.11.4
+
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version 2.11.4 --locked
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: target/tauri-cli
+        run: |
+          $tauriCli = Join-Path $env:CARGO_HOME "bin\cargo-tauri.exe"
+          if (-not (Test-Path $tauriCli)) {
+            cargo install tauri-cli --version 2.11.4 --locked
+            if ($LASTEXITCODE -ne 0) { throw "tauri-cli install failed" }
+          }
 
       - name: Test the default workspace
         run: cargo test --target x86_64-pc-windows-gnu --locked

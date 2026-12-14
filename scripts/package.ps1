@@ -33,6 +33,8 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 
 # 1. The engine (the `cipher` command), which the app runs and the installer bundles.
 Write-Host "building cipher $version (release)..."
+cargo fetch --locked
+if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed" }
 cargo build --release -p cipher-cli --target $triple
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $bins = "crates\desktop\binaries"
