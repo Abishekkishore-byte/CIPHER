@@ -22,8 +22,9 @@ $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Sele
 $conf = Get-Content "crates\desktop\tauri.conf.json" -Raw | ConvertFrom-Json
 if ($conf.version -ne $version) { throw "crates/desktop/tauri.conf.json says $($conf.version); Cargo.toml says $version" }
 $triple = "x86_64-pc-windows-gnu"
-$rustHost = (& rustc -vV | Where-Object { $_ -like "host: *" } | Select-Object -First 1) -replace "^host: ", ""
-if ($LASTEXITCODE -ne 0) { throw "could not read the active Rust toolchain" }
+$rustHostLine = & rustc -vV | Where-Object { $_ -like "host: *" } | Select-Object -First 1
+if (-not $rustHostLine) { throw "could not read the active Rust toolchain" }
+$rustHost = $rustHostLine -replace "^host: ", ""
 if ($rustHost -ne $triple) {
   throw "Windows GNU packaging needs the GNU Rust host ($triple); install it with 'rustup toolchain install stable-$triple' and set RUSTUP_TOOLCHAIN=stable-$triple"
 }
