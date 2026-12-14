@@ -282,6 +282,13 @@ fn gemini_flash_lite_uses_google_openai_compatible_route_and_keeps_agent_tools_w
         .find(|m| m["role"] == "assistant" && m["tool_calls"].is_array())
         .expect("the assistant tool call was not replayed");
     assert_eq!(read_call["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "SIG_READ");
+    let read_result = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("the read result was not replayed");
+    assert_eq!(read_result["name"], "read_file");
 
     let third: Value = serde_json::from_str(&seen[2].body).unwrap();
     let calls: Vec<_> = third["messages"]

@@ -3,6 +3,15 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.2 — 15 December 2026
+
+**Gemini tool-call replay**
+- Include each tool's name when replaying its result to Google's OpenAI-compatible endpoint,
+  alongside the tool-call ID. Recognize both snake-case and camel-case thought-signature
+  validation errors before retrying with Google's documented placeholder.
+- Verified against the local Gemini wire stand-in. A live Google request could not be run here
+  because no Gemini key is available in the credential store or environment.
+
 ## 0.6.1 — 14 December 2026
 
 **Gemini tool calls**

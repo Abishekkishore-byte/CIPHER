@@ -101,8 +101,11 @@ fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Ve
                 }
                 m
             }
-            Message::Tool { id, content, .. } => {
-                json!({"role": "tool", "tool_call_id": id, "content": content})
+            Message::Tool { id, tool, content } => {
+                // Google uses the function name as well as the call id when rebuilding the
+                // functionCall/functionResponse parts. `name` is optional in generic OpenAI
+                // Chat Completions, but required by Gemini's compatibility translation.
+                json!({"role": "tool", "tool_call_id": id, "name": tool, "content": content})
             }
         });
     }
@@ -158,7 +161,9 @@ impl ModelProvider for OpenAiCompatible {
         let response = match crate::http::post(&url, &headers, &body, 300) {
             // Google refused a tool call's signature: send the history once more with its
             // documented placeholder on every call, rather than end the owner's turn on it.
-            Err(ModelError::Protocol(e)) if self.provider == "gemini" && e.contains("thought_signature") => {
+            Err(ModelError::Protocol(e))
+                if self.provider == "gemini" && has_thought_signature_error(&e) =>
+            {
                 body["messages"] = Value::Array(wire_messages_with(request, &self.provider, true));
                 crate::http::post(&url, &headers, &body, 300)?
             }
@@ -166,6 +171,15 @@ impl ModelProvider for OpenAiCompatible {
         };
         parse(&response, &self.provider)
     }
+}
+
+fn has_thought_signature_error(error: &str) -> bool {
+    let normalized: String = error
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    normalized.contains("thoughtsignature")
 }
 
 fn parse(response: &Value, provider: &str) -> Result<ModelResponse, ModelError> {
@@ -313,5 +327,25 @@ mod tests {
     fn a_remote_provider_is_never_declared_local() {
         let provider = OpenAiCompatible::new("https://x/v1".into(), "m".into(), "k".into());
         assert!(!provider.is_local());
+    }
+
+    #[test]
+    fn tool_results_include_name_for_gemini_compatibility() {
+        let mut request = ModelRequest::new("s", Target::RemoteModel);
+        request.push(Message::Tool {
+            id: "call_abc".into(),
+            tool: "list_directory".into(),
+            content: "src".into(),
+        });
+        let wire = wire_messages(&request, "gemini");
+        assert_eq!(wire[1]["name"], "list_directory");
+        assert_eq!(wire[1]["tool_call_id"], "call_abc");
+    }
+
+    #[test]
+    fn thought_signature_error_matching_handles_google_casing_and_punctuation() {
+        assert!(has_thought_signature_error("missing a thought_signature"));
+        assert!(has_thought_signature_error("missing a thoughtSignature"));
+        assert!(!has_thought_signature_error("invalid API key"));
     }
 }
