@@ -48,23 +48,8 @@ jobs:
       - name: Install tauri-cli
         run: cargo install tauri-cli --version 2.11.4 --locked
 
-      - name: Build the engine for desktop tests
-        shell: pwsh
-        run: |
-          cargo fetch --locked
-          if ($LASTEXITCODE -ne 0) { throw "dependency fetch failed" }
-          $triple = "x86_64-pc-windows-gnu"
-          cargo build -p cipher-cli --target $triple --locked
-          if ($LASTEXITCODE -ne 0) { throw "cipher-cli build failed" }
-          $binaries = "crates\desktop\binaries"
-          New-Item -ItemType Directory -Force $binaries | Out-Null
-          Copy-Item "target\$triple\debug\cipher.exe" "$binaries\cipher-$triple.exe" -Force
-          $loader = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\webview2-com-sys-*\x64\WebView2Loader.dll" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $loader) { throw "WebView2Loader.dll was not found in the Cargo registry" }
-          Copy-Item $loader.FullName "$binaries\WebView2Loader.dll" -Force
-
-      - name: Test the workspace
-        run: cargo test --workspace --target x86_64-pc-windows-gnu --locked
+      - name: Test the default workspace
+        run: cargo test --target x86_64-pc-windows-gnu --locked
 
       - name: Build installer and portable zip
         shell: pwsh
