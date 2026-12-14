@@ -48,6 +48,16 @@ jobs:
       - name: Install tauri-cli
         run: cargo install tauri-cli --version 2.11.4 --locked
 
+      - name: Build the engine for desktop tests
+        shell: pwsh
+        run: |
+          $triple = "x86_64-pc-windows-gnu"
+          cargo build -p cipher-cli --target $triple --locked
+          if ($LASTEXITCODE -ne 0) { throw "cipher-cli build failed" }
+          $binaries = "crates\desktop\binaries"
+          New-Item -ItemType Directory -Force $binaries | Out-Null
+          Copy-Item "target\$triple\debug\cipher.exe" "$binaries\cipher-$triple.exe" -Force
+
       - name: Test the workspace
         run: cargo test --workspace --target x86_64-pc-windows-gnu --locked
 
