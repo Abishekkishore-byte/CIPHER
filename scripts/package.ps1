@@ -28,6 +28,13 @@ $triple = "x86_64-pc-windows-gnu"
 # CARGO_ENCODED_RUSTFLAGS separates flags with 0x1f, so paths with spaces survive.
 $sep = [char]0x1f
 $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~$sep--remap-path-prefix=$root=cipher"
+# Tauri's resource build can discover Microsoft's rc.exe before MinGW's windres on a Windows
+# host. That creates an MSVC resource archive which the GNU linker cannot read. Pin the resource
+# compiler to the GNU toolchain for this target.
+$windres = Get-Command "windres.exe" -ErrorAction SilentlyContinue
+if (-not $windres) { $windres = Get-Command "windres" -ErrorAction SilentlyContinue }
+if (-not $windres) { throw "windres is required to package the Windows GNU build" }
+$env:RC_X86_64_PC_WINDOWS_GNU = $windres.Source
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
 
