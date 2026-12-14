@@ -57,7 +57,10 @@ the secret detector's held-out score rather than the flattering one.
 
 ## Building
 
-Rust, no nightly, the GNU toolchain (no MSVC). `scripts/package.ps1` builds the release and
+Rust, no nightly, the GNU toolchain (no MSVC). For Windows packaging, install the GNU Rust host
+with `rustup toolchain install stable-x86_64-pc-windows-gnu` and set
+`$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"` in PowerShell before running
+`scripts/package.ps1`; the Tauri resource build must run under the GNU host. The script builds the release and
 assembles `dist/`: the installer `CIPHER_<version>_x64-setup.exe` and a portable
 `cipher-<version>-windows-x86_64.zip` (needs `tauri-cli`). `cargo test` runs the default members; `cipher bench` scores the secret
 detector. The desktop app and the browser build (`wasm32-unknown-unknown`) are not default members;

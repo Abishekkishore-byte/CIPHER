@@ -18,6 +18,10 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
+      - name: Install the GNU Rust host
+        shell: pwsh
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+
       - uses: Swatinem/rust-cache@v2
 
       - uses: msys2/setup-msys2@v2
@@ -50,12 +54,13 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-tauri.exe
             target/tauri-cli
-          key: windows-tauri-cli-2.11.4
+          key: windows-tauri-cli-2.11.4-gnu-host
 
       - name: Install tauri-cli
         shell: pwsh
         env:
           CARGO_TARGET_DIR: target/tauri-cli
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
         run: |
           $tauriCli = Join-Path $env:CARGO_HOME "bin\cargo-tauri.exe"
           if (-not (Test-Path $tauriCli)) {
@@ -64,10 +69,14 @@ jobs:
           }
 
       - name: Test the default workspace
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
         run: cargo test --target x86_64-pc-windows-gnu --locked
 
       - name: Build installer and portable zip
         shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
         run: |
           $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$version") {
