@@ -3,8 +3,8 @@
 const $ = (id) => document.getElementById(id);
 
 const FILES = {
-  installer: { file: "CIPHER_0.6.2_x64-setup.exe", label: "the installer", size: "7.7 MB", other: "zip", otherLabel: "Get the portable zip instead" },
-  zip: { file: "cipher-0.6.2-windows-x86_64.zip", label: "the portable zip", size: "11.8 MB", other: "installer", otherLabel: "Get the installer instead" },
+  installer: { file: "CIPHER_0.6.3_x64-setup.exe", label: "the installer", size: "7.7 MB", other: "zip", otherLabel: "Get the portable zip instead" },
+  zip: { file: "cipher-0.6.3-windows-x86_64.zip", label: "the portable zip", size: "11.8 MB", other: "installer", otherLabel: "Get the installer instead" },
 };
 
 const ua = navigator.userAgent;

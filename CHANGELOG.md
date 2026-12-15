@@ -3,6 +3,14 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.3 — 15 December 2026
+
+**Gemini recovery**
+- If Gemini rejects a replayed tool history for a missing thought signature, the recovery request
+  now marks every replayed function call with Google's documented placeholder, including later
+  calls in a multi-call response.
+- Verified with all cipher-model unit and wire tests.
+
 ## 0.6.2 — 15 December 2026
 
 **Gemini tool-call replay**

@@ -48,7 +48,7 @@ fn wire_messages(request: &ModelRequest, provider: &str) -> Vec<Value> {
 }
 
 /// `force`: Google refused a signature anyway (stale, from another model, lost on the way), so
-/// the required first call in each assistant tool-call message gets the documented placeholder.
+/// replayed Gemini calls get the documented placeholder during the recovery request.
 fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
@@ -89,9 +89,11 @@ fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Ve
                                         // (for example, it came from another model's history).
                                         item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
                                     }
-                                } else if provider == "gemini" && i == 0 {
-                                    // Google refused the preserved signature; retry with the
-                                    // documented escape hatch on the required first call only.
+                                } else if provider == "gemini" {
+                                    // Google refused the preserved history. On the recovery
+                                    // request, mark every replayed function call with the
+                                    // documented escape hatch. This also handles compatibility
+                                    // responses that omitted a signature on a later call.
                                     item["extra_content"] = json!({"google": {"thought_signature": SKIP_SIGNATURE}});
                                 }
                                 item
@@ -309,7 +311,7 @@ mod tests {
         assert!(normal[1]["tool_calls"][1].get("extra_content").is_none());
         let forced = wire_messages_with(&request, "gemini", true);
         assert_eq!(forced[1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
-        assert!(forced[1]["tool_calls"][1].get("extra_content").is_none());
+        assert_eq!(forced[1]["tool_calls"][1]["extra_content"]["google"]["thought_signature"], SKIP_SIGNATURE);
     }
 
     #[test]
