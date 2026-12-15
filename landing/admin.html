@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CIPHER release admin</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="/img/cipher-h.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap nav-inner">
+  <a class="brand" href="/" aria-label="CIPHER home"><img src="/img/cipher-h.svg" alt="CIPHER-H" width="176" height="37"></a>
+  <span class="admin-label">Release admin</span>
+</div></header>
+<main id="main" class="admin-main">
+  <section class="admin-card" aria-labelledby="title">
+    <p class="kicker">Private control plane</p>
+    <h1 id="title">Release admin</h1>
+    <p class="sub">The landing page never contains a GitHub token or signing key. Enter the administrator token to read release status or dispatch the existing Windows build workflow.</p>
+    <form id="admin-form" class="admin-form" autocomplete="off">
+      <label for="admin-token">Administrator token</label>
+      <input id="admin-token" type="password" spellcheck="false" autocomplete="off" required>
+      <button class="btn btn-primary" type="submit">Unlock</button>
+    </form>
+    <p id="admin-status" class="admin-status" role="status"></p>
+    <div id="admin-panel" class="admin-panel" hidden>
+      <div class="admin-head"><h2>Release status</h2><button class="btn btn-ghost btn-sm" id="refresh" type="button">Refresh</button></div>
+      <div id="release" class="release-card"></div>
+      <div class="admin-actions">
+        <button class="btn btn-primary" id="build" type="button">Run Windows release workflow</button>
+        <a class="btn btn-ghost" href="https://github.com/Abishekkishore-byte/CIPHER/releases" target="_blank" rel="noreferrer">Open GitHub releases</a>
+      </div>
+      <p class="fine">The workflow builds artifacts. Publishing a tagged release and signing updates still requires the repository’s protected GitHub release process.</p>
+    </div>
+  </section>
+</main>
+<script type="module" src="/admin.js"></script>
+</body>
+</html>

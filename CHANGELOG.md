@@ -3,6 +3,21 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.4 — 15 December 2026
+
+**Secure API profiles**
+- Desktop users can add, test, activate, and remove named provider profiles without replacing
+  the existing provider key.
+- Profile secrets stay in the OS credential store; preferences contain only profile metadata and
+  the active profile id.
+- Gemini's current `gemini-3.5-flash-lite` route remains the default and was verified with a live
+  fixed health request.
+
+**Landing admin**
+- Added a token-gated release dashboard at `/admin`. GitHub and signing credentials remain
+  server-side; the browser can only read release status or dispatch the protected Windows build
+  workflow.
+
 ## 0.6.3 — 15 December 2026
 
 **Gemini recovery**

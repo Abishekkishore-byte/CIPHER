@@ -57,6 +57,14 @@ fn has_key(p: &presets::Preset) -> bool {
     p.key_env.map_or(true, |env| keys::status(p.id, Some(env)).is_some())
 }
 
+fn choice_key_env(choice: &Choice) -> Option<&str> {
+    match choice {
+        Choice::OpenAi { key_env: Some(env), .. } => Some(env.as_str()),
+        Choice::Anthropic { key_env, .. } | Choice::Vertex { key_env, .. } => Some(key_env.as_str()),
+        _ => None,
+    }
+}
+
 /// The provider to use when the owner has not chosen one for this action: the one they used
 /// last, else Ollama when it is running here, else OpenRouter's free router. Never the scripted
 /// demo — a project opened from the app works with a real model, and one that does not answer
@@ -94,6 +102,15 @@ struct Pick {
     base: Option<String>,
 }
 
+/// A named API profile contains only non-secret metadata. The corresponding key is stored under
+/// a separate account in the OS credential store and is never serialized with these preferences.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Profile {
+    id: String,
+    name: String,
+    provider: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Prefs {
     #[serde(default)]
@@ -108,6 +125,10 @@ struct Prefs {
     /// after a restart. Never a key: whether it answered, which model, when, and why not.
     #[serde(default)]
     checks: BTreeMap<String, Check>,
+    #[serde(default)]
+    profiles: Vec<Profile>,
+    #[serde(default)]
+    active_profiles: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,6 +172,35 @@ fn scrub(text: &str) -> String {
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn profile_selector_env(provider: &str) -> String {
+    format!("CIPHER_KEY_PROFILE_{}", provider.to_ascii_uppercase())
+}
+
+fn profile_slug(name: &str, existing: &[Profile], provider: &str) -> String {
+    let mut base = name
+        .chars()
+        .filter_map(|c| {
+            if c.is_ascii_alphanumeric() { Some(c.to_ascii_lowercase()) } else { Some('-') }
+        })
+        .collect::<String>();
+    while base.contains("--") { base = base.replace("--", "-"); }
+    base = base.trim_matches('-').chars().take(32).collect();
+    if base.is_empty() { base = "profile".into(); }
+    let used = |id: &str| existing.iter().any(|p| p.provider == provider && p.id == id);
+    if !used(&base) { return base; }
+    for n in 2..1000 {
+        let suffix = format!("-{n}");
+        let take = 48usize.saturating_sub(suffix.len());
+        let id = format!("{}{}", base.chars().take(take).collect::<String>(), suffix);
+        if !used(&id) { return id; }
+    }
+    format!("profile-{}", now_secs())
+}
+
+fn profile_metadata(prefs: &Prefs, provider: &str, id: &str) -> Option<Profile> {
+    prefs.profiles.iter().find(|p| p.provider == provider && p.id == id).cloned()
 }
 
 fn prefs_path() -> Option<PathBuf> {
@@ -314,7 +364,7 @@ fn app_url(link: &str) -> Result<Url, String> {
 }
 
 impl Engine {
-    fn start(project: &Path, model: &str, base: Option<&str>, demo: bool) -> Result<(Engine, String), String> {
+    fn start(project: &Path, model: &str, base: Option<&str>, demo: bool, profile: Option<(String, String)>) -> Result<(Engine, String), String> {
         let exe = engine_exe()?;
         let mut cmd = Command::new(&exe);
         if demo {
@@ -325,6 +375,11 @@ impl Engine {
         cmd.args(["--hosted", "--no-open", "--model", model]);
         if let Some(base) = base {
             cmd.args(["--base-url", base]);
+        }
+        if let Some((provider, profile_id)) = profile {
+            // Only the profile id crosses the process boundary. The child resolves the actual
+            // secret from the same OS credential store when it builds the provider.
+            cmd.env(profile_selector_env(&provider), profile_id);
         }
         // The engine reads an API key from the credential store itself: it never travels on
         // the command line, where any process on the machine could read it.
@@ -463,13 +518,23 @@ fn open(app: &AppHandle, project: PathBuf, model: String, base: Option<String>, 
     // Check the choice before stopping anything: a missing key is a message, not a dead engine.
     let base = base.filter(|b| !b.trim().is_empty());
     let choice = Choice::parse_with_base(&model, base.as_deref())?;
-    if let KeyStatus::Missing { .. } = choice.key_status() {
+    let active_profile = {
+        let prefs = state.prefs.lock().unwrap();
+        prefs.active_profiles.get(choice.provider_id()).and_then(|id| profile_metadata(&prefs, choice.provider_id(), id))
+    };
+    let profile_ready = active_profile.as_ref().is_some_and(|profile| keys::profile_status(&profile.provider, &profile.id).is_some());
+    if let KeyStatus::Missing { .. } = choice.key_status() && !profile_ready {
         return Err(format!(
             "{} needs an API key. Add it under Model on the welcome screen, then open the project again.",
             model_label(&model)
         ));
     }
     let model = choice.spec();
+    if let Some(profile) = &active_profile {
+        if keys::status(profile.provider.as_str(), choice_key_env(&choice)).is_none() && keys::profile_status(&profile.provider, &profile.id).is_none() {
+            return Err(format!("the active {} profile '{}' has no stored key; choose another profile or add it again", model_label(&model), profile.name));
+        }
+    }
     stop_engine(&state);
     if !demo && !project.is_dir() {
         return Err(format!("{} is not a folder", project.display()));
@@ -482,7 +547,8 @@ fn open(app: &AppHandle, project: PathBuf, model: String, base: Option<String>, 
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
     }
-    let (engine, link) = Engine::start(&project, &model, base.as_deref(), demo)?;
+    let profile_selector = active_profile.map(|p| (p.provider, p.id));
+    let (engine, link) = Engine::start(&project, &model, base.as_deref(), demo, profile_selector)?;
     state.port.store(engine.port, Ordering::SeqCst);
     *state.engine.lock().unwrap() = Some(engine);
 
@@ -553,6 +619,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
             let key = p.key_env.map(|env| match keys::status(p.id, Some(env)) {
                 Some(keys::Source::Environment) => "environment",
                 Some(keys::Source::CredentialStore) => "stored",
+                None if prefs.active_profiles.get(p.id).and_then(|id| profile_metadata(&prefs, p.id, id)).is_some_and(|profile| keys::profile_status(&profile.provider, &profile.id).is_some()) => "stored",
                 None => "missing",
             });
             let running = match (p.group, p.id) {
@@ -597,6 +664,11 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
     } else {
         None
     };
+    let profiles: Vec<Value> = prefs.profiles.iter().map(|profile| {
+        let active = prefs.active_profiles.get(&profile.provider) == Some(&profile.id);
+        let present = keys::profile_status(&profile.provider, &profile.id).is_some();
+        json!({"id": profile.id, "name": profile.name, "provider": profile.provider, "active": active, "stored": present})
+    }).collect();
     json!({
         "version": VERSION,
         // A real model by default: Ollama when it is actually running here, otherwise
@@ -606,6 +678,7 @@ fn state(app: AppHandle, window: tauri::WebviewWindow) -> Value {
         "recent": recent,
         "error": st.error.lock().unwrap().take(),
         "reopen": reopen,
+        "profiles": profiles,
     })
 }
 
@@ -665,11 +738,21 @@ async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Resu
     let choice = cipher_model::Choice::parse_with_base(&model, base.as_deref())?;
     let spec = choice.spec();
     let checked_base = base;
+    let profile_key = {
+        let provider = choice.provider_id();
+        let env_source = choice_key_env(&choice).and_then(|env| keys::get(provider, Some(env))).map(|(_, source)| source);
+        if env_source == Some(keys::Source::Environment) {
+            None
+        } else {
+            let prefs = app.state::<AppState>().prefs.lock().unwrap();
+            prefs.active_profiles.get(provider).and_then(|id| keys::get_profile(provider, id))
+        }
+    };
     let result = tauri::async_runtime::spawn_blocking(move || {
         if choice == cipher_model::Choice::Demo {
             return Err("the demo is scripted, with no AI behind it: there is no model to connect".to_string());
         }
-        let health = cipher_model::health_check(&choice)?;
+        let health = cipher_model::health_check_with_key(&choice, profile_key.as_deref())?;
         Ok(json!({"model": choice.spec(), "reply": health.reply, "millis": health.millis as u64,
                   "on_device": choice.stays_on_device()}))
     })
@@ -796,6 +879,96 @@ fn remove_key(app: AppHandle, provider: String) -> Result<bool, String> {
     let removed = keys::remove(p.id)?;
     let _ = build_menu(&app);
     Ok(removed)
+}
+
+/// Add a named provider key. The key is tested with a one-shot override before it is made
+/// selectable; the metadata written to desktop.json contains only the profile name and id.
+#[tauri::command]
+async fn profile_add(app: AppHandle, provider: String, name: String, key: String) -> Result<Value, String> {
+    let provider = presets::canonical(&provider).to_string();
+    let preset = presets::preset(&provider).filter(|p| p.key_env.is_some()).ok_or("that provider does not support API profiles")?;
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(|c| c.is_control()) {
+        return Err("profile name must be 1–80 characters and contain no line breaks".into());
+    }
+    let key = keys::validate(&key)?.to_string();
+    let (id, model, base) = {
+        let prefs = app.state::<AppState>().prefs.lock().unwrap();
+        let id = profile_slug(&name, &prefs.profiles, preset.id);
+        let pick = prefs.picks.get(preset.id);
+        let model = pick.map(|p| p.model.clone()).unwrap_or_else(|| preset.default_model.to_string());
+        let base = pick.and_then(|p| p.base.clone()).or_else(|| (!preset.base.is_empty()).then(|| preset.base.to_string()));
+        (id, model, base)
+    };
+    let choice = Choice::parse_with_base(&format!("{provider}:{model}"), base.as_deref())?;
+    let provider_id = preset.id.to_string();
+    let id_for_check = id.clone();
+    let health = tauri::async_runtime::spawn_blocking(move || {
+        let health = cipher_model::health_check_with_key(&choice, Some(&key));
+        match health {
+            Ok(health) => {
+                keys::set_profile(&provider_id, &id_for_check, &key)?;
+                Ok(health)
+            }
+            Err(e) => Err(e),
+        }
+    }).await.map_err(|e| e.to_string())??;
+    let st = app.state::<AppState>();
+    let mut prefs = st.prefs.lock().unwrap();
+    prefs.profiles.push(Profile { id: id.clone(), name: name.clone(), provider: preset.id.to_string() });
+    prefs.active_profiles.entry(preset.id.to_string()).or_insert(id.clone());
+    save_prefs(&prefs);
+    Ok(json!({"id": id, "name": name, "provider": preset.id, "active": prefs.active_profiles.get(preset.id) == Some(&id), "millis": health.millis as u64, "reply": health.reply}))
+}
+
+#[tauri::command]
+fn profile_remove(app: AppHandle, provider: String, id: String) -> Result<bool, String> {
+    let provider = presets::canonical(&provider).to_string();
+    if presets::preset(&provider).filter(|p| p.key_env.is_some()).is_none() {
+        return Err("that provider does not support API profiles".into());
+    }
+    let removed = keys::remove_profile(&provider, &id)?;
+    let st = app.state::<AppState>();
+    let was_active = {
+        let mut prefs = st.prefs.lock().unwrap();
+        prefs.profiles.retain(|p| !(p.provider == provider && p.id == id));
+        let was_active = prefs.active_profiles.get(&provider) == Some(&id);
+        if was_active { prefs.active_profiles.remove(&provider); }
+        save_prefs(&prefs);
+        was_active
+    };
+    if was_active {
+        stop_engine(&st);
+        go_home(&app);
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn profile_activate(app: AppHandle, provider: String, id: String) -> Result<Value, String> {
+    let provider = presets::canonical(&provider).to_string();
+    let (profile, current) = {
+        let st = app.state::<AppState>();
+        let prefs = st.prefs.lock().unwrap();
+        let profile = profile_metadata(&prefs, &provider, &id).ok_or("unknown API profile")?;
+        if keys::profile_status(&provider, &id).is_none() {
+            return Err("that profile has no stored key; remove it and add it again".into());
+        }
+        let current = st.engine.lock().unwrap().as_ref().map(|e| (e.project.clone(), e.model.clone(), e.base.clone(), e.demo));
+        (profile, current)
+    };
+    {
+        let st = app.state::<AppState>();
+        let mut prefs = st.prefs.lock().unwrap();
+        prefs.active_profiles.insert(provider.clone(), id.clone());
+        save_prefs(&prefs);
+    }
+    if let Some((project, model, base, demo)) = current.filter(|(_, _, _, demo)| !*demo) {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || open(&app2, project, model, base, demo, false))
+            .await.map_err(|e| e.to_string())??;
+    }
+    Ok(json!({"provider": profile.provider, "id": profile.id, "active": true}))
 }
 
 /// Open a provider's sign-up or download page. Only the addresses in the provider list are
@@ -1030,7 +1203,7 @@ fn main() {
             home: Mutex::new(None),
             model_items: Mutex::new(Vec::new()),
         })
-        .invoke_handler(tauri::generate_handler![state, key_hint, auto_connect, list_models, open_project, pick_folder, forget, save_key, remove_key, test_model, open_link,
+        .invoke_handler(tauri::generate_handler![state, key_hint, auto_connect, list_models, open_project, pick_folder, forget, save_key, remove_key, profile_add, profile_remove, profile_activate, test_model, open_link,
             connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;
@@ -1149,6 +1322,8 @@ mod tests {
                     text: "answered in 21 ms".into(),
                 }),
             ]),
+            profiles: Vec::new(),
+            active_profiles: BTreeMap::new(),
         };
 
         assert!(migrate_legacy_gemini_models(&mut prefs));

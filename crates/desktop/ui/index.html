@@ -76,6 +76,17 @@
     <div class="list" id="list-paid"></div>
     <h2 class="section">On this computer <span class="n" id="n-local"></span></h2>
     <div class="list" id="list-local"></div>
+    <h2 class="section">Named API profiles</h2>
+    <div class="box profile-box">
+      <p class="hint">Keep separate work, personal, or project keys in the OS credential store. A profile is tested before it is saved; the key is never written to desktop preferences.</p>
+      <div class="profile-add">
+        <label class="field"><span>Provider</span><select id="profile-provider"></select></label>
+        <label class="field"><span>Profile name</span><input id="profile-name" type="text" maxlength="80" placeholder="Work Gemini" autocomplete="off"></label>
+        <label class="field"><span>API key</span><input id="profile-key" type="password" placeholder="Paste a key to test and store" autocomplete="off" spellcheck="false"></label>
+        <div class="actions"><span class="hint">Active profiles are used for the next project session.</span><button type="button" class="btn primary" id="profile-add">Add and test</button></div>
+      </div>
+      <div class="list profiles" id="profile-list"></div>
+    </div>
   </section>
 
   <!-- Connected apps -->

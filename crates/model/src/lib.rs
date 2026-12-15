@@ -230,8 +230,14 @@ impl Choice {
 
     /// Build the provider, reporting a missing key as a plain instruction rather than a panic.
     pub fn build(&self) -> Result<Box<dyn ModelProvider>, String> {
+        self.build_with_key(None)
+    }
+
+    /// Build with a one-shot key override. The override exists for the profile connection check:
+    /// it is held only by this call and is never written to preferences or sent over IPC again.
+    pub fn build_with_key(&self, override_key: Option<&str>) -> Result<Box<dyn ModelProvider>, String> {
         let key_for = |provider: &str, env: &str| {
-            keys::get(provider, Some(env)).map(|(key, _)| key).ok_or_else(|| {
+            override_key.map(str::to_string).or_else(|| keys::get(provider, Some(env)).map(|(key, _)| key)).ok_or_else(|| {
                 let label = presets::preset(provider).map(|p| p.label).unwrap_or(provider);
                 format!(
                     "no API key for {label}: add one in the app (Settings → API keys), run \
@@ -304,9 +310,15 @@ pub struct Health {
 /// tier with no capacity left: each fails here, with the provider's own explanation. The request
 /// carries nothing from any project — a fixed instruction and a fixed question.
 pub fn health_check(choice: &Choice) -> Result<Health, String> {
+    health_check_with_key(choice, None)
+}
+
+/// Run the fixed connection check with an explicit key, used for adding a named profile before
+/// it becomes selectable. No project content is included in the request.
+pub fn health_check_with_key(choice: &Choice, key: Option<&str>) -> Result<Health, String> {
     use cipher_core::model::{Message, ModelRequest};
     use cipher_core::policy::Target;
-    let provider = choice.build()?;
+    let provider = choice.build_with_key(key)?;
     let target = if choice.stays_on_device() { Target::LocalModel } else { Target::RemoteModel };
     let mut request = ModelRequest::new("You are answering a connection check. Answer in one word.", target);
     request.messages.push(Message::user("Reply with the single word: OK"));

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -93,3 +93,17 @@ jobs:
           path: dist/release-artifacts/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish tagged GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          gh release create "$env:GITHUB_REF_NAME" `
+            "dist\release-artifacts\CIPHER_${version}_x64-setup.exe" `
+            "dist\release-artifacts\CIPHER_${version}_x64-setup.exe.sha256" `
+            "dist\release-artifacts\cipher-${version}-windows-x86_64.zip" `
+            "dist\release-artifacts\cipher-${version}-windows-x86_64.zip.sha256" `
+            --title "CIPHER $version" --generate-notes --verify-tag

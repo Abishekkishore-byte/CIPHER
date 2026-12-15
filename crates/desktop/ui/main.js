@@ -103,6 +103,7 @@
         text: `${c.ok ? "Connected" : "Not connected"} · ${c.model.slice(c.model.indexOf(":") + 1)} · checked ${ago(c.at)}${c.ok ? "" : `. ${c.text}`}` });
     }
     renderKeys();
+    renderProfiles();
     renderHome();
     if (state.reopen) {
       go(`Opening ${state.reopen.name}…`, "open_project", { path: state.reopen.path, model: state.reopen.model, base: state.reopen.base, init: false });
@@ -467,6 +468,53 @@
     const n = models.filter(ready).length;
     $("count-keys").textContent = n ? String(n) : "";
   }
+
+  // Named profiles deliberately expose only metadata returned by the desktop shell. The key
+  // input is cleared after every attempt, including failures, so it cannot linger in the DOM.
+  function renderProfiles() {
+    const select = $("profile-provider");
+    const list = $("profile-list");
+    if (!select || !list) return;
+    const previous = select.value;
+    const providers = models.filter((m) => m.group !== "local" && m.key_env);
+    select.replaceChildren(...providers.map((m) => h("option", { value: m.id }, m.label)));
+    if (providers.some((m) => m.id === previous)) select.value = previous;
+    const profiles = state?.profiles || [];
+    list.replaceChildren(...profiles.map((p) => {
+      const m = byId(p.provider);
+      return h("div", { class: "row profile-row" },
+        h("div", { class: "row-main" },
+          h("div", { class: "row-id" }, h("b", {}, p.name), h("span", { class: "pid" }, m?.label || p.provider)),
+          h("span", { class: "chip " + (p.stored ? "ok" : "bad") }, p.stored ? (p.active ? "active" : "stored") : "missing"),
+          h("div", { class: "rec-actions" },
+            p.stored && !p.active ? h("button", { type: "button", class: "btn small", onclick: async () => {
+              try { busy("Switching API profile…"); await invoke("profile_activate", { provider: p.provider, id: p.id }); await refresh(); }
+              catch (e) { showError(String(e)); } finally { busy(""); }
+            } }, "Use") : null,
+            h("button", { type: "button", class: "btn small quiet", onclick: async () => {
+              try { await invoke("profile_remove", { provider: p.provider, id: p.id }); await refresh(); }
+              catch (e) { showError(String(e)); }
+            } }, "Remove"))),
+        h("div", { class: "row-note" }, p.stored ? (p.active ? "Selected for new and reopened projects." : "Stored securely; select Use to make it active.") : "Credential is missing from the OS store; remove this entry and add it again."));
+    }));
+    if (!profiles.length) list.append(h("p", { class: "empty" }, "No named profiles yet. Your existing provider key remains unchanged."));
+  }
+
+  $("profile-add").addEventListener("click", async () => {
+    const provider = $("profile-provider").value;
+    const name = $("profile-name").value.trim();
+    const keyInput = $("profile-key");
+    const key = keyInput.value.trim();
+    if (!name || !key) { showError("Enter a profile name and API key first."); return; }
+    showError("");
+    busy("Testing the profile with a real model request…");
+    try {
+      await invoke("profile_add", { provider, name, key });
+      $("profile-name").value = "";
+      await refresh();
+    } catch (e) { showError(String(e)); }
+    finally { keyInput.value = ""; busy(""); }
+  });
 
   /** "just now", "5 min ago", "2 h ago", "3 d ago". */
   function ago(at) {

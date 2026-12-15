@@ -160,6 +160,10 @@ main { padding-bottom: 60px; }
 .result.bad::before { content: "✗"; font-weight: 700; }
 .result.busy::before { content: ""; width: 10px; height: 10px; margin-top: 4px; border: 1.5px solid var(--line); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
 .box { display: grid; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; }
+.profile-box { gap: 18px; }
+.profile-add { display: grid; gap: 12px; }
+.profiles { margin: 0 -20px -20px; border-top: 1px solid var(--line); }
+.profile-row { padding-left: 20px; padding-right: 20px; }
 .field { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 14px; }
 .field > span { color: var(--muted); font-size: 13px; }
 .field select, .field input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
