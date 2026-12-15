@@ -144,10 +144,10 @@ pub const PRESETS: &[Preset] = &[
         risk: "high",
     },
     Preset {
-        id: "browser", label: "Browser (Playwright)",
-        description: "Open pages, click, type and read websites in a real browser.",
-        command: "npx", args: &["-y", "@playwright/mcp@latest"], url: None, auth: None, secret_env: &[], params: &[],
-        requires: "Node.js", risk: "high",
+        id: "browser", label: "Browser (your default browser)",
+        description: "Open pages, click, type and read websites in the user's default installed browser (including Brave).",
+        command: "cipher", args: &["browser-mcp"], url: None, auth: None, secret_env: &[], params: &[],
+        requires: "Node.js and a supported default browser", risk: "high",
     },
     Preset {
         id: "github", label: "GitHub",

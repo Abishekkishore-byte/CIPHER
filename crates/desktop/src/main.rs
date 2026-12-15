@@ -523,11 +523,13 @@ fn open(app: &AppHandle, project: PathBuf, model: String, base: Option<String>, 
         prefs.active_profiles.get(choice.provider_id()).and_then(|id| profile_metadata(&prefs, choice.provider_id(), id))
     };
     let profile_ready = active_profile.as_ref().is_some_and(|profile| keys::profile_status(&profile.provider, &profile.id).is_some());
-    if let KeyStatus::Missing { .. } = choice.key_status() && !profile_ready {
-        return Err(format!(
-            "{} needs an API key. Add it under Model on the welcome screen, then open the project again.",
-            model_label(&model)
-        ));
+    if !profile_ready {
+        if let KeyStatus::Missing { .. } = choice.key_status() {
+            return Err(format!(
+                "{} needs an API key. Add it under Model on the welcome screen, then open the project again.",
+                model_label(&model)
+            ));
+        }
     }
     let model = choice.spec();
     if let Some(profile) = &active_profile {
@@ -744,7 +746,8 @@ async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Resu
         if env_source == Some(keys::Source::Environment) {
             None
         } else {
-            let prefs = app.state::<AppState>().prefs.lock().unwrap();
+            let state = app.state::<AppState>();
+            let prefs = state.prefs.lock().unwrap();
             prefs.active_profiles.get(provider).and_then(|id| keys::get_profile(provider, id))
         }
     };
@@ -893,7 +896,8 @@ async fn profile_add(app: AppHandle, provider: String, name: String, key: String
     }
     let key = keys::validate(&key)?.to_string();
     let (id, model, base) = {
-        let prefs = app.state::<AppState>().prefs.lock().unwrap();
+        let state = app.state::<AppState>();
+        let prefs = state.prefs.lock().unwrap();
         let id = profile_slug(&name, &prefs.profiles, preset.id);
         let pick = prefs.picks.get(preset.id);
         let model = pick.map(|p| p.model.clone()).unwrap_or_else(|| preset.default_model.to_string());

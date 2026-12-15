@@ -3,6 +3,18 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.5 — 15 December 2026
+
+**Default-browser MCP**
+- The browser connection now launches Playwright with the user's Windows default browser,
+  including Brave and Edge, instead of assuming Chrome/Chromium.
+- Installed desktop builds resolve the bundled `cipher` engine automatically; managed machines
+  can set `CIPHER_BROWSER_EXECUTABLE_PATH` without putting a path or credential in project files.
+
+**Windows packaging**
+- Fixed the desktop build for the stable Rust edition used by the release runner and verified the
+  full Windows packaging path in CI.
+
 ## 0.6.4 — 15 December 2026
 
 **Secure API profiles**

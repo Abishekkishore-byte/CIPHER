@@ -17,6 +17,7 @@
 //! cipher --privacy paranoid       read-only tools, on-device model only
 //! cipher tools                    what the model can call, and what each may resolve
 //! cipher doctor                   check the setup before blaming the model
+//! cipher browser-mcp              start Playwright MCP with the user's default browser
 //! ```
 //!
 //! Inside a session, `/audit` and `/trace REF` are the point of the whole thing: they show
@@ -674,6 +675,99 @@ fn fail(message: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
+/// Start the Playwright MCP server against the browser the owner selected in Windows.
+///
+/// Playwright's default is to download/use Chromium, which is surprising for a desktop
+/// product and fails on machines that use Brave or Edge. CIPHER resolves the HTTPS default
+/// browser through Windows' own association registry and passes the executable explicitly.
+/// The executable path may also be supplied for managed machines with
+/// `CIPHER_BROWSER_EXECUTABLE_PATH`; no browser path or credential is stored in the project.
+fn browser_mcp_command() -> ! {
+    let executable = browser_executable().unwrap_or_else(|e| fail(e));
+    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
+    let status = std::process::Command::new(npx)
+        .args(["-y", "@playwright/mcp@latest", "--executable-path"])
+        .arg(&executable)
+        .status()
+        .unwrap_or_else(|e| fail(format!("could not start Playwright MCP via {npx}: {e}")));
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn browser_executable() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("CIPHER_BROWSER_EXECUTABLE_PATH") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "CIPHER_BROWSER_EXECUTABLE_PATH does not point to a file: {}",
+            path.display()
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        let prog_id = registry_value(
+            r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+            "ProgId",
+        )
+        .ok_or_else(|| {
+            "could not read Windows' default browser. Set CIPHER_BROWSER_EXECUTABLE_PATH to your browser's .exe".to_string()
+        })?;
+        let command = registry_value(
+            &format!(r"HKCR\{prog_id}\shell\open\command"),
+            "",
+        )
+        .ok_or_else(|| {
+            format!("could not find the launch command for the default browser ({prog_id}); set CIPHER_BROWSER_EXECUTABLE_PATH")
+        })?;
+        return parse_executable_from_command(&command).ok_or_else(|| {
+            format!("could not locate the default browser executable ({prog_id}); set CIPHER_BROWSER_EXECUTABLE_PATH")
+        });
+    }
+
+    #[cfg(not(windows))]
+    {
+        Err("default-browser MCP mode could not locate an executable; set CIPHER_BROWSER_EXECUTABLE_PATH".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn registry_value(key: &str, value_name: &str) -> Option<String> {
+    let mut command = std::process::Command::new("reg");
+    command.args(["query", key]);
+    if value_name.is_empty() {
+        command.arg("/ve");
+    } else {
+        command.args(["/v", value_name]);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().find_map(|line| {
+        let marker = if value_name.is_empty() { "(Default)" } else { value_name };
+        if !line.contains(marker) {
+            return None;
+        }
+        line.split_once("REG_SZ").map(|(_, value)| value.trim().to_string())
+    })
+}
+
+#[cfg(windows)]
+fn parse_executable_from_command(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split('"').next()?.to_string()
+    } else {
+        let end = command.to_ascii_lowercase().find(".exe")? + 4;
+        command[..end].to_string()
+    };
+    let path = PathBuf::from(path);
+    path.is_file().then_some(path)
+}
+
 fn main() {
     if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
         println!("cipher {}", env!("CARGO_PKG_VERSION"));
@@ -697,6 +791,7 @@ fn main() {
         Some("connections") => return connections_command(&options),
         Some("bench") => return bench(),
         Some("demo") => return demo(&options),
+        Some("browser-mcp") => browser_mcp_command(),
         _ => {}
     }
 

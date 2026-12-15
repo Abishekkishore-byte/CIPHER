@@ -276,6 +276,10 @@ cipher connections test blender      # connect once and list its tools
 cipher connections trust blender     # accept its tools again after reviewing a change
 ```
 
+The browser connection uses the user's Windows default browser (Brave, Edge, or another
+supported browser) rather than requiring Chrome. On a managed machine where the association is
+not visible, set `CIPHER_BROWSER_EXECUTABLE_PATH` to the browser executable before starting CIPHER.
+
 Enabled connections start with every session (`--no-connections` skips them for one run;
 paranoid mode never starts them). Remote servers are reached over https. Every rule a
 built-in tool follows still applies: no server is ever handed a protected value, tool

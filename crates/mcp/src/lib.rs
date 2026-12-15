@@ -171,6 +171,24 @@ fn resolve_command(command: &str) -> PathBuf {
     if !cfg!(windows) || given.extension().is_some() || given.components().count() > 1 {
         return given;
     }
+    // The desktop bundle keeps the engine beside the app instead of putting it on PATH.
+    // Resolve the browser helper to that sibling engine before trying PATH, so the preset
+    // works from an installed CIPHER window as well as from a developer shell.
+    if command.eq_ignore_ascii_case("cipher") {
+        if let Ok(current) = std::env::current_exe() {
+            if current.file_stem().is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case("cipher")) {
+                return current;
+            }
+            if let Some(dir) = current.parent() {
+                for name in ["cipher.exe", "cipher"] {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
     let dirs = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     for dir in dirs {
         for ext in ["exe", "cmd", "bat"] {
