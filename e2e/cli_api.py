@@ -437,6 +437,36 @@ def api():
         check(a, "call one tool directly", code == 200 and not leaked(json.dumps(r), S), str(r)[:300])
         code, r = req("POST", f"/sessions/{sid}/tool", {"tool": "read_file", "arguments": {"path": ".env"}})
         check(a, "a direct tool call cannot read .env either", not leaked(json.dumps(r), S), str(r)[:300])
+        # ---- attachments: a file or a picture with the message -----------------------------
+        PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        code, sa = req("POST", "/sessions", {})
+        aid = sa["id"]
+        secret_file = f"STRIPE_KEY={S[0]}\nREGION=eu\n"
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "What does this file set?", "attachments": [{"type": "text", "name": "keys.env", "text": secret_file}]})
+        check(a, "attach a text file: the turn runs and nothing secret comes back", code == 200 and not leaked(json.dumps(r), S), str(r)[:300])
+        code, msgs = req("GET", f"/sessions/{aid}/messages")
+        first = next((m for m in msgs.get("messages", []) if m.get("role") == "user"), {})
+        check(a, "the transcript shows the owner's words and the file's name", first.get("content") == "What does this file set?" and first.get("files") == ["keys.env"], first)
+        check(a, "the attached secret is not in the stored conversation", not leaked(json.dumps(msgs), S))
+        code, au = req("GET", f"/sessions/{aid}/audit")
+        check(a, "the attachment is in the audit trail", '"attached"' in json.dumps(au) and "keys.env" in json.dumps(au), str(au)[:300])
+        pic = {"type": "image", "name": "shot.png", "mime": "image/png", "data": PNG}
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "What is in this screenshot?", "attachments": [pic]})
+        check(a, "a picture for a cloud model is refused without the owner's yes", code == 400 and "cannot find secrets in an image" in json.dumps(r), r)
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "What is in this screenshot?", "attachments": [pic], "send_images": True})
+        check(a, "with the owner's yes the picture goes", code == 200, str(r)[:200])
+        code, msgs = req("GET", f"/sessions/{aid}/messages")
+        pics = [m for m in msgs.get("messages", []) if m.get("role") == "user" and m.get("images")]
+        check(a, "the transcript shows the picture", len(pics) == 1 and pics[0]["images"][0]["url"].startswith("data:image/png;base64,"), str(pics)[:200])
+        code, r = req("POST", f"/sessions/{aid}/run", {"attachments": [{"type": "text", "name": "a.txt", "text": "hello"}]})
+        check(a, "attachments alone are a message", code == 200, str(r)[:200])
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "x", "attachments": [{"type": "image", "name": "x.svg", "mime": "image/svg+xml", "data": PNG}], "send_images": True})
+        check(a, "an SVG is refused as a picture", code == 400, r)
+        big = [{"type": "text", "name": f"part{i}.txt", "text": "a" * 400_000} for i in range(3)]
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "how long are these?", "attachments": big})
+        check(a, "a turn with attachments may be over 1 MB", code == 200, str(r)[:200])
+        code, r = req("POST", f"/sessions/{aid}/run", {"goal": "x", "attachments": [pic]}, token=viewer)
+        check(a, "a viewer cannot send attachments", code == 403, r)
         for path in ["audit", "privacy", "rights", "messages"]:
             code, r = req("GET", f"/sessions/{sid}/{path}")
             check(a, f"GET {path}", code == 200 and not leaked(json.dumps(r), S), str(r)[:200])

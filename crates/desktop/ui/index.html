@@ -9,7 +9,7 @@
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><img src="brand.svg" alt="CIPHER-H"><span class="ver" id="version"></span></div>
+  <div class="brand"><img src="brand.svg" alt=""><span class="word">CIPHER-H</span><span class="ver" id="version"></span></div>
   <nav class="tabs" role="tablist" aria-label="Sections">
     <button type="button" class="tab" role="tab" data-tab="home" aria-selected="true">Home</button>
     <button type="button" class="tab" role="tab" data-tab="keys">Keys <span class="count" id="count-keys"></span></button>
@@ -23,7 +23,7 @@
   <!-- Home: one card. A model, then a folder. -->
   <section class="view home" data-view="home">
     <div class="stage">
-      <img class="mark" src="brand.svg" alt="CIPHER-H">
+      <div class="mark" role="img" aria-label="CIPHER-H"><img src="brand.svg" alt=""><span>CIPHER-H</span></div>
 
       <!-- No model yet: paste any key -->
       <div id="connect" class="step" hidden>
@@ -112,7 +112,7 @@
   </section>
 </main>
 
-<div class="busy" id="busy" hidden>
+<div class="overlay" id="busy" hidden>
   <div class="busy-card" role="status"><span class="spinner" aria-hidden="true"></span><span id="busy-text">Working…</span></div>
 </div>
 <script src="main.js"></script>

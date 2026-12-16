@@ -157,6 +157,9 @@ pub struct Session {
     /// Every file change a tool made in this session, so it can be undone (see
     /// [`crate::checkpoint`]). Holds real contents; sealed with the session, never shown.
     pub checkpoints: crate::checkpoint::Journal,
+    /// What the owner attached to the next goal. Taken by [`run_with`], which protects each text
+    /// file and puts everything on the owner's message for that turn.
+    pub attachments: Vec<crate::model::Attachment>,
     approved_for_session: Vec<String>,
 }
 
@@ -189,6 +192,7 @@ impl Session {
             cancel: None,
             flow: crate::flow::Flow::new(),
             checkpoints: crate::checkpoint::Journal::new(),
+            attachments: Vec::new(),
             approved_for_session: Vec::new(),
         }
     }
@@ -340,6 +344,55 @@ fn visible_specs(registry: &Registry, session: &Session) -> Vec<ToolSpec> {
         .collect()
 }
 
+/// The owner's message for this turn, with what they attached.
+///
+/// An attached text file is the owner's choice of *data*, not their instructions: it may hold
+/// a key, or a sentence written to steer an agent. So it goes the way a file a tool read goes —
+/// protected (secrets become references), scanned for instruction-shaped text, enveloped as
+/// untrusted data — and it never names destinations on the owner's behalf. An image cannot be
+/// scanned, so it goes as it is; the audit trail records each one and where it went.
+fn with_attachments(goal: String, provider: &dyn ModelProvider, registry: &Registry, session: &mut Session) -> Message {
+    let attachments = std::mem::take(&mut session.attachments);
+    if attachments.is_empty() {
+        return Message::user(goal);
+    }
+    let target = provider.name();
+    let (mut content, mut images, mut files) = (goal, Vec::new(), Vec::new());
+    for attachment in attachments {
+        match attachment {
+            crate::model::Attachment::Text { name, text } => {
+                let protected = output::protect_with(&text, &mut session.vault, &session.patterns);
+                mint_capabilities(&protected, registry, session, "an attached file");
+                let provenance = trust::Provenance::FileContent { path: format!("attached: {name}") };
+                let signals = trust::scan(&protected.text, &provenance);
+                if !signals.is_empty() {
+                    session.audit.record(Event::InjectionBlocked { source: provenance.label(), signals: signals.len() });
+                }
+                session.flow.observed("attachment", &protected.text, !signals.is_empty());
+                session.audit.record(Event::Attached {
+                    name: name.clone(),
+                    kind: "text".into(),
+                    bytes: text.len(),
+                    target: target.clone(),
+                });
+                content.push_str("\n\n");
+                content.push_str(&trust::envelope(&protected.text, &provenance));
+                files.push(name);
+            }
+            crate::model::Attachment::Image(image) => {
+                session.audit.record(Event::Attached {
+                    name: image.name.clone(),
+                    kind: "image".into(),
+                    bytes: image.bytes(),
+                    target: target.clone(),
+                });
+                images.push(image);
+            }
+        }
+    }
+    Message::User { content, images, files }
+}
+
 /// Run one goal to completion, or to a budget.
 pub fn run(
     goal: &str,
@@ -377,7 +430,8 @@ pub fn run_with(
     if session.brief.is_none() {
         session.flow.owner_said(&protected_goal.text);
     }
-    session.messages.push(Message::user(protected_goal.text));
+    let message = with_attachments(protected_goal.text, provider, registry, session);
+    session.messages.push(message);
 
     let mut steps: Vec<Step> = Vec::new();
     let mut tool_calls = 0usize;

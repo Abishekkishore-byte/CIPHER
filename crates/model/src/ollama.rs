@@ -26,7 +26,13 @@ fn wire_messages(request: &ModelRequest) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
         out.push(match message {
-            Message::User { content } => json!({"role": "user", "content": content}),
+            Message::User { content, images, .. } => {
+                let mut m = json!({"role": "user", "content": content});
+                if !images.is_empty() {
+                    m["images"] = images.iter().map(|i| Value::String(i.data.clone())).collect();
+                }
+                m
+            }
             Message::Assistant { content, calls } => {
                 let mut m = json!({"role": "assistant", "content": content});
                 if !calls.is_empty() {
@@ -151,6 +157,23 @@ mod tests {
     use super::*;
     use cipher_core::policy::Target;
     use cipher_core::tool::ToolSpec;
+
+    fn with_picture() -> ModelRequest {
+        let mut r = ModelRequest::new("s", Target::RemoteModel);
+        r.messages.push(Message::User {
+            content: "what is this?".into(),
+            images: vec![cipher_core::model::Image { name: "a.png".into(), mime: "image/png".into(), data: "AAAA".into() }],
+            files: Vec::new(),
+        });
+        r
+    }
+
+    #[test]
+    fn a_picture_is_sent_in_the_images_list() {
+        let wire = wire_messages(&with_picture());
+        assert_eq!(wire[1]["images"], json!(["AAAA"]));
+        assert_eq!(wire[1]["content"], "what is this?");
+    }
 
     #[test]
     fn a_plain_reply_is_read() {

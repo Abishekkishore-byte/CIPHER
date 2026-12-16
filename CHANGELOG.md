@@ -3,6 +3,28 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.7.0 — 16 December 2026
+
+**Attachments: pictures, screenshots and files in a message**
+- Attach with the paperclip, paste with Ctrl+V (a screenshot, or files copied in Explorer), or
+  drop files on the message box. A tray shows each one; click to preview, × to remove.
+- Text files go through CIPHER's protection like any file it reads: a key inside reaches the model
+  as a reference, and the text is treated as data, never as your instructions.
+- Pictures cannot be read for secrets, so before the first one goes to a cloud model in a
+  session, CIPHER asks. Every picture sent is recorded in the audit trail.
+- Pictures are scaled to 1568 px on the long side. Gemini, OpenAI-compatible providers, Anthropic,
+  Vertex and Ollama each get them in their own format.
+
+**Updates inside the app**
+- CIPHER-H now checks for a new version a few seconds after it starts (and from Help → Check for
+  Updates…). With your yes it downloads the update, checks its signature against the key built
+  into the app, installs it and restarts. Keys, settings and sessions are kept.
+- This version must be installed once from the website; from then on updates arrive in the app.
+
+**Fixed**
+- Every "Trying…" or "checking…" status blurred the whole window.
+- The CIPHER-H wordmark was invisible in the dark theme.
+
 ## 0.6.6 — 16 December 2026
 
 **Simpler to use**

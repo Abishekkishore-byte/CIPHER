@@ -231,8 +231,9 @@ const PLAN_NOTE: &str = "\n\n(Plan mode: read only. Look into it and reply with 
 /// Start a run on its own thread and return at once. The page follows it with
 /// `GET /sessions/{id}/live` and answers approvals with `POST /sessions/{id}/approve`.
 pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Value) {
-    let Some(goal) = crate::goal_of(body).map(str::to_string) else {
-        return error(400, "a non-empty \"goal\" is required");
+    let (goal, attachments) = match crate::turn_of(state, body) {
+        Ok(t) => t,
+        Err(e) => return e,
     };
     let Some(session) = crate::get(state, id) else { return error(404, "no such session") };
     let live = Arc::new(Live::new());
@@ -275,6 +276,7 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
         let _finish = Finish(live.clone());
         let mut s = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         s.cancel = Some(live.cancel.clone());
+        s.attachments = attachments;
         let sink = live.clone();
         s.observer = Some(Arc::new(move |step: &agent::Step| sink.push_step(crate::step_json_protected(step))));
         let saved_tools = s.tools.clone();
@@ -289,8 +291,9 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
         if plan {
             // The note was for the model, for this turn. The conversation keeps what the owner wrote.
             let stripped = s.messages.iter_mut().rev().any(|m| match m {
-                cipher_core::model::Message::User { content } if content.ends_with(PLAN_NOTE) => {
-                    content.truncate(content.len() - PLAN_NOTE.len());
+                // Attached files follow the note, so it is cut out, not off the end.
+                cipher_core::model::Message::User { content, .. } if content.contains(PLAN_NOTE) => {
+                    *content = content.replacen(PLAN_NOTE, "", 1);
                     true
                 }
                 _ => false,
@@ -387,7 +390,12 @@ pub(crate) fn messages(session: &Session) -> (u16, Value) {
         .messages
         .iter()
         .map(|m| match m {
-            Message::User { content } => json!({"role": "user", "content": content}),
+            Message::User { content, images, files } => json!({
+                "role": "user",
+                "content": crate::shown_words(content),
+                "files": files,
+                "images": images.iter().map(|i| json!({"name": i.name, "url": i.data_url()})).collect::<Vec<_>>(),
+            }),
             Message::Assistant { content, calls } => json!({
                 "role": "assistant",
                 "content": content,
@@ -497,7 +505,7 @@ pub(crate) fn saved(state: &State) -> (u16, Value) {
                 .flatten()
                 .and_then(|loaded| {
                     loaded.messages.iter().find_map(|m| match m {
-                        Message::User { content } => Some(content.chars().take(80).collect::<String>()),
+                        Message::User { content, .. } => Some(crate::shown_words(content).chars().take(80).collect::<String>()),
                         _ => None,
                     })
                 });

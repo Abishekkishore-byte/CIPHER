@@ -56,7 +56,7 @@ fn respond(request: &ModelRequest) -> ModelResponse {
     let messages = &request.messages;
     let start = messages.iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(0);
     let goal = match &messages.get(start) {
-        Some(Message::User { content }) => content.as_str(),
+        Some(Message::User { content, .. }) => content.as_str(),
         _ => "",
     };
     let have = |name: &str| request.tools.iter().any(|t| t.name == name);

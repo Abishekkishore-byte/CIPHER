@@ -36,6 +36,7 @@ crates/desktop/gen/
 # The landing page's generated parts: the WASM build and the release files it serves.
 landing/pkg/
 landing/downloads/
+landing/updates/
 landing/.vercel/
 
 # a second build directory for running tests beside a package build

@@ -472,6 +472,84 @@ struct AppState {
     model_items: Mutex<Vec<(String, CheckMenuItem<Wry>)>>,
 }
 
+async fn tokio_sleep(d: std::time::Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
+/// Look for a newer CIPHER-H and, with the owner's yes, install it and restart.
+///
+/// The feed is `latest.json` on the CIPHER site (CIPHER_UPDATE_URL replaces it, for testing).
+/// The installer it names is installed only if its signature verifies against the public key
+/// built into this app, so neither the site nor the network can substitute a build. Keys,
+/// settings, sessions and projects live outside the install folder and are left as they are.
+async fn check_for_update(app: AppHandle, asked: bool) {
+    use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
+    use tauri_plugin_updater::UpdaterExt;
+    let say = |title: &'static str, text: String, level: MessageLevel| async move {
+        AsyncMessageDialog::new().set_title(title).set_description(text).set_level(level).show().await;
+    };
+    let mut builder = app.updater_builder();
+    if let Some(url) = std::env::var("CIPHER_UPDATE_URL").ok().and_then(|u| u.parse().ok()) {
+        builder = match builder.endpoints(vec![url]) {
+            Ok(b) => b,
+            Err(e) => return if asked { say("CIPHER-H update", format!("The update address is not usable: {e}"), MessageLevel::Error).await },
+        };
+    }
+    // CIPHER_UPDATE_REINSTALL: offer the feed's build even if it is this version, to test the
+    // real path (the live feed, the real installer, its signature) end to end. Still only a
+    // build signed with the owner's key can be installed.
+    if std::env::var_os("CIPHER_UPDATE_REINSTALL").is_some() {
+        builder = builder.version_comparator(|_, _| true);
+    }
+    let checked = match builder.build() {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    let update = match checked {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            if asked {
+                say("CIPHER-H is up to date", format!("You have the newest version, {VERSION}."), MessageLevel::Info).await;
+            }
+            return;
+        }
+        Err(e) => {
+            if asked {
+                say("CIPHER-H update", format!("Could not check for updates: {e}"), MessageLevel::Warning).await;
+            }
+            return;
+        }
+    };
+    let notes = update.body.clone().unwrap_or_default();
+    let notes = if notes.chars().count() > 900 { format!("{}…", notes.chars().take(900).collect::<String>()) } else { notes };
+    // CIPHER_UPDATE_YES: the owner's own answer given in advance, for testing the whole
+    // download-verify-install cycle on a machine nobody is sitting at. The signature check
+    // below still decides; this only skips the question.
+    let preanswered = std::env::var_os("CIPHER_UPDATE_YES").is_some();
+    let answer = if preanswered { MessageDialogResult::Custom("Install and restart".into()) } else { AsyncMessageDialog::new()
+        .set_title("A new CIPHER-H is ready")
+        .set_description(format!(
+            "CIPHER-H {} is available (you have {VERSION}).\n\n{notes}\n\nInstalling closes CIPHER-H for a moment and opens it again. Your keys, settings and sessions stay as they are.",
+            update.version
+        ))
+        .set_buttons(MessageButtons::OkCancelCustom("Install and restart".into(), "Later".into()))
+        .show()
+        .await };
+    if answer != MessageDialogResult::Custom("Install and restart".into()) {
+        return;
+    }
+    // The installer relaunches CIPHER-H with this process's environment: the test switches end
+    // here, or the new copy would install itself again.
+    std::env::remove_var("CIPHER_UPDATE_YES");
+    std::env::remove_var("CIPHER_UPDATE_REINSTALL");
+    // The engine is a child process whose file the installer replaces: stop it first.
+    stop_engine(&app.state::<AppState>());
+    match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => app.restart(),
+        Err(e) => say("CIPHER-H update", format!("The update was not installed: {e}\n\nNothing was changed. You can try again from Help → Check for Updates."), MessageLevel::Error).await,
+    }
+}
+
 fn stop_engine(state: &AppState) {
     state.port.store(0, Ordering::SeqCst);
     if let Some(engine) = state.engine.lock().unwrap().take() {
@@ -1058,6 +1136,7 @@ fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
         .build()?;
 
     let help = SubmenuBuilder::new(app, "Help")
+        .item(&MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?)
         .item(&MenuItemBuilder::with_id("quickstart", "Quickstart").build(app)?)
         .item(&MenuItemBuilder::with_id("about", "About CIPHER").build(app)?)
         .build()?;
@@ -1121,6 +1200,10 @@ fn on_menu(app: &AppHandle, id: &str) {
                 None => open_external("https://github.com/Abishekkishore-byte/CIPHER/blob/main/QUICKSTART.md"),
             }
         }
+        "check-updates" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { check_for_update(app, true).await });
+        }
         "about" => {
             std::thread::spawn(|| {
                 rfd::MessageDialog::new()
@@ -1157,6 +1240,7 @@ fn main() {
         // One CIPHER at a time: opening it again brings the running window forward. A second
         // copy could not open its window anyway (WebView2 keeps its profile folder locked) and
         // would otherwise just vanish.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -1177,10 +1261,22 @@ fn main() {
             connections_state, connection_add, connection_import, connection_toggle, connection_remove])
         .setup(move |app| {
             build_menu(app)?;
+            // A quiet look for a new version a little after start. Asked from the menu, it
+            // also says when there is none. CIPHER_NO_UPDATE_CHECK turns the quiet one off.
+            if std::env::var_os("CIPHER_NO_UPDATE_CHECK").is_none() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(std::time::Duration::from_secs(6)).await;
+                    check_for_update(handle, false).await;
+                });
+            }
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CIPHER")
                 .inner_size(1320.0, 860.0)
                 .min_inner_size(900.0, 600.0)
+                // Files dropped on the window go to the page (the console's composer attaches
+                // them) instead of being swallowed by the native handler.
+                .disable_drag_drop_handler()
                 .center()
                 .on_navigation(move |url: &Url| {
                     // The app's own pages, and its own engine's console. Nothing else.

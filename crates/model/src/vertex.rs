@@ -87,7 +87,14 @@ fn contents_with(request: &ModelRequest, force: bool) -> Vec<Value> {
     };
     for message in &request.messages {
         match message {
-            Message::User { content } => push("user", vec![json!({"text": content})]),
+            Message::User { content, images, .. } => {
+                let mut parts: Vec<Value> = images
+                    .iter()
+                    .map(|i| json!({"inline_data": {"mime_type": i.mime, "data": i.data}}))
+                    .collect();
+                parts.push(json!({"text": content}));
+                push("user", parts)
+            }
             Message::Assistant { content, calls } => {
                 let mut parts = Vec::new();
                 if !content.is_empty() {
@@ -184,6 +191,23 @@ mod tests {
     use super::*;
     use cipher_core::policy::Target;
     use cipher_core::tool::ToolSpec;
+
+    fn with_picture() -> ModelRequest {
+        let mut r = ModelRequest::new("s", Target::RemoteModel);
+        r.messages.push(Message::User {
+            content: "what is this?".into(),
+            images: vec![cipher_core::model::Image { name: "a.png".into(), mime: "image/png".into(), data: "AAAA".into() }],
+            files: Vec::new(),
+        });
+        r
+    }
+
+    #[test]
+    fn a_picture_is_sent_as_inline_data() {
+        let wire = contents(&with_picture());
+        assert_eq!(wire[0]["parts"][0]["inline_data"], json!({"mime_type": "image/png", "data": "AAAA"}));
+        assert_eq!(wire[0]["parts"][1]["text"], "what is this?");
+    }
 
     #[test]
     fn tool_turns_become_parts_and_results_are_folded() {

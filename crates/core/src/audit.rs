@@ -65,6 +65,9 @@ pub enum Event {
     OutputRedacted { target: String, count: usize },
     /// Untrusted content tried to issue instructions.
     InjectionBlocked { source: String, signals: usize },
+    /// The owner attached something to a message. For an image, `target` is where it went as
+    /// it is: no secret detection reads pictures. A text file was protected like any file read.
+    Attached { name: String, kind: String, bytes: usize, target: String },
     /// A value was erased: its vault entry removed and its rights revoked for good. What it
     /// was is not recorded, only that the owner had it forgotten.
     Erased { reference: EntityRef },

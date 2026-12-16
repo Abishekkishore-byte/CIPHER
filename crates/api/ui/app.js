@@ -32,7 +32,7 @@
     mode: MODES.some((m) => m.id === local("cipher.mode")) ? local("cipher.mode") : "ask",
     panel: PANELS.some(([id]) => id === local("cipher.panel")) ? local("cipher.panel") : null,
     sideHidden: local("cipher.side") === "hidden",
-    valueRef: null, planned: null, queue: [], search: "", ui: null, choose: null, goals: new Map(),
+    valueRef: null, planned: null, queue: [], attach: [], imagesOk: new Set(), search: "", ui: null, choose: null, goals: new Map(),
   };
 
   // ---- small helpers ------------------------------------------------------------------
@@ -87,6 +87,7 @@
     lock: [["rect", { x: 5, y: 11, width: 14, height: 10, rx: 2 }], ["path", { d: "M8 11V7a4 4 0 0 1 8 0v4" }]],
     check: [["path", { d: "M5 12.5l4.5 4.5L19 7.5" }]],
     x: [["path", { d: "M6 6l12 12M18 6 6 18" }]],
+    clip: [["path", { d: "m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" }]],
     alert: [["path", { d: "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01" }]],
     chev: [["path", { d: "m9 6 6 6-6 6" }]],
     chevLeft: [["path", { d: "m15 6-6 6 6 6" }]],
@@ -231,6 +232,7 @@
       case "rehydrated": return `resolved ${e.reference} for ${e.target}`;
       case "output_redacted": return `redacted ${e.count} element(s) for ${e.target}`;
       case "injection_blocked": return `${e.signals} instruction-shaped signal(s) in ${e.source}`;
+      case "attached": return e.kind === "image" ? `picture ${e.name} sent to ${e.target} as it is` : `attached ${e.name}, protected before ${e.target} saw it`;
       case "flow_guarded": return `${e.tool} needed a person's answer: ${e.reason}`;
       case "erased": return `erased ${e.reference}: its value is forgotten`;
       case "confirmation_requested": return `asked the owner about ${e.tool} (${e.risk})`;
@@ -406,7 +408,7 @@
     mark();
     renderAll();
   }
-  async function startChat(goal) {
+  async function startChat(goal, attachments = []) {
     const s = await attempt(() => api("POST", "/sessions", {}));
     if (!s) return;
     S.titles.set(s.id, goal.slice(0, 80));
@@ -415,7 +417,8 @@
     S.data = { messages: [], privacy: { traces: {} }, rights: {}, audit: [] };
     mark();
     renderAll();
-    runGoal(goal);
+    if (S.imagesOk.has("new")) { S.imagesOk.delete("new"); S.imagesOk.add(s.id); }
+    runGoal(goal, attachments);
   }
   async function openSession(id) {
     if (S.current !== id) { S.queue = []; S.planned = null; S.valueRef = null; S.open.clear(); }
@@ -447,25 +450,36 @@
     toast(S.project.sessions_saved ? "Session closed. It can be resumed from saved sessions." : "Session closed.");
     if (S.current === s.id) newSession(); else renderSessions();
   }
-  function submitGoal(goal) {
+  function submitGoal(goal, attachments = []) {
     goal = String(goal || "").trim();
-    if (!goal) return;
-    if (goal.startsWith("/")) return slash(goal);
+    if (!goal && !attachments.length) return;
+    if (goal.startsWith("/") && !attachments.length) return slash(goal);
+    if (!goal) goal = "Look at what I attached.";
     if (S.view !== "chat") { S.view = "chat"; mark(); renderAll(); }
-    if (running()) { S.queue.push(goal); syncComposer(); return; }
+    if (running()) { S.queue.push({ goal, attachments }); syncComposer(); return; }
     S.planned = null;
-    if (!S.current) return startChat(goal);
-    runGoal(goal);
+    if (!S.current) return startChat(goal, attachments);
+    runGoal(goal, attachments);
   }
-  async function runGoal(goal) {
+  async function runGoal(goal, attachments = []) {
     const id = S.current;
+    const sending = await attachmentsToSend(attachments, id);
+    // Declined: the message and its attachments go back to the composer, nothing is sent.
+    if (!sending) { S.attach = attachments.concat(S.attach); if (S.ui) { S.ui.input.value = goal; autosize(S.ui.input); } renderTray(); syncComposer(); return; }
+    const shownImages = attachments.filter((a) => a.type === "image").map((a) => ({ name: a.name, url: a.url }));
+    const shownFiles = attachments.filter((a) => a.type === "text").map((a) => a.name);
     // Show the message at once; the engine confirms the run a moment later.
-    S.live = { goal, running: true, steps: [], pending: null, result: null, mode: S.mode, started: Date.now() };
+    S.live = { goal, files: shownFiles, images: shownImages, running: true, steps: [], pending: null, result: null, mode: S.mode, started: Date.now() };
     S.failed = null;
     S.goals.set(id, goal);
     refreshThread(true);
-    const started = await attempt(() => api("POST", `/sessions/${id}/run`, { goal, interactive: true, crew: S.crew, mode: S.mode, ...(S.power === null ? {} : { power: S.power }) }));
-    if (!started) { if (S.current === id) { S.live = null; refreshThread(); } return; }
+    const started = await attempt(() => api("POST", `/sessions/${id}/run`, { goal, interactive: true, crew: S.crew, mode: S.mode, ...sending, ...(S.power === null ? {} : { power: S.power }) }));
+    if (!started) {
+      // Keep what was attached, so a refused send (too large, a model without vision) can be fixed and retried.
+      if (attachments.length) { S.attach = attachments.concat(S.attach); renderTray(); syncComposer(); }
+      if (S.current === id) { S.live = null; refreshThread(); }
+      return;
+    }
     poll();
   }
   const elapsedText = () => S.live && S.live.started ? `${Math.max(0, Math.round((Date.now() - S.live.started) / 1000))}s` : "";
@@ -505,7 +519,7 @@
     refreshThread(true);
     loadChanges().then(() => { refreshHead(); if (S.panel === "changes") renderPanel(); });
     if (S.panel === "values" || S.panel === "audit") renderPanel();
-    if (S.queue.length) runGoal(S.queue.shift());
+    if (S.queue.length) { const next = S.queue.shift(); runGoal(next.goal, next.attachments); }
     else focusComposer();
   }
   async function stop() {
@@ -580,7 +594,7 @@
     const search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", value: S.search });
     search.addEventListener("input", () => { S.search = search.value; renderSessions(); });
     side.append(
-      h("div", { class: "side-top" }, h("img", { class: "mark brand-wordmark", src: "/ui/brand.svg", alt: "CIPHER-H" }),
+      h("div", { class: "side-top" }, h("span", { class: "brand-wordmark", role: "img", "aria-label": "CIPHER-H" }, h("img", { src: "/ui/brand.svg", alt: "" }), h("b", {}, "CIPHER-H")),
         h("div", { class: "side-title" }, h("span", { title: S.project.workspace }, projectName())),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Hide the sidebar", title: "Hide the sidebar", onclick: toggleSidebar }, icon("sidebar"))),
       h("button", { type: "button", class: "new-session", onclick: newSession }, icon("plus"), "New session"),
@@ -740,7 +754,17 @@
     const queued = h("div", { class: "queued", hidden: true });
     let items = [];
     let sel = 0;
-    const submit = () => { const goal = input.value; if (!goal.trim()) return; input.value = ""; autosize(input); hidePop(); submitGoal(goal); syncComposer(); };
+    const submit = () => {
+      const goal = input.value;
+      if (!goal.trim() && !S.attach.length) return;
+      const attachments = S.attach.splice(0);
+      input.value = ""; autosize(input); hidePop(); renderTray(); submitGoal(goal, attachments); syncComposer();
+    };
+    // Screenshots and files copied in Explorer arrive as files; plain text pastes as usual.
+    input.addEventListener("paste", (e) => {
+      const files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length) { e.preventDefault(); addFiles(files); }
+    });
     const hidePop = () => { pop.hidden = true; items = []; };
     const showPop = (entries, onPick) => {
       clear(pop);
@@ -798,8 +822,18 @@
       toast(S.power === null ? "Power mode: automatic — on for small models" : `Power mode ${S.power ? "on" : "off"}`);
     } }, icon("cpu"), h("span", {}, "Power"));
     const modelBtn = h("button", { type: "button", class: "cbtn", title: "Choose the model", onclick: () => openModelPopover() });
-    S.ui = { input, send, pop, queued, modeBtn, crewBtn, powerBtn, modelBtn };
-    const box = h("div", { class: "composer" }, pop, queued, input, h("div", { class: "c-foot" }, at, modeBtn, crewBtn, powerBtn, modelBtn, send));
+    const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (e) => { addFiles(e.target.files); e.target.value = ""; } });
+    const clip = h("button", { type: "button", class: "cbtn", "aria-label": "Attach files or pictures", title: "Attach files or pictures. You can also paste a screenshot (Ctrl+V) or drop files here.", onclick: () => picker.click() }, icon("clip"));
+    const tray = h("div", { class: "tray", hidden: true, "aria-label": "Attachments" });
+    S.ui = { input, send, pop, queued, modeBtn, crewBtn, powerBtn, modelBtn, tray };
+    const box = h("div", { class: "composer" }, pop, queued, tray, input, picker, h("div", { class: "c-foot" }, clip, at, modeBtn, crewBtn, powerBtn, modelBtn, send));
+    // Drop files anywhere on the composer.
+    let depth = 0;
+    box.addEventListener("dragenter", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); depth++; box.classList.add("dropping"); } });
+    box.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+    box.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; box.classList.remove("dropping"); } });
+    box.addEventListener("drop", (e) => { e.preventDefault(); depth = 0; box.classList.remove("dropping"); addFiles(e.dataTransfer.files); });
+    renderTray();
     syncComposer();
     return box;
   }
@@ -807,7 +841,7 @@
     const u = S.ui;
     if (!u) return;
     const busy = running();
-    const typed = !!u.input.value.trim();
+    const typed = !!u.input.value.trim() || S.attach.length > 0;
     u.send.className = "send" + (busy && !typed ? " stop" : typed ? " ready" : "");
     clear(u.send).append(icon(busy && !typed ? "stop" : "up"));
     u.send.setAttribute("aria-label", busy && !typed ? "Stop (Esc)" : busy ? "Queue this message" : "Send");
@@ -828,7 +862,7 @@
     clear(u.modelBtn).append(h("span", { class: "mdot" + (modelLocal() ? " local" : "") }), h("span", {}, modelName()), icon("chevDown"));
     clear(u.queued);
     u.queued.hidden = !S.queue.length;
-    S.queue.forEach((q, i) => u.queued.append(h("span", { title: q }, icon("history"), `Queued: ${q.length > 60 ? q.slice(0, 60) + "…" : q}`,
+    S.queue.forEach((q, i) => u.queued.append(h("span", { title: q.goal }, icon("history"), `Queued: ${q.goal.length > 60 ? q.goal.slice(0, 60) + "…" : q.goal}${q.attachments.length ? ` (+${q.attachments.length} attached)` : ""}`,
       h("button", { type: "button", class: "icon-btn", "aria-label": "Remove from the queue", onclick: () => { S.queue.splice(i, 1); syncComposer(); } }, icon("x")))));
   }
   function mention(path) {
@@ -887,7 +921,7 @@
     const items = [];
     const queue = [];
     for (const m of messages) {
-      if (m.role === "user") items.push({ kind: "user", text: m.content });
+      if (m.role === "user") items.push({ kind: "user", text: m.content, files: m.files, images: m.images });
       else if (m.role === "assistant") {
         for (const c of m.calls || []) queue.push(c);
         if (m.content && m.content.trim() && !(m.calls || []).length) items.push({ kind: "reply", text: m.content });
@@ -904,7 +938,7 @@
   function transcript() {
     const frag = document.createDocumentFragment();
     const items = S.data ? turnsFromMessages(S.data.messages) : [];
-    if (S.live && S.live.goal) items.push({ kind: "user", text: S.live.goal });
+    if (S.live && S.live.goal) items.push({ kind: "user", text: S.live.goal, files: S.live.files, images: S.live.images });
     if (S.live) for (const st of S.live.steps || []) items.push({ kind: "step", step: st });
     if (!items.length && !S.live) frag.append(h("div", { class: "empty" }, S.data ? "Nothing here yet. Send a message below." : "Loading…"));
     let steps = null;
@@ -915,7 +949,7 @@
         return;
       }
       steps = null;
-      frag.append(it.kind === "user" ? h("div", { class: "u-msg" }, withRefs(it.text)) : h("div", { class: "a-msg" }, richText(it.text)));
+      frag.append(it.kind === "user" ? h("div", { class: "u-msg" }, attachmentChips(it.files, it.images), withRefs(it.text)) : h("div", { class: "a-msg" }, richText(it.text)));
     });
     if (S.live && S.live.pending) frag.append(approvalCard(S.live.pending));
     else if (running()) frag.append(h("div", { class: "working", role: "status" }, h("span", { class: "spin" }),
@@ -1321,6 +1355,127 @@
     if (r.status === "differs") return h("span", { class: "pill bad" }, `trail edited at line ${r.line}`);
     return h("span", { class: "pill bad", title: r.reason }, `chain broken at ${r.at}`);
   }
+
+
+  // ---- attachments ----------------------------------------------------------------------
+  // Pictures (pasted screenshots, dropped or chosen image files) and text files. Text is
+  // protected by the engine like any file a tool reads; pictures cannot be read for secrets,
+  // so before the first one goes to a cloud model in a session the owner is asked.
+  const MAX_ATTACH = 10, MAX_TEXT = 512 * 1024, MAX_SIDE = 1568, MAX_IMAGE = 5 * 1024 * 1024;
+  const TEXT_NAME = /\.(txt|md|markdown|rst|csv|tsv|json|jsonc|ya?ml|toml|ini|cfg|conf|env|log|xml|svg|html?|css|scss|less|m?js|cjs|jsx|tsx?|py|rb|go|rs|java|kts?|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|psm1|bat|cmd|sql|graphql|gql|proto|lua|r|scala|dart|vue|svelte|tf|hcl|gradle|properties|lock|diff|patch)$|(^|[\\/])(dockerfile|makefile|readme|license|\.gitignore|\.env[\w.]*)$/i;
+  let attachSeq = 0;
+  function looksLikeText(buf) {
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < Math.min(bytes.length, 8192); i++) if (bytes[i] === 0) return false;
+    return true;
+  }
+  const dataUrlOf = (blob) => new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => fail(r.error); r.readAsDataURL(blob); });
+  /** A picture, scaled so its long side is at most 1568 px (what the big vision models work at). */
+  async function imageAttachment(file, name) {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+    const w = Math.max(1, Math.round(bitmap.width * scale)), h2 = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h2;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h2);
+    bitmap.close && bitmap.close();
+    const keepPng = file.type === "image/png" && scale === 1 && file.size < 1.5 * 1024 * 1024;
+    let blob = keepPng ? file : await new Promise((ok) => canvas.toBlob(ok, file.type === "image/png" ? "image/png" : "image/jpeg", 0.88));
+    if (blob.size > MAX_IMAGE) blob = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.75));
+    if (!blob || blob.size > MAX_IMAGE) throw new Error("this picture is too large, even scaled down");
+    const url = await dataUrlOf(blob);
+    const mime = blob.type || "image/png";
+    const finalName = mime === "image/jpeg" && !/\.jpe?g$/i.test(name) ? name.replace(/\.\w+$/, "") + ".jpg" : name;
+    return { id: ++attachSeq, type: "image", name: finalName, mime, data: url.slice(url.indexOf(",") + 1), url, size: blob.size, w, h: h2 };
+  }
+  async function addFiles(list) {
+    const files = [...(list || [])];
+    if (!files.length) return;
+    for (const f of files) {
+      if (S.attach.length >= MAX_ATTACH) { toast(`At most ${MAX_ATTACH} attachments per message.`, true); break; }
+      const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+      const name = f.name && f.name !== "image.png" ? f.name : f.type.startsWith("image/") ? `screenshot-${stamp}.png` : `pasted-${stamp}.txt`;
+      try {
+        if (f.type.startsWith("image/") && f.type !== "image/svg+xml") { S.attach.push(await imageAttachment(f, name)); continue; }
+        const textual = f.type.startsWith("text/") || /json|xml|yaml|toml|javascript|svg/.test(f.type) || TEXT_NAME.test(name);
+        if (!textual && f.type) { toast(`${name}: CIPHER attaches text files and pictures. PDF and Office files are not supported yet.`, true); continue; }
+        if (f.size > MAX_TEXT) { toast(`${name} is over 512 KB. If it is in the project, mention it with @ instead.`, true); continue; }
+        const buf = await f.arrayBuffer();
+        if (!looksLikeText(buf)) { toast(`${name} is not a text file.`, true); continue; }
+        S.attach.push({ id: ++attachSeq, type: "text", name, text: new TextDecoder().decode(buf), size: f.size });
+      } catch (e) { toast(`${name}: ${e.message || e}`, true); }
+    }
+    renderTray();
+    syncComposer();
+    focusComposer();
+  }
+  function removeAttachment(id) { S.attach = S.attach.filter((a) => a.id !== id); renderTray(); syncComposer(); }
+  const kb = (n) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+  function previewAttachment(a) {
+    const body = a.type === "image"
+      ? h("img", { class: "att-full", src: a.url, alt: a.name })
+      : h("pre", { class: "att-text" }, a.text.length > 20000 ? a.text.slice(0, 20000) + "\n…" : a.text);
+    modal(a.name, [body, h("p", { class: "muted small" }, a.type === "image"
+      ? `${a.w}×${a.h}, ${kb(a.size)}. Pictures go to the model as they are: CIPHER cannot find secrets in an image.`
+      : `${kb(a.size)}. Secrets in it reach the model as references, like any file CIPHER reads, and the text is treated as data, not instructions.`)],
+      [h("button", { type: "button", class: "btn", onclick: () => { removeAttachment(a.id); closeModal(); } }, "Remove"), h("button", { type: "button", class: "btn primary", onclick: closeModal }, "Done")]);
+  }
+  function renderTray() {
+    const tray = S.ui && S.ui.tray;
+    if (!tray) return;
+    clear(tray);
+    tray.hidden = !S.attach.length;
+    for (const a of S.attach) {
+      const x = h("button", { type: "button", class: "att-x", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: (e) => { e.stopPropagation(); removeAttachment(a.id); } }, icon("x"));
+      tray.append(a.type === "image"
+        ? h("div", { class: "att att-img", title: `${a.name} — click to preview`, role: "button", tabindex: "0", onclick: () => previewAttachment(a), onkeydown: (e) => { if (e.key === "Enter") previewAttachment(a); } }, h("img", { src: a.url, alt: a.name }), x)
+        : h("div", { class: "att att-file", title: `${a.name} — click to preview`, role: "button", tabindex: "0", onclick: () => previewAttachment(a), onkeydown: (e) => { if (e.key === "Enter") previewAttachment(a); } }, icon("file"), h("span", { class: "att-name" }, a.name), h("span", { class: "att-size" }, kb(a.size)), x));
+    }
+  }
+  /** The wire form, after asking once per session before pictures go to a cloud model. */
+  async function attachmentsToSend(list, sessionId) {
+    if (!list.length) return { attachments: [] };
+    const images = list.filter((a) => a.type === "image");
+    let send_images = false;
+    if (images.length && !modelLocal()) {
+      if (!S.imagesOk.has(sessionId || "new")) {
+        const ok = await new Promise((resolve) => modal("Send pictures to the model?", [
+          h("p", {}, `${images.length === 1 ? "This picture goes" : `These ${images.length} pictures go`} to ${modelName()} as ${images.length === 1 ? "it is" : "they are"}.`),
+          h("p", { class: "muted" }, "CIPHER finds secrets in text and swaps them for references, but it cannot read pictures. Check a screenshot shows no password, key or personal detail before you send it. Each picture is recorded in the audit trail.")],
+          [h("button", { type: "button", class: "btn", onclick: () => { closeModal(); resolve(false); } }, "Cancel"),
+           h("button", { type: "button", class: "btn primary", onclick: () => { closeModal(); resolve(true); } }, "Send pictures")]));
+        if (!ok) return null;
+        S.imagesOk.add(sessionId || "new");
+      }
+      send_images = true;
+    }
+    return {
+      send_images,
+      attachments: list.map((a) => a.type === "image" ? { type: "image", name: a.name, mime: a.mime, data: a.data } : { type: "text", name: a.name, text: a.text }),
+    };
+  }
+  function attachmentChips(files, images) {
+    if (!(files && files.length) && !(images && images.length)) return null;
+    return h("div", { class: "u-att" },
+      (images || []).map((i) => h("a", { class: "u-img", href: "#", title: i.name, onclick: (e) => { e.preventDefault(); modal(i.name, h("img", { class: "att-full", src: i.url, alt: i.name }), h("button", { type: "button", class: "btn primary", onclick: closeModal }, "Done")); } }, h("img", { src: i.url, alt: i.name }))),
+      (files || []).map((f) => h("span", { class: "u-file" }, icon("file"), f)));
+  }
+
+  // Ctrl+V on the chat page with nothing focused, and files dropped anywhere in the window,
+  // go to the composer. A file dropped outside it must never navigate the window away.
+  document.addEventListener("paste", (e) => {
+    if (S.view !== "chat" || !S.ui) return;
+    if (e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable]")) return;
+    const files = e.clipboardData && e.clipboardData.files;
+    if (files && files.length) { e.preventDefault(); addFiles(files); }
+  });
+  window.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+  window.addEventListener("drop", (e) => {
+    // The composer handles its own drops; this is for the rest of the window.
+    if (e.defaultPrevented || !e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (S.view === "chat" && S.ui) addFiles(e.dataTransfer.files);
+  });
 
   // ---- dialogs ------------------------------------------------------------------------
   function modal(title, body, actions) {

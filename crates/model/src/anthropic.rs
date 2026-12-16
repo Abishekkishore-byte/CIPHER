@@ -45,12 +45,14 @@ fn wire_messages(request: &ModelRequest) -> Vec<Value> {
 
     for message in &request.messages {
         match message {
-            Message::User { content } => {
+            Message::User { content, images, .. } => {
                 flush(&mut pending, &mut out);
-                out.push(json!({
-                    "role": "user",
-                    "content": [{"type": "text", "text": content}]
-                }));
+                let mut blocks: Vec<Value> = images
+                    .iter()
+                    .map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}}))
+                    .collect();
+                blocks.push(json!({"type": "text", "text": content}));
+                out.push(json!({"role": "user", "content": blocks}));
             }
             Message::Assistant { content, calls } => {
                 flush(&mut pending, &mut out);
@@ -166,6 +168,24 @@ fn parse(response: &Value) -> Result<ModelResponse, ModelError> {
 mod tests {
     use super::*;
     use cipher_core::policy::Target;
+
+    fn with_picture() -> ModelRequest {
+        let mut r = ModelRequest::new("s", Target::RemoteModel);
+        r.messages.push(Message::User {
+            content: "what is this?".into(),
+            images: vec![cipher_core::model::Image { name: "a.png".into(), mime: "image/png".into(), data: "AAAA".into() }],
+            files: Vec::new(),
+        });
+        r
+    }
+
+    #[test]
+    fn a_picture_is_sent_as_an_image_block_before_the_text() {
+        let wire = wire_messages(&with_picture());
+        let blocks = wire[0]["content"].as_array().unwrap();
+        assert_eq!(blocks[0], json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}));
+        assert_eq!(blocks[1]["text"], "what is this?");
+    }
 
     #[test]
     fn text_blocks_are_joined() {

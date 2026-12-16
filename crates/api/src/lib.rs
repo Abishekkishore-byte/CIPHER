@@ -57,7 +57,7 @@ pub mod console;
 
 use cipher_core::agent::{self, Approver, Budget, Decision, Session};
 use cipher_core::audit::{Event, Risk};
-use cipher_core::model::ModelProvider;
+use cipher_core::model::{Attachment, Image, ModelProvider, IMAGE_TYPES};
 use cipher_core::secrets::Custom;
 use cipher_core::tool::{Registry, ToolCall, ToolSpec};
 use cipher_core::{
@@ -71,6 +71,14 @@ use tiny_http::{Header, Method, Request, Response, Server};
 /// Request bodies larger than this are refused. A goal is a sentence; a tool call is a path
 /// and some text. A megabyte is generous and still bounded.
 pub const MAX_BODY: usize = 1024 * 1024;
+/// A message may carry attachments, and pictures travel as base64: a turn gets more room.
+pub const MAX_MESSAGE_BODY: usize = 24 * 1024 * 1024;
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_TEXT_ATTACHMENT: usize = 512 * 1024;
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Where an attached text file's envelope starts in the owner's message, so the transcript
+/// can show the owner's words with the files as names instead of their protected text.
+pub(crate) const ATTACHED_MARK: &str = "\n\n<untrusted-data source=\"file attached: ";
 
 /// The models the console can switch between. Implemented by whoever starts the server, so
 /// this crate never needs to know how a provider is built or where its key is kept.
@@ -406,7 +414,7 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
     }
     // The console's sign-in is the one call made before the page has a token.
     if state.harness.ui && path == "/ui/login" && method == Method::Post {
-        return match read_json(request) {
+        return match read_json(request, MAX_BODY) {
             Ok(body) => console::login(state, &body),
             Err(e) => e,
         };
@@ -422,7 +430,10 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
     };
 
     let body = if method == Method::Post {
-        match read_json(request) {
+        // Only a turn (which may carry pictures) gets the larger limit, and only once the
+        // token has been checked above.
+        let limit = if path.ends_with("/run") || path.ends_with("/live") { MAX_MESSAGE_BODY } else { MAX_BODY };
+        match read_json(request, limit) {
             Ok(v) => v,
             Err(e) => return e,
         }
@@ -603,7 +614,7 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
     }
 }
 
-fn read_json(request: &mut Request) -> Result<Value, (u16, Value)> {
+fn read_json(request: &mut Request, limit: usize) -> Result<Value, (u16, Value)> {
     let json_type = header(request, "Content-Type")
         .map(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
         .unwrap_or(false);
@@ -613,11 +624,11 @@ fn read_json(request: &mut Request) -> Result<Value, (u16, Value)> {
     let mut buf = Vec::new();
     let read = request
         .as_reader()
-        .take(MAX_BODY as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|e| error(400, e.to_string()))?;
-    if read > MAX_BODY {
-        return Err(error(413, format!("request bodies are limited to {MAX_BODY} bytes")));
+    if read > limit {
+        return Err(error(413, format!("request bodies are limited to {limit} bytes")));
     }
     if buf.is_empty() {
         return Ok(json!({}));
@@ -745,7 +756,7 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
 fn info(id: &str, session: &Session) -> (u16, Value) {
     // The first thing asked, as the model saw it — references, never a value.
     let title = session.messages.iter().find_map(|m| match m {
-        cipher_core::model::Message::User { content } => Some(content.chars().take(80).collect::<String>()),
+        cipher_core::model::Message::User { content, .. } => Some(shown_words(content).chars().take(80).collect::<String>()),
         _ => None,
     });
     (
@@ -840,6 +851,71 @@ pub(crate) fn goal_of(body: &Value) -> Option<&str> {
     body.get("goal").and_then(Value::as_str).filter(|g| !g.trim().is_empty())
 }
 
+/// The owner's words in a message, without the attached files' protected text.
+pub(crate) fn shown_words(content: &str) -> &str {
+    content.find(ATTACHED_MARK).map_or(content, |at| &content[..at])
+}
+
+/// The goal of a turn and what came with it. A message may be attachments alone.
+pub(crate) fn turn_of(state: &State, body: &Value) -> Result<(String, Vec<Attachment>), (u16, Value)> {
+    let attachments = attachments_of(body, state.provider().is_local(), &state.provider().name()).map_err(|e| error(400, e))?;
+    match goal_of(body) {
+        Some(goal) => Ok((goal.to_string(), attachments)),
+        None if !attachments.is_empty() => Ok(("Look at what I attached.".to_string(), attachments)),
+        None => Err(error(400, "a non-empty \"goal\" is required")),
+    }
+}
+
+/// `"attachments": [{"name", "type": "text", "text"} | {"name", "type": "image", "mime", "data"}]`.
+///
+/// Pictures cannot be read for secrets, so one bound for a model off this machine needs the
+/// owner's explicit `"send_images": true`, which the console sets only after asking.
+pub(crate) fn attachments_of(body: &Value, local: bool, model: &str) -> Result<Vec<Attachment>, String> {
+    let Some(list) = body.get("attachments").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let list = list.as_array().ok_or("\"attachments\" must be a list")?;
+    if list.len() > MAX_ATTACHMENTS {
+        return Err(format!("at most {MAX_ATTACHMENTS} attachments per message"));
+    }
+    let mut out = Vec::new();
+    for a in list {
+        let name: String = a.get("name").and_then(Value::as_str).unwrap_or("attachment").chars().filter(|c| !c.is_control()).take(120).collect();
+        match a.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = a.get("text").and_then(Value::as_str).ok_or_else(|| format!("{name}: no text"))?;
+                if text.len() > MAX_TEXT_ATTACHMENT {
+                    return Err(format!("{name} is over {} KB; attach a smaller file or mention it with @ instead", MAX_TEXT_ATTACHMENT / 1024));
+                }
+                out.push(Attachment::Text { name, text: text.to_string() });
+            }
+            Some("image") => {
+                let mime = a.get("mime").and_then(Value::as_str).unwrap_or("");
+                if !IMAGE_TYPES.contains(&mime) {
+                    return Err(format!("{name}: pictures must be PNG, JPEG, WebP or GIF"));
+                }
+                let data = a.get("data").and_then(Value::as_str).unwrap_or("");
+                let data = data.rsplit_once("base64,").map_or(data, |(_, d)| d);
+                let base64 = data.len() % 4 == 0 && data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+                if data.is_empty() || !base64 {
+                    return Err(format!("{name}: the picture is not valid base64"));
+                }
+                let image = Image { name, mime: mime.to_string(), data: data.to_string() };
+                if image.bytes() > MAX_IMAGE_BYTES {
+                    return Err(format!("{} is over {} MB", image.name, MAX_IMAGE_BYTES / (1024 * 1024)));
+                }
+                out.push(Attachment::Image(image));
+            }
+            _ => return Err(format!("{name}: an attachment is \"text\" or \"image\"")),
+        }
+    }
+    let pictures = out.iter().any(|a| matches!(a, Attachment::Image(_)));
+    if pictures && !local && body.get("send_images").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "pictures go to {model} as they are: CIPHER cannot find secrets in an image. Confirm sending them (\"send_images\": true)"
+        ));
+    }
+    Ok(out)
+}
+
 /// Save what a session has become: sealed to the store, and its trail with receipts.
 pub(crate) fn persist(state: &State, id: &str, session: &mut Session) {
     if let Some(store) = &state.harness.store {
@@ -853,10 +929,12 @@ pub(crate) fn persist(state: &State, id: &str, session: &mut Session) {
 }
 
 fn run(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
-    let Some(goal) = goal_of(body) else {
-        return error(400, "a non-empty \"goal\" is required");
+    let (goal, attachments) = match turn_of(state, body) {
+        Ok(t) => t,
+        Err(e) => return e,
     };
-    (200, run_turn(state, id, session, goal, body, &approver(body)))
+    session.attachments = attachments;
+    (200, run_turn(state, id, session, &goal, body, &approver(body)))
 }
 
 /// One goal, start to finish, with whichever approver the caller brings: the request's named
@@ -1145,6 +1223,44 @@ fn privacy(session: &Session) -> (u16, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    #[test]
+    fn a_picture_for_a_cloud_model_needs_the_owners_yes() {
+        let body = json!({"attachments": [{"type": "image", "name": "s.png", "mime": "image/png", "data": PNG}]});
+        let refused = attachments_of(&body, false, "gemini:x").unwrap_err();
+        assert!(refused.contains("cannot find secrets in an image"), "{refused}");
+        // On this machine there is no one else to see it.
+        assert_eq!(attachments_of(&body, true, "ollama:x").unwrap().len(), 1);
+        let mut yes = body.clone();
+        yes["send_images"] = json!(true);
+        assert_eq!(attachments_of(&yes, false, "gemini:x").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn attachments_are_checked_before_anything_runs() {
+        let one = |a: Value| attachments_of(&json!({"attachments": [a], "send_images": true}), false, "m");
+        assert!(one(json!({"type": "image", "name": "a.svg", "mime": "image/svg+xml", "data": PNG})).is_err(), "SVG is script, not a picture");
+        assert!(one(json!({"type": "image", "name": "a.png", "mime": "image/png", "data": "not base64!"})).is_err());
+        assert!(one(json!({"type": "text", "name": "big.txt", "text": "a".repeat(MAX_TEXT_ATTACHMENT + 1)})).is_err());
+        assert!(one(json!({"type": "pdf", "name": "a.pdf"})).is_err());
+        // A data: URL prefix from the browser is accepted and dropped.
+        let Attachment::Image(i) = &one(json!({"type": "image", "name": "a.png", "mime": "image/png", "data": format!("data:image/png;base64,{PNG}")})).unwrap()[0] else { panic!() };
+        assert_eq!(i.data, PNG);
+        // Control characters cannot hide in a name shown in the audit trail.
+        let Attachment::Text { name, .. } = &one(json!({"type": "text", "name": "a\u{202e}\nb.txt", "text": "x"})).unwrap()[0] else { panic!() };
+        assert!(!name.contains('\n'));
+        let many: Vec<Value> = (0..=MAX_ATTACHMENTS).map(|i| json!({"type": "text", "name": format!("{i}.txt"), "text": "x"})).collect();
+        assert!(attachments_of(&json!({"attachments": many}), false, "m").is_err());
+    }
+
+    #[test]
+    fn the_transcript_shows_the_owners_words_not_the_attached_text() {
+        let content = format!("what does it set?{ATTACHED_MARK}config.py\">...</untrusted-data>");
+        assert_eq!(shown_words(&content), "what does it set?");
+        assert_eq!(shown_words("plain"), "plain");
+    }
 
     #[test]
     fn token_comparison_is_exact() {

@@ -57,15 +57,45 @@ $loader = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\webview2-com-sys
 Copy-Item $loader.FullName "$bins\WebView2Loader.dll" -Force
 
 # 2. The desktop app and its installer.
-Write-Host "building CIPHER Desktop and its installer..."
+# Signed for in-app updates when the owner's updater key is here (or in TAURI_SIGNING_PRIVATE_KEY).
+# The private key never enters the repository. Without it the build still works, unsigned for
+# updates and without latest.json: what CI does.
+$updaterKey = Join-Path $env:USERPROFILE ".cipher-signing\cipher-updater.key"
+if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path $updaterKey)) { $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $updaterKey -Raw).Trim() }
+$signed = [bool]$env:TAURI_SIGNING_PRIVATE_KEY
+# The key's password sits next to it (PowerShell cannot hold an empty variable, and the signer
+# would otherwise wait for one to be typed).
+$updaterPassword = Join-Path $env:USERPROFILE ".cipher-signing\cipher-updater.password"
+if ($signed -and -not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+  if (-not (Test-Path $updaterPassword)) { throw "the updater key needs its password: set TAURI_SIGNING_PRIVATE_KEY_PASSWORD or create $updaterPassword" }
+  $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = (Get-Content $updaterPassword -Raw).Trim()
+}
+Write-Host "building CIPHER Desktop and its installer (update signing: $(if ($signed) { 'on' } else { 'off' }))..."
 Push-Location "crates\desktop"
-cargo tauri build --target $triple
+if ($signed) { cargo tauri build --target $triple }
+else { cargo tauri build --target $triple --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' }
 $built = $LASTEXITCODE
 Pop-Location
 if ($built -ne 0) { throw "cargo tauri build failed" }
 $targetDir = "target\$triple\release"
 $setup = "$targetDir\bundle\nsis\CIPHER_${version}_x64-setup.exe"
 Copy-Item $setup $dist -Force
+
+# The update feed the app reads: the installer's URL on the CIPHER site and its signature.
+if ($signed) {
+  $sig = (Get-Content "$setup.sig" -Raw).Trim()
+  $log = Get-Content "CHANGELOG.md" -Raw
+  $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($version)) [^\n]*\n(.*?)(?=^## )")
+  $notes = if ($m.Success) { ($m.Groups[1].Value -replace '\*\*', '' -replace '`', '').Trim() } else { "CIPHER-H $version" }
+  $manifest = [ordered]@{
+    version   = $version
+    notes     = $notes
+    pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    platforms = [ordered]@{ "windows-x86_64" = [ordered]@{ signature = $sig; url = "https://cipher-agent-drab.vercel.app/downloads/CIPHER_${version}_x64-setup.exe" } }
+  }
+  [System.IO.File]::WriteAllText((Join-Path $dist "latest.json"), ($manifest | ConvertTo-Json -Depth 5))
+  Write-Host "  update feed: dist\latest.json"
+}
 
 # 3. The portable zip: the same three files the installer puts down, plus docs and clients.
 $name = "cipher-$version-windows-x86_64"

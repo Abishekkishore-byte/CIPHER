@@ -72,7 +72,8 @@ const toasts = () => text("#toasts .toast");
 try {
   // ---- signing in ----------------------------------------------------------------------
   await p.go(base + "/", 1500);
-  check("without a sign-in link the console asks for one", (await text("#main")).includes("Sign in to CIPHER"));
+  // The first load is the engine's coldest: wait for the page rather than a fixed time.
+  check("without a sign-in link the console asks for one", await waitFor(`document.getElementById('main') && document.getElementById('main').textContent.includes('Sign in to CIPHER')`, 10000), await text("#main"));
   await p.go(base + "/#code=" + "0".repeat(32), 1500);
   check("a wrong code is refused with a message", /not accepted|invalid|expired|unknown/i.test(await text("#main")), await text("#main"));
   await p.go(first + "&theme=light", 2500);
@@ -180,7 +181,7 @@ try {
   // ---- crew, queue, plan ---------------------------------------------------------------
   await click(".new-session");
   await sleep(400);
-  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[2].click()`);
+  await js(`document.querySelector('.composer .c-foot .cbtn[title^="Crew"]').click()`);
   await send("Set TIMEOUT to 33 in config.py");
   for (let i = 0; i < 8; i++) {
     await waitFor(`document.querySelector('#thread .ask-card') || (document.querySelector('#thread') && !document.querySelector('#thread .working'))`, 20000);
@@ -190,7 +191,7 @@ try {
   }
   await idle();
   check("Crew: a planner delegates to a worker", (await text("#thread .step-row b")).includes("Delegate"), await text("#thread"));
-  await js(`document.querySelectorAll('.composer .c-foot .cbtn')[2].click()`);
+  await js(`document.querySelector('.composer .c-foot .cbtn[title^="Crew"]').click()`);
   await js(`document.getElementById('goal').focus()`);
   await p.key("Tab", { shift: true });
   await p.key("Tab", { shift: true });
@@ -203,6 +204,45 @@ try {
   await js(`document.getElementById('goal').focus()`);
   await p.key("Tab", { shift: true });
   check("Shift+Tab cycles back to ask first", (await text(".composer .c-foot")).includes("Ask first"));
+
+  // ---- attachments: a pasted screenshot, a dropped file -----------------------------------
+  await js(`
+    const c = document.createElement('canvas'); c.width = 64; c.height = 40;
+    const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 64, 40);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer(); dt.items.add(new File([blob], 'image.png', { type: 'image/png' }));
+    document.getElementById('goal').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));`);
+  check("a pasted screenshot appears in the tray", await waitFor(`document.querySelectorAll('.tray .att-img').length === 1`), await text(".composer"));
+  check("…named as a screenshot", (await js(`return document.querySelector('.tray .att-img').title`)).startsWith("screenshot-"));
+  const drop = (name, body, type) => js(`
+    const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(body)}], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+    document.querySelector('.composer').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));`);
+  await drop("notes.md", "# Notes\nDeploy on Friday.\n", "text/markdown");
+  check("a dropped text file appears in the tray", await waitFor(`[...document.querySelectorAll('.tray .att-file')].some(e => e.textContent.includes('notes.md'))`));
+  await drop("report.pdf", "%PDF-1.7", "application/pdf");
+  await sleep(300);
+  check("a PDF is refused with a reason, not silently dropped", (await toasts()).includes("PDF") && (await js(`return document.querySelectorAll('.tray .att').length`)) === 2);
+  await drop("extra.txt", "remove me", "text/plain");
+  await waitFor(`document.querySelectorAll('.tray .att').length === 3`);
+  await js(`[...document.querySelectorAll('.tray .att-file')].find(e => e.textContent.includes('extra.txt')).querySelector('.att-x').click()`);
+  check("× removes an attachment", (await js(`return document.querySelectorAll('.tray .att').length`)) === 2);
+  await js(`document.getElementById('goal').focus()`);
+  await p.type("What is in this screenshot?");
+  await p.key("Enter");
+  check("before a picture goes to a cloud model, CIPHER asks", await waitFor(`document.querySelector('.modal h2') && document.querySelector('.modal h2').textContent.includes('Send pictures')`, 4000));
+  await click(".modal .btn", "Cancel");
+  await sleep(300);
+  check("Cancel sends nothing and keeps the message and attachments", (await js(`return document.querySelectorAll('.tray .att').length`)) === 2 && (await js(`return document.getElementById('goal').value`)) === "What is in this screenshot?");
+  await js(`document.getElementById('goal').focus()`);
+  await p.key("Enter");
+  await waitFor(`document.querySelector('.modal h2')`, 4000);
+  await click(".modal .btn", "Send pictures");
+  await idle();
+  check("the sent message shows the picture and the file", await waitFor(`document.querySelector('#thread .u-msg .u-img img') && [...document.querySelectorAll('#thread .u-msg .u-file')].some(e => e.textContent.includes('notes.md'))`, 8000), await text("#thread"));
+  check("the tray is empty after sending", (await js(`return document.querySelectorAll('.tray .att').length`)) === 0);
+  await drop("again.png", "x", "image/png");
+  await sleep(200);
+  await js(`document.querySelectorAll('.tray .att').forEach(a => a.querySelector('.att-x').click())`);
 
   // ---- sessions: search, close, resume --------------------------------------------------
   const before = await js(`return document.querySelectorAll('#sessions .session').length`);

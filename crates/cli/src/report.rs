@@ -24,7 +24,7 @@ fn group(event: &Event) -> &'static str {
         CapabilityIssued { .. } | CapabilityRedeemed { .. } | Rehydrated { .. } => "grant",
         CapabilityRefused { .. } | ToolDenied { .. } | ExposureDenied { .. } => "refuse",
         InjectionBlocked { .. } | FlowGuarded { .. } => "warn",
-        Erased { .. } => "owner",
+        Erased { .. } | Attached { .. } => "owner",
         ModelRequest { .. } | ModelResponse { .. } => "model",
         ToolRequest { .. } | ToolCompleted { .. } => "tool",
         ConfirmationRequested { .. } | ConfirmationResolved { .. } => "owner",

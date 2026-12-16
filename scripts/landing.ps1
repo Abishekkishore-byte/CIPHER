@@ -31,6 +31,14 @@ foreach ($f in @("CIPHER_${version}_x64-setup.exe", "cipher-$version-windows-x86
   if ($want -ne $have) { throw "$f does not match its checksum" }
 }
 
+# The in-app update feed, next to the installer it names.
+if (Test-Path "dist\latest.json") {
+  $feed = Get-Content "dist\latest.json" -Raw | ConvertFrom-Json
+  if ($feed.version -ne $version) { throw "dist\latest.json is for $($feed.version), not $version: run scripts/package.ps1 again" }
+  New-Item -ItemType Directory -Force "landing\updates" | Out-Null
+  Copy-Item "dist\latest.json" "landing\updates\latest.json" -Force
+} else { Write-Warning "no dist\latest.json: installed apps will not be offered this version" }
+
 # The binaries must not name this machine's user.
 $user = Split-Path -Leaf $env:USERPROFILE
 foreach ($f in @("landing\pkg\cipher_wasm_bg.wasm", "dist\cipher-$version-windows-x86_64\cipher.exe", "dist\cipher-$version-windows-x86_64\CIPHER Desktop.exe")) {

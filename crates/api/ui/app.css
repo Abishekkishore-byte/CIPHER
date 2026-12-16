@@ -53,7 +53,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* sidebar */
 .side-top { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px; }
-.brand-wordmark.mark { width: 112px; height: 28px; object-fit: cover; border-radius: 7px; flex: none; }
+.brand-wordmark { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.brand-wordmark img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; object-position: left center; }
+.brand-wordmark b { font-size: 13px; letter-spacing: .1em; color: var(--ink); }
 .side-top { min-height: 58px; background: radial-gradient(ellipse at 12% 0%, rgba(115, 94, 157, .14), transparent 70%); }
 .mark { width: 26px; height: 26px; flex: none; }
 .side-title { display: grid; min-width: 0; line-height: 1.25; flex: 1; }
@@ -441,3 +443,25 @@ details.advanced > :not(summary) + * { margin-top: 10px; }
 .nav-group > summary { list-style: none; cursor: pointer; }
 .nav-group > summary::-webkit-details-marker { display: none; }
 .nav-group > .nav-item:not(summary) { padding-left: 34px; font-size: 13px; }
+
+/* attachments */
+.tray { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 2px; }
+.att { position: relative; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2, var(--surface)); cursor: pointer; }
+.att:hover, .att:focus-visible { border-color: var(--ink); outline: none; }
+.att-img { width: 56px; height: 56px; padding: 0; overflow: hidden; }
+.att-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-file { height: 34px; padding: 0 28px 0 10px; max-width: 260px; font-size: 12.5px; }
+.att-file .att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-file .att-size { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.att-x { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--ink); color: var(--surface); padding: 0; opacity: .85; }
+.att-x svg { width: 12px; height: 12px; }
+.att-file .att-x { top: 6px; }
+.att-x:hover { opacity: 1; }
+.composer.dropping { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 18%, transparent); }
+.composer.dropping::after { content: "Drop to attach"; position: absolute; inset: 0; display: grid; place-items: center; border-radius: 14px; background: color-mix(in srgb, var(--surface) 88%, transparent); font-weight: 600; pointer-events: none; }
+.att-full { display: block; max-width: min(78vw, 900px); max-height: 66vh; margin: 0 auto; border-radius: 8px; }
+.att-text { max-height: 60vh; overflow: auto; font: 12px/1.5 var(--mono, monospace); white-space: pre-wrap; margin: 0; }
+.u-att { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; justify-content: flex-end; }
+.u-img img { width: 120px; max-height: 90px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.u-file { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; }
+.u-file svg { width: 13px; height: 13px; }

@@ -28,7 +28,7 @@ await new Promise((resolve) => {
 });
 // The credential store is shut out: the owner's own keys must not change what this suite sees,
 // and Home must not test them against a real provider on every run.
-const env = { ...process.env, CIPHER_NO_CREDENTIAL_STORE: "1", APPDATA: `${A}/appdata-desktop`, CIPHER_HOME: `${A}/home-desktop`, CIPHER_CONNECTIONS: `${A}/conn-desktop.json`,
+const env = { ...process.env, CIPHER_NO_CREDENTIAL_STORE: "1", CIPHER_NO_UPDATE_CHECK: "1", APPDATA: `${A}/appdata-desktop`, CIPHER_HOME: `${A}/home-desktop`, CIPHER_CONNECTIONS: `${A}/conn-desktop.json`,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9350" };
 const procs = (pattern) => {
   const out = execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '${pattern}' } | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine }"`, { encoding: "utf8" });

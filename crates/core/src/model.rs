@@ -24,7 +24,18 @@ use crate::vault::Vault;
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     /// The owner's own words. The only content that may direct the run.
-    User { content: String },
+    ///
+    /// Attached text files are already inside `content`, protected and enveloped as data (see
+    /// [`crate::agent::run_with`]); `files` only names them, for showing the turn back.
+    /// `images` go to the model as they are: no secret detection reads pictures, which is why
+    /// each one is the owner's explicit act and is recorded in the audit trail.
+    User {
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
     /// What the model said, and what it asked to run.
     Assistant {
         content: String,
@@ -35,9 +46,50 @@ pub enum Message {
     Tool { id: String, tool: String, content: String },
 }
 
+/// A picture the owner attached: a pasted screenshot, a dropped or chosen image file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    pub name: String,
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    pub mime: String,
+    /// Base64, no `data:` prefix.
+    pub data: String,
+}
+
+impl Image {
+    /// The size of the picture itself, not of its base64 text.
+    pub fn bytes(&self) -> usize {
+        self.data.len() / 4 * 3
+    }
+
+    /// The `data:` URL some providers take.
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
+}
+
+/// Something the owner attached to their next message.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attachment {
+    /// A text file. Protected like a file a tool read: secrets become references first.
+    Text { name: String, text: String },
+    Image(Image),
+}
+
+/// The picture types every provider that takes images accepts.
+pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
-        Message::User { content: content.into() }
+        Message::User { content: content.into(), images: Vec::new(), files: Vec::new() }
+    }
+
+    /// Images attached to this turn, if it is the owner's.
+    pub fn images(&self) -> &[Image] {
+        match self {
+            Message::User { images, .. } => images,
+            _ => &[],
+        }
     }
 
     pub fn assistant(content: impl Into<String>) -> Self {
@@ -47,7 +99,7 @@ impl Message {
     /// The text a leak check has to look at.
     pub fn text(&self) -> &str {
         match self {
-            Message::User { content }
+            Message::User { content, .. }
             | Message::Assistant { content, .. }
             | Message::Tool { content, .. } => content,
         }

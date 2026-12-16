@@ -53,7 +53,12 @@ fn wire_messages_with(request: &ModelRequest, provider: &str, force: bool) -> Ve
     let mut out = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
         out.push(match message {
-            Message::User { content } => json!({"role": "user", "content": content}),
+            Message::User { content, images, .. } if !images.is_empty() => {
+                let mut parts: Vec<Value> = vec![json!({"type": "text", "text": content})];
+                parts.extend(images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})));
+                json!({"role": "user", "content": parts})
+            }
+            Message::User { content, .. } => json!({"role": "user", "content": content}),
             Message::Assistant { content, calls } => {
                 let mut m = json!({"role": "assistant", "content": content});
                 if !calls.is_empty() {
@@ -218,6 +223,28 @@ fn parse(response: &Value, provider: &str) -> Result<ModelResponse, ModelError> 
 mod tests {
     use super::*;
     use cipher_core::policy::Target;
+
+    fn with_picture() -> ModelRequest {
+        let mut r = ModelRequest::new("s", Target::RemoteModel);
+        r.messages.push(Message::User {
+            content: "what is this?".into(),
+            images: vec![cipher_core::model::Image { name: "a.png".into(), mime: "image/png".into(), data: "AAAA".into() }],
+            files: Vec::new(),
+        });
+        r
+    }
+
+    #[test]
+    fn a_picture_is_sent_as_an_image_url_part() {
+        let wire = wire_messages(&with_picture(), "gemini");
+        let parts = wire[1]["content"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type": "text", "text": "what is this?"}));
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        // Without a picture the content stays a plain string, as every server accepts.
+        let mut plain = ModelRequest::new("s", Target::RemoteModel);
+        plain.messages.push(Message::user("hi"));
+        assert_eq!(wire_messages(&plain, "gemini")[1]["content"], "hi");
+    }
 
     #[test]
     fn a_plain_reply_is_read() {

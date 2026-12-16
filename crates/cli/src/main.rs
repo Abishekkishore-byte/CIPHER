@@ -2507,7 +2507,7 @@ fn turn(
         session.tools = saved_tools;
         // The note was for the model, for this turn: the conversation keeps what the owner wrote.
         for m in session.messages.iter_mut().rev() {
-            if let cipher_core::model::Message::User { content } = m {
+            if let cipher_core::model::Message::User { content, .. } = m {
                 if content.ends_with(PLAN_NOTE) {
                     content.truncate(content.len() - PLAN_NOTE.len());
                     break;
@@ -2890,6 +2890,10 @@ fn summarize(event: &cipher_core::Event) -> String {
         InjectionBlocked { source, signals } => {
             format!("{signals} instruction-shaped signal(s) in {source}")
         }
+        Attached { name, kind, bytes, target } => match kind.as_str() {
+            "image" => format!("picture {name} ({bytes} bytes) sent to {target} as it is"),
+            _ => format!("attached {name} ({bytes} bytes), protected before {target} saw it"),
+        },
         FlowGuarded { tool, reason } => format!("{tool} needed a person's answer: {reason}"),
         Erased { reference } => format!("erased {reference}: its value is forgotten"),
         ConfirmationRequested { tool, risk } => format!("asked the owner about {tool} ({risk})"),
