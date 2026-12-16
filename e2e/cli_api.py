@@ -410,6 +410,10 @@ def api():
         check(a, "a browser Origin is refused", req("GET", "/sessions", headers={"Origin": "http://evil.example"})[0] == 403)
         check(a, "a non-loopback Host is refused", req("GET", "/sessions", headers={"Host": "evil.example"})[0] in (400, 403, 421))
         check(a, "a viewer may not create sessions", req("POST", "/sessions", {}, token=viewer)[0] == 403)
+        # Paste any key: a key of no known shape is never sent anywhere; CIPHER asks which provider.
+        code, body = req("POST", "/models/connect", {"key": "plainkeyofnoknownshape0123456789"})
+        check(a, "a key of unknown shape: CIPHER asks which provider", code == 200 and isinstance(body, dict) and len(body.get("ask", [])) > 3, body)
+        check(a, "a viewer may not connect a key", req("POST", "/models/connect", {"key": "x" * 32}, token=viewer)[0] == 403)
         check(a, "a non-JSON body is refused (415)", req("POST", "/sessions", raw=b"{}", ctype="text/plain")[0] == 415)
         check(a, "a body over 1 MB is refused", req("POST", "/sessions", raw=b'{"x":"' + b"a" * 1_100_000 + b'"}')[0] in (400, 413))
         check(a, "an unknown endpoint is 404", req("GET", "/nope")[0] == 404)

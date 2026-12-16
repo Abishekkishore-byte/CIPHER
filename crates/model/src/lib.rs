@@ -395,6 +395,77 @@ pub fn pick_model(provider: &str, available: &[String]) -> String {
     available.iter().find(|m| usable(m)).cloned().unwrap_or_else(|| default.to_string())
 }
 
+/// Paste any key, and the rest happens: recognise the provider from the key's shape, store it,
+/// ask the provider which models the key may use, pick one, and prove it answers (following a
+/// retired model's named successor). Only the providers the shape names are tried — a key is
+/// never sent to a provider that did not issue it — and a failed try puts back the key stored
+/// before. A key of no known shape returns `{ask: [...]}` so the owner can say which provider.
+/// Shared by the desktop app and the console, so both connect a key the same way.
+pub fn connect_any_key(key: &str, provider: Option<&str>) -> Result<serde_json::Value, String> {
+    let provider = provider.map(str::to_string);
+        let key = keys::validate(key)?.to_string();
+        // With the store shut out, what was stored before cannot be read back, so a failed try
+        // could not be undone: refuse to store anything at all.
+        let shut_out = std::env::var_os("CIPHER_NO_CREDENTIAL_STORE").is_some();
+        let order: Vec<&'static str> = match provider.as_deref().and_then(crate::presets::preset) {
+            Some(p) => vec![p.id],
+            None => match keys::candidates(&key) {
+                Some(c) => c,
+                None => {
+                    let ask: Vec<serde_json::Value> = crate::presets::PRESETS
+                        .iter()
+                        .filter(|p| p.key_env.is_some() && p.id != "custom")
+                        .map(|p| serde_json::json!({"provider": p.id, "label": p.label}))
+                        .collect();
+                    return Ok(serde_json::json!({"ask": ask}));
+                }
+            },
+        };
+        if shut_out {
+            return Err("the credential store is shut out (CIPHER_NO_CREDENTIAL_STORE), so no key can be stored".into());
+        }
+        let mut failures = Vec::new();
+        for id in order {
+            let p = crate::presets::preset(id).ok_or("unknown provider")?;
+            if let Some(env) = p.key_env.filter(|env| std::env::var(env).is_ok_and(|v| !v.trim().is_empty())) {
+                failures.push(format!("{}: {env} is set and takes precedence over a pasted key; unset it first", p.label));
+                continue;
+            }
+            let before = keys::get(p.id, None).map(|(k, _)| zeroize::Zeroizing::new(k));
+            keys::set(p.id, &key)?;
+            let tried = (|| {
+                let available = crate::list_models(&Choice::parse(p.id)?).unwrap_or_default();
+                let mut model = crate::pick_model(p.id, &available);
+                let mut choice = Choice::parse(&format!("{}:{model}", p.id))?;
+                let health = match crate::health_check(&choice) {
+                    Ok(h) => h,
+                    // A retired model whose successor the provider names: take the successor.
+                    Err(e) => match crate::successor(&e) {
+                        Some(next) => {
+                            model = next;
+                            choice = Choice::parse(&format!("{}:{model}", p.id))?;
+                            crate::health_check(&choice)?
+                        }
+                        None => return Err(e),
+                    },
+                };
+                Ok::<_, String>(serde_json::json!({"provider": p.id, "label": p.label, "model": model, "spec": choice.spec(),
+                    "millis": health.millis as u64, "models": available}))
+            })();
+            match tried {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    let _ = match &before {
+                        Some(old) => keys::set(p.id, old),
+                        None => keys::remove(p.id).map(|_| ()),
+                    };
+                    failures.push(format!("{}: {e}", p.label));
+                }
+            }
+        }
+        Err(failures.join("\n"))
+    }
+
 /// JSON as small models actually write it: wrapped in a code fence, with single quotes, trailing
 /// commas, or Python's `True`/`False`/`None`. Strict JSON first; then one careful repair pass that
 /// only rewrites outside of strings. `None` if even that does not parse — the call is then kept

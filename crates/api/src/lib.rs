@@ -92,6 +92,12 @@ pub trait Models: Send + Sync {
         let _ = (provider, key);
         Value::Null
     }
+    /// Paste any key: recognise its provider, store it, pick a model it can use and prove it
+    /// answers. `{provider, label, model, spec, millis}`, `{ask: [...]}`, or `{error}`.
+    fn connect(&self, key: &str, provider: Option<&str>) -> Value {
+        let _ = (key, provider);
+        json!({"error": "connecting keys is not available here"})
+    }
     /// The models the provider of `spec` offers to its key: `{models: [...]}` or `{error}`.
     fn available(&self, spec: &str, base: Option<&str>) -> Value {
         let _ = (spec, base);
@@ -490,6 +496,13 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
                     return error(400, "\"spec\" is required, e.g. openrouter or groq:llama-3.3-70b-versatile");
                 };
                 (200, models.test(spec, body.get("base").and_then(Value::as_str)))
+            }
+            None => error(404, "models are not managed here"),
+        }),
+        (Method::Post, ["models", "connect"]) => need(Scope::Operator).unwrap_or_else(|| match &state.harness.models {
+            Some(models) => {
+                let key = body.get("key").and_then(Value::as_str).unwrap_or_default();
+                (200, models.connect(key, body.get("provider").and_then(Value::as_str)))
             }
             None => error(404, "models are not managed here"),
         }),

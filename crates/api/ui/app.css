@@ -53,7 +53,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* sidebar */
 .side-top { display: flex; align-items: center; gap: 10px; padding: 14px 14px 10px; }
-.brand-wordmark.mark { width: 138px; height: 35px; object-fit: cover; border-radius: 8px; }
+.brand-wordmark.mark { width: 112px; height: 28px; object-fit: cover; border-radius: 7px; flex: none; }
 .side-top { min-height: 58px; background: radial-gradient(ellipse at 12% 0%, rgba(115, 94, 157, .14), transparent 70%); }
 .mark { width: 26px; height: 26px; flex: none; }
 .side-title { display: grid; min-width: 0; line-height: 1.25; flex: 1; }
@@ -426,3 +426,18 @@ pre.cmdline { background: var(--surface-2); border-radius: 8px; padding: 8px 12p
 .act-pseudonymize { color: var(--ink); }
 .new-session:hover { border-color: var(--ink); }
 ::selection { background: var(--ink); color: var(--bg); }
+
+/* settings: the model, simply */
+.now-model { display: flex; align-items: center; gap: 10px; font-size: 15px; padding: 4px 0 2px; }
+.now-model .pill { margin-left: auto; }
+.quick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chip-btn { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 5px 12px; font-size: 13px; }
+.chip-btn:hover { border-color: var(--ink); }
+.paste-key { display: grid; gap: 8px; padding-top: 4px; }
+details.advanced { border-top: 1px solid var(--line); padding-top: 10px; }
+details.advanced > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+details.advanced[open] > summary { margin-bottom: 10px; color: var(--ink); }
+details.advanced > :not(summary) + * { margin-top: 10px; }
+.nav-group > summary { list-style: none; cursor: pointer; }
+.nav-group > summary::-webkit-details-marker { display: none; }
+.nav-group > .nav-item:not(summary) { padding-left: 34px; font-size: 13px; }

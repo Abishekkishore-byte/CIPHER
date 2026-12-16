@@ -1660,6 +1660,13 @@ impl cipher_api::Models for ConsoleModels {
         key_hint_json(provider, key)
     }
 
+    fn connect(&self, key: &str, provider: Option<&str>) -> serde_json::Value {
+        if self.privacy == Privacy::Paranoid {
+            return serde_json::json!({"error": "paranoid mode runs on this machine only: a cloud key cannot be connected"});
+        }
+        cipher_model::connect_any_key(key, provider).unwrap_or_else(|e| serde_json::json!({"error": e}))
+    }
+
     fn available(&self, spec: &str, base: Option<&str>) -> serde_json::Value {
         match Choice::parse_with_base(spec, base).and_then(|c| cipher_model::list_models(&c)) {
             Ok(models) => serde_json::json!({"models": models}),

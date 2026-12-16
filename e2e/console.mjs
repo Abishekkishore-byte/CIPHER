@@ -76,9 +76,9 @@ try {
   await p.go(base + "/#code=" + "0".repeat(32), 1500);
   check("a wrong code is refused with a message", /not accepted|invalid|expired|unknown/i.test(await text("#main")), await text("#main"));
   await p.go(first + "&theme=light", 2500);
-  check("the sign-in link opens the workspace", (await text(".side-title")).includes("CIPHER") && (await text(".start h2")).includes("What are we working on"));
+  check("the sign-in link opens the workspace", (await js(`return document.querySelector(".side-top .brand-wordmark") ? "yes" : "no"`)) === "yes" && (await text(".start h2")).includes("What are we working on"));
   await p.go(first + "&theme=light", 2500);
-  check("opening the same (spent) link again keeps this tab signed in", (await text(".side-title")).includes("CIPHER"), await text("#main"));
+  check("opening the same (spent) link again keeps this tab signed in", (await js(`return document.querySelector(".side-top .brand-wordmark") ? "yes" : "no"`)) === "yes", await text("#main"));
 
   // ---- the composer --------------------------------------------------------------------
   await js(`document.getElementById('goal').focus()`);

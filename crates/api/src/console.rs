@@ -38,6 +38,7 @@ const INDEX: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
 const APP_CSS: &str = include_str!("../ui/app.css");
 const ICON: &str = include_str!("../ui/icon.svg");
+const BRAND: &str = include_str!("../ui/brand.svg");
 
 /// The console's files, by path. They hold no data, so they need no token.
 pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
@@ -46,6 +47,7 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/ui/app.js" => Some((APP_JS, "text/javascript; charset=utf-8")),
         "/ui/app.css" => Some((APP_CSS, "text/css; charset=utf-8")),
         "/ui/icon.svg" => Some((ICON, "image/svg+xml")),
+        "/ui/brand.svg" => Some((BRAND, "image/svg+xml")),
         _ => None,
     }
 }
@@ -562,7 +564,7 @@ mod tests {
 
     #[test]
     fn every_asset_is_served_and_nothing_else_is() {
-        for p in ["/", "/index.html", "/ui/app.js", "/ui/app.css", "/ui/icon.svg"] {
+        for p in ["/", "/index.html", "/ui/app.js", "/ui/app.css", "/ui/icon.svg", "/ui/brand.svg"] {
             assert!(asset(p).is_some(), "{p}");
         }
         for p in ["/ui/../Cargo.toml", "/ui/", "/sessions", "/ui/app.js.map"] {

@@ -783,69 +783,7 @@ async fn test_model(app: AppHandle, model: String, base: Option<String>) -> Resu
 /// A key of no known shape comes back as `{ask: [...]}`, and the owner says which provider.
 #[tauri::command]
 async fn auto_connect(app: AppHandle, key: String, provider: Option<String>) -> Result<Value, String> {
-    let outcome = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
-        let key = keys::validate(&key)?.to_string();
-        // With the store shut out, what was stored before cannot be read back, so a failed try
-        // could not be undone: refuse to store anything at all.
-        let shut_out = std::env::var_os("CIPHER_NO_CREDENTIAL_STORE").is_some();
-        let order: Vec<&'static str> = match provider.as_deref().and_then(presets::preset) {
-            Some(p) => vec![p.id],
-            None => match keys::candidates(&key) {
-                Some(c) => c,
-                None => {
-                    let ask: Vec<Value> = presets::PRESETS
-                        .iter()
-                        .filter(|p| p.key_env.is_some() && p.id != "custom")
-                        .map(|p| json!({"provider": p.id, "label": p.label}))
-                        .collect();
-                    return Ok(json!({"ask": ask}));
-                }
-            },
-        };
-        if shut_out {
-            return Err("the credential store is shut out (CIPHER_NO_CREDENTIAL_STORE), so no key can be stored".into());
-        }
-        let mut failures = Vec::new();
-        for id in order {
-            let p = presets::preset(id).ok_or("unknown provider")?;
-            if let Some(env) = p.key_env.filter(|env| std::env::var(env).is_ok_and(|v| !v.trim().is_empty())) {
-                failures.push(format!("{}: {env} is set and takes precedence over a pasted key; unset it first", p.label));
-                continue;
-            }
-            let before = keys::get(p.id, None).map(|(k, _)| zeroize::Zeroizing::new(k));
-            keys::set(p.id, &key)?;
-            let tried = (|| {
-                let available = cipher_model::list_models(&Choice::parse(p.id)?).unwrap_or_default();
-                let mut model = cipher_model::pick_model(p.id, &available);
-                let mut choice = Choice::parse(&format!("{}:{model}", p.id))?;
-                let health = match cipher_model::health_check(&choice) {
-                    Ok(h) => h,
-                    // A retired model whose successor the provider names: take the successor.
-                    Err(e) => match cipher_model::successor(&e) {
-                        Some(next) => {
-                            model = next;
-                            choice = Choice::parse(&format!("{}:{model}", p.id))?;
-                            cipher_model::health_check(&choice)?
-                        }
-                        None => return Err(e),
-                    },
-                };
-                Ok::<_, String>(json!({"provider": p.id, "label": p.label, "model": model, "spec": choice.spec(),
-                    "millis": health.millis as u64, "models": available}))
-            })();
-            match tried {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    let _ = match &before {
-                        Some(old) => keys::set(p.id, old),
-                        None => keys::remove(p.id).map(|_| ()),
-                    };
-                    failures.push(format!("{}: {e}", p.label));
-                }
-            }
-        }
-        Err(failures.join("\n"))
-    })
+    let outcome = tauri::async_runtime::spawn_blocking(move || cipher_model::connect_any_key(&key, provider.as_deref()))
     .await
     .map_err(|e| e.to_string())?;
     if let Ok(v) = &outcome {
@@ -1076,25 +1014,42 @@ fn build_menu<M: Manager<Wry>>(app: &M) -> tauri::Result<()> {
     let mut items = Vec::new();
     let current = app.state::<AppState>().engine.lock().unwrap().as_ref().map(|e| e.model.clone());
     let picks = app.state::<AppState>().prefs.lock().unwrap().picks.clone();
+    // Local servers are asked at once: a closed port on Windows waits out its timeout.
+    let running: std::collections::HashMap<&str, bool> = std::thread::scope(|s| {
+        let probes: Vec<_> = presets::PRESETS
+            .iter()
+            .filter(|p| p.group == Group::Local)
+            .map(|p| s.spawn(move || (p.id, if p.id == "ollama" { ollama_running() } else { local_server_up(p.base) })))
+            .collect();
+        probes.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
     let mut last_group = None;
+    let mut listed = 0;
     for p in presets::PRESETS.iter().filter(|p| p.group != Group::Demo) {
+        let checked = current.as_deref().map(provider_of) == Some(p.id);
+        // Only what can be used now: a key stored, a local server answering. The rest is one
+        // "Add a model…" away, not a column of greyed-out names.
+        let available = match p.group {
+            Group::Local => running.get(p.id).copied().unwrap_or(false),
+            _ => has_key(p) && (p.id != "custom" || picks.get("custom").is_some_and(|k| k.base.is_some())),
+        };
+        if !available && !checked {
+            continue;
+        }
         if last_group.is_some() && last_group != Some(p.group) {
             model = model.separator();
         }
         last_group = Some(p.group);
-        // A custom endpoint is usable once it has an address and a key.
-        let available = has_key(p) && (p.id != "custom" || picks.get("custom").is_some_and(|k| k.base.is_some()));
-        let text = match (available, p.group) {
-            (false, _) => format!("{}  (add a key under API keys)", p.label),
-            (true, Group::Local) => format!("{}  — on this device", p.label),
-            _ => p.label.to_string(),
-        };
-        let checked = current.as_deref().map(provider_of) == Some(p.id);
+        listed += 1;
+        let text = if p.group == Group::Local { format!("{}  — on this device", p.label) } else { p.label.to_string() };
         let item = CheckMenuItemBuilder::with_id(format!("model:{}", p.id), text).checked(checked).enabled(available).build(app)?;
         model = model.item(&item);
         items.push((p.id.to_string(), item));
     }
-    let model = model.build()?;
+    if listed > 0 {
+        model = model.separator();
+    }
+    let model = model.item(&MenuItemBuilder::with_id("add-model", "Add a model — paste any API key…").build(app)?).build()?;
     *app.state::<AppState>().model_items.lock().unwrap() = items;
 
     let view = SubmenuBuilder::new(app, "View")
@@ -1124,6 +1079,17 @@ fn on_menu(app: &AppHandle, id: &str) {
         "reveal" => {
             if let Some(engine) = state.engine.lock().unwrap().as_ref() {
                 let _ = Command::new("explorer").arg(&engine.project).spawn();
+            }
+        }
+        // Straight to the paste box: the console's Settings when a project is open, else Home.
+        "add-model" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let open = state.engine.lock().unwrap().is_some();
+                let _ = window.eval(if open {
+                    "location.hash = '#/settings'; setTimeout(() => document.querySelector('.paste-key input')?.focus(), 700);"
+                } else {
+                    "document.querySelector('.tab[data-tab=\"home\"]')?.click(); document.getElementById('model-change')?.click(); setTimeout(() => document.getElementById('paste-key')?.focus(), 200);"
+                });
             }
         }
         "close" => {

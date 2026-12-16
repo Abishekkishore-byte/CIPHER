@@ -581,7 +581,7 @@
     search.addEventListener("input", () => { S.search = search.value; renderSessions(); });
     side.append(
       h("div", { class: "side-top" }, h("img", { class: "mark brand-wordmark", src: "/ui/brand.svg", alt: "CIPHER-H" }),
-        h("div", { class: "side-title" }, h("b", {}, "WORKSPACE"), h("span", { title: S.project.workspace }, projectName())),
+        h("div", { class: "side-title" }, h("span", { title: S.project.workspace }, projectName())),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Hide the sidebar", title: "Hide the sidebar", onclick: toggleSidebar }, icon("sidebar"))),
       h("button", { type: "button", class: "new-session", onclick: newSession }, icon("plus"), "New session"),
       h("label", { class: "side-search" }, icon("search"), search, h("kbd", { title: "Search everything" }, "Ctrl K")),
@@ -617,10 +617,14 @@
     if (!foot) return;
     clear(foot);
     const active = S.apps && S.apps.servers ? S.apps.servers.filter((a) => a.active).length : 0;
-    for (const [view, ic, label] of [["apps", "plug", "Connected apps"], ["protection", "shield", "Protection"], ["audit", "receipt", "Audit trails"], ["playground", "flask", "Privacy playground"], ["settings", "sliders", "Settings"]]) {
-      foot.append(h("button", { type: "button", class: "nav-item", "aria-current": S.view === view ? "page" : null, onclick: () => go(view) }, icon(ic), label,
-        view === "apps" && active ? h("span", { class: "count" }, `${active} on`) : null));
-    }
+    const item = ([view, ic, label]) => h("button", { type: "button", class: "nav-item", "aria-current": S.view === view ? "page" : null, onclick: () => go(view) }, icon(ic), label,
+      view === "apps" && active ? h("span", { class: "count" }, `${active} on`) : null);
+    // Two links for everyday use; the privacy tools fold into one group, open when one is in view.
+    const privacy = [["protection", "shield", "Protection"], ["audit", "receipt", "Audit trails"], ["playground", "flask", "Privacy playground"]];
+    const inPrivacy = privacy.some(([v]) => v === S.view);
+    foot.append(item(["apps", "plug", "Connected apps"]), item(["settings", "sliders", "Settings"]),
+      h("details", { class: "nav-group", open: inPrivacy ? true : null },
+        h("summary", { class: "nav-item" }, icon("lock"), "Privacy", h("span", { class: "count" }, "3")), privacy.map(item)));
     foot.append(h("div", { class: "side-meta" },
       h("span", { class: "mdot" + (modelLocal() ? " local" : ""), title: modelLocal() ? "Runs on this device" : "A cloud model: it is handed references only" }),
       h("button", { type: "button", class: "model grow", title: "Change the model", onclick: () => go("settings") }, modelName()),
@@ -1542,6 +1546,50 @@
     }
     return r;
   }
+  /** The other models that are ready now, as one-click buttons: checked, then switched to. */
+  function quickSwitch(providers) {
+    const now = String((S.models && S.models.current) || "").split(/[:/]/)[0];
+    const ready = providers.filter((p) => p.id !== now && p.id !== "custom" && p.id !== "demo" && p.allowed !== false && p.key !== "missing" && p.running !== false);
+    if (!ready.length) return null;
+    return h("div", { class: "quick" }, h("span", { class: "muted small" }, "Switch to"),
+      ready.map((p) => h("button", { type: "button", class: "chip-btn", onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = `Checking ${p.label}…`;
+        const r = await testModel(`${p.id}:${p.default_model}`);
+        if (!r.connected) { toast(`${p.label} did not answer: ${r.error || ""}`, true); renderMain(); return; }
+        if (r.replaced) toast(r.replaced);
+        await switchModel(r.spec);
+      } }, p.label)));
+  }
+
+  /** Paste any API key: the engine recognises the provider, picks a model and checks it. */
+  function pasteKey() {
+    const input = h("input", { class: "input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "Paste any API key to connect another model" });
+    const status = h("p", { class: "muted small" });
+    const choose = h("div", { class: "quick", hidden: true });
+    const go = async (provider) => {
+      const key = input.value.trim();
+      if (!key) { status.textContent = "Paste a key first."; return; }
+      status.textContent = provider ? "Trying that provider…" : "Recognising the key, finding a model, checking it answers…";
+      choose.hidden = true;
+      const r = await attempt(() => api("POST", "/models/connect", provider ? { key, provider } : { key }));
+      if (!r) { status.textContent = ""; return; }
+      if (r.ask) {
+        status.textContent = "Which provider is this key from?";
+        clear(choose).append(...r.ask.map((a) => h("button", { type: "button", class: "chip-btn", onclick: () => go(a.provider) }, a.label)));
+        choose.hidden = false;
+        return;
+      }
+      if (r.error) { status.textContent = `Not connected. ${r.error}`; return; }
+      input.value = "";
+      status.textContent = "";
+      toast(`Connected ${r.label} · ${r.model} (${r.millis} ms)`);
+      await loadModels();
+      await switchModel(r.spec);
+    };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    return h("div", { class: "paste-key" }, h("div", { class: "row" }, h("span", { class: "grow" }, input), h("button", { type: "button", class: "btn primary", onclick: () => go() }, "Connect")), choose, status);
+  }
+
   function settingsPage() {
     if (!S.models) loadModels().then(() => { if (S.view === "settings") renderMain(); });
     const M = S.models;
@@ -1642,7 +1690,13 @@
         h("div", { class: "box" }, h("div", { class: "box-head" }, icon("cpu"), "Model"),
           h("div", { class: "box-body" },
             !M ? h("div", { class: "muted" }, "Loading…") : !M.switchable ? h("div", { class: "notice" }, "This engine was started with a fixed model.") : [
-              h("div", { class: "row" }, h("span", { class: "muted" }, "Now"), h("b", {}, modelName()), h("span", { class: "pill " + (M.local ? "ok" : "accent") }, M.local ? "on this device" : "references only")),
+              // 1. What is in use. 2. The other ready models, one click each. 3. Any key, pasted.
+              // Everything else — provider lists, model names, addresses — waits under Advanced.
+              h("div", { class: "now-model" }, h("span", { class: "mdot" + (M.local ? " local" : "") }), h("b", {}, modelName()),
+                h("span", { class: "pill" }, M.local ? "on this device" : "references only")),
+              quickSwitch(providers),
+              pasteKey(),
+              h("details", { class: "advanced" }, h("summary", {}, "Advanced — choose a provider and model by hand"),
               h("label", { class: "field" }, "Provider", pick), note, nameRow, baseRow, keyBox,
               S.modelTest ? (S.modelTest.connected
                 ? h("div", { class: "notice ok", role: "status" }, h("b", {}, "Connected. "), `${S.modelTest.replaced ? S.modelTest.replaced + " " : ""}${S.modelTest.model} answered in ${S.modelTest.millis} ms.`)
@@ -1669,8 +1723,8 @@
                   e.target.disabled = true; e.target.textContent = "Checking…";
                   S.modelTest = await testModel(`${p.id}:${name.value.trim() || p.default_model}`, baseRow.hidden ? undefined : base.value.trim());
                   renderMain();
-                } }, "Test connection")),
-              h("p", { class: "muted small" }, "Applies to the next message. A cloud model is only ever handed references; free tiers often keep what they are sent, which is why CIPHER sends them nothing real.")])),
+                } }, "Test connection"))),
+              h("p", { class: "muted small" }, "A cloud model is only ever handed references, never your secrets.")])),
         h("div", { class: "stack" },
           h("div", { class: "box" }, h("div", { class: "box-head" }, icon("shield"), "Permissions"), h("div", { class: "box-body" },
             h("label", { class: "field" }, "Permission mode", modeSel), h("p", { class: "muted small" }, modeOf(S.mode).note),

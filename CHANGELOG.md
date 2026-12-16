@@ -3,6 +3,29 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.6.6 — 16 December 2026
+
+**Simpler to use**
+- **Settings → Model** is three things: the model in use, one-click buttons for the other models
+  that are ready (each checked before switching), and one box: paste any API key and CIPHER
+  recognises the provider, picks a model and connects it. Provider lists, model names and
+  addresses are under *Advanced*.
+- **The Model menu** lists only models you can switch to now, then *Add a model — paste any API
+  key…*, instead of every provider greyed out.
+- **The console sidebar** is Connected apps, Settings and one *Privacy* group (Protection, Audit
+  trails, Privacy playground).
+- The paste-any-key pathway lives in one place (`cipher_model::connect_any_key`), shared by the
+  app and the console (`POST /models/connect`).
+
+**Fixed**
+- The CIPHER-H logo was missing in the console: the engine did not serve `/ui/brand.svg`.
+- The download page offers only files this site hosts: the latest-release endpoint asks GitHub
+  with the server-side token and returns no private download links.
+
+**macOS**
+- The universal macOS app (Apple silicon and Intel) now builds on GitHub's Mac runners, engine
+  tests included, and is attached to the release as a `.dmg`. Not yet tried on a Mac by hand.
+
 ## 0.6.5 — 15 December 2026
 
 **Default-browser MCP**
