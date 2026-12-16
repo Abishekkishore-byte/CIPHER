@@ -1,0 +1,63 @@
+# The macOS app: a universal build (Apple silicon and Intel) on GitHub's Mac runners, because a
+# Mac app cannot be built on Windows. Runs for every release tag, or by hand from the Actions tab.
+# The result is unsigned: macOS asks once — right-click the app, choose Open.
+name: macOS app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build the engine for both architectures
+        run: |
+          cargo build --release -p cipher-cli --target aarch64-apple-darwin
+          cargo build --release -p cipher-cli --target x86_64-apple-darwin
+          mkdir -p crates/desktop/binaries
+          lipo -create -output crates/desktop/binaries/cipher-universal-apple-darwin \
+            target/aarch64-apple-darwin/release/cipher target/x86_64-apple-darwin/release/cipher
+          ./target/aarch64-apple-darwin/release/cipher --version
+
+      - name: Test the engine on macOS
+        run: cargo test --release -p cipher-core -p cipher-model -p cipher-tools
+
+      - name: Build CIPHER.app and the disk image
+        working-directory: crates/desktop
+        run: cargo tauri build --target universal-apple-darwin
+
+      - name: Collect
+        id: out
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          DMG=$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          cp "$DMG" "CIPHER_${VERSION}_universal.dmg"
+          shasum -a 256 "CIPHER_${VERSION}_universal.dmg" > "CIPHER_${VERSION}_universal.dmg.sha256"
+          echo "file=CIPHER_${VERSION}_universal.dmg" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CIPHER-macOS
+          path: CIPHER_*_universal.dmg*
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" CIPHER_*_universal.dmg CIPHER_*_universal.dmg.sha256 --clobber
