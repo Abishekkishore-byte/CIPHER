@@ -114,7 +114,7 @@ Statuses: VERIFIED · PARTIAL · NOT IMPLEMENTED · BROKEN · BLOCKED · UNSAFE.
 | Windows installer (NSIS) | VERIFIED | `package.ps1` | `e2e/package.ps1` 12/12; installed 0.6.6 over 0.6.5 | — | — |
 | Portable zip | VERIFIED | `dist/cipher-0.6.6-windows-x86_64.zip` | `package.ps1` | — | — |
 | Upgrade keeps keys and settings | VERIFIED | 0.6.5 → 0.6.6 on this PC: keys and recent projects kept | Manual | — | — |
-| In-app update check / download / signature / restart | **IMPLEMENTED (0.7.0)**, see the updater test | Another author's `tauri-plugin-updater` change was never wired up | Inspection | Needs a signing key pair and a hosted `latest.json` | Phase I. The signing key is the owner's to create |
+| In-app update check / download / signature / restart | **VERIFIED live except the reopen (0.7.0)** | Another author's `tauri-plugin-updater` change was never wired up | Inspection | Needs a signing key pair and a hosted `latest.json` | Phase I. The signing key is the owner's to create |
 | macOS app | PARTIAL | Universal `.dmg` built in CI | CI build plus engine tests | Never opened on a real Mac | BLOCKED on hardware |
 
 ## Not present at all (Phase 2 new work)
@@ -126,3 +126,20 @@ Statuses: VERIFIED · PARTIAL · NOT IMPLEMENTED · BROKEN · BLOCKED · UNSAFE.
 - Project memory and index
 - Unified cross-project search
 - Adaptive panels and saved layouts
+
+## Updater, live test (16 Dec 2026, `e2e/updater.ps1`, 8/9)
+
+The installed 0.7.0 read `https://cipher-agent-drab.vercel.app/updates/latest.json`, downloaded the
+installer from the site, verified its signature against the built-in public key and installed it:
+
+- PASS — the app file was replaced.
+- PASS — no reinstall loop.
+- PASS — the version is correct.
+- PASS — `desktop.json` is byte-identical.
+- PASS — the stored keys are unchanged.
+
+**Not verified:** reopening by itself afterwards. The updater passes `/P /UPDATE /R` to the
+installer, but CIPHER did not come back. The test ran with the screen locked, and the installer
+relaunches through the signed-in user's Explorer session; that is the likely cause. It needs a
+check with someone at the screen. Until then, if CIPHER-H does not reopen after an update, open it
+from the Start menu: the new version is installed.
