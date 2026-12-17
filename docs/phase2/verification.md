@@ -145,3 +145,16 @@ installer never reached its reopen step. With the file free, the installer finis
 CIPHER-H by itself (verified by pressing Retry). 0.8.1 stops the engine's whole process tree,
 blocks new engines while updating, and waits until the file is free. The live re-test is in the
 0.8.1 notes.
+
+### Updater, 0.8.2 (17 Dec 2026)
+
+0.8.1's fix was not enough. A process trace at 0.2 s showed engines this window had not
+registered, and an orphan from an earlier run, still holding cipher.exe when the installer
+started.
+
+0.8.2 stops every process whose executable is this install's cipher.exe, matched by exact path,
+and installs only once none is left.
+
+Live test with an orphan engine deliberately running: the installed 0.8.2 read the live feed,
+stopped the orphan, downloaded and verified the installer, and installed it. It reopened by
+itself in 21 s, with no installer left waiting.

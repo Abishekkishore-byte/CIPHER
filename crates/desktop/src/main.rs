@@ -565,16 +565,21 @@ async fn check_for_update(app: AppHandle, asked: bool) {
         }
     };
     if let Ok(exe) = engine_exe() {
-        let free = || std::fs::OpenOptions::new().append(true).open(&exe).is_ok();
+        // Every engine running from this install holds cipher.exe: the one this window started,
+        // ones it started earlier, and any a previous run left behind. Matched by exact path, so
+        // nothing else on the machine is touched.
+        let mut left = engines_running(&exe);
         for _ in 0..30 {
-            if free() {
+            if left == 0 {
                 break;
             }
+            stop_engines(&exe);
             tokio_sleep(std::time::Duration::from_millis(500)).await;
+            left = engines_running(&exe);
         }
-        if !free() {
+        if left > 0 {
             state.updating.store(false, Ordering::SeqCst);
-            return say("CIPHER-H update", format!("{} is still in use by another program, so the update was not installed. Close any CIPHER window or terminal using it, then choose Help → Check for Updates.", exe.display()), MessageLevel::Warning).await;
+            return say("CIPHER-H update", format!("{} is still in use ({left} process(es) could not be stopped), so the update was not installed. Close any terminal running CIPHER, then choose Help → Check for Updates.", exe.display()), MessageLevel::Warning).await;
         }
     }
     match update.install(bytes) {
@@ -584,6 +589,37 @@ async fn check_for_update(app: AppHandle, asked: bool) {
             say("CIPHER-H update", format!("The update was not installed: {e}\n\nNothing was changed. You can try again from Help → Check for Updates."), MessageLevel::Error).await
         }
     }
+}
+
+/// How many processes are running this exact cipher.exe.
+fn engines_running(exe: &Path) -> usize {
+    #[cfg(windows)]
+    {
+        let path = exe.display().to_string().replace('\'', "''");
+        let script = format!("@(Get-CimInstance Win32_Process -Filter \"Name='cipher.exe'\" | Where-Object {{ $_.ExecutablePath -eq '{path}' }}).Count");
+        return hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]))
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+            .unwrap_or(0);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        0
+    }
+}
+
+/// Stop every process running this exact cipher.exe, with whatever each of them started.
+fn stop_engines(exe: &Path) {
+    #[cfg(windows)]
+    {
+        let path = exe.display().to_string().replace('\'', "''");
+        let script = format!("Get-CimInstance Win32_Process -Filter \"Name='cipher.exe'\" | Where-Object {{ $_.ExecutablePath -eq '{path}' }} | ForEach-Object {{ taskkill /F /T /PID $_.ProcessId | Out-Null }}");
+        let _ = hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script])).output();
+    }
+    #[cfg(not(windows))]
+    let _ = exe;
 }
 
 fn stop_engine(state: &AppState) {

@@ -3,6 +3,18 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.8.2 — 17 December 2026
+
+**Fixed: updates finish and reopen CIPHER-H, for real this time**
+- 0.8.1 stopped only the engine its window knew about. A second engine, or one left behind by an
+  earlier run, could still hold cipher.exe, so the installer still stopped at "cannot write
+  cipher.exe".
+- Before installing, CIPHER-H now stops every process running its own cipher.exe, matched by
+  exact path so nothing else is touched, and installs only once none is left. If one cannot be
+  stopped, it says so and installs nothing.
+- Updating to this version still uses the old updater. If the installer stops on that message,
+  press Retry and it finishes.
+
 ## 0.8.1 — 17 December 2026
 
 **Fixed: updates now finish and reopen CIPHER-H**
