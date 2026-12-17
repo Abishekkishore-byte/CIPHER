@@ -35,6 +35,7 @@ pub mod trail;
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use cipher_core::agent::SessionInfo;
 use cipher_core::model::Message;
 use cipher_core::vault::{Entry, Vault};
 use cipher_core::EntityRef;
@@ -282,6 +283,72 @@ struct Contents {
     /// like everything else here; absent in older files.
     #[serde(default)]
     checkpoints: cipher_core::checkpoint::Journal,
+    /// Kind, name and filing for History. Absent in older files: a lab session, unnamed.
+    #[serde(default)]
+    info: SessionInfo,
+}
+
+/// One row of History: everything needed to list, filter and search a session without
+/// unsealing it. Kept in `index.sealed`, encrypted with the same key as the sessions, because
+/// titles and the searchable text are conversation (as the model saw it: references, never
+/// values). The session files stay the truth; the index is rebuilt from them when stale.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub created: u64,
+    pub updated: u64,
+    pub messages: usize,
+    pub model: String,
+    pub info: SessionInfo,
+    /// The first thing the owner asked.
+    pub first: String,
+    /// The owner's messages and the replies, for search. Capped at [`SEARCH_TEXT`] bytes.
+    pub text: String,
+}
+
+/// How much of a session's text the index keeps for search.
+pub const SEARCH_TEXT: usize = 16 * 1024;
+const INDEX_FILE: &str = "index.sealed";
+const INDEX_AAD: &[u8] = b"cipher-history-index-v1";
+
+#[derive(Serialize, Deserialize)]
+struct SealedIndex {
+    nonce: String,
+    ciphertext: String,
+}
+
+fn history_entry(header: &Header, messages: &[Message], info: &SessionInfo) -> HistoryEntry {
+    let mut first = String::new();
+    let mut text = String::new();
+    for m in messages {
+        let piece = match m {
+            Message::User { content, .. } => {
+                let words = cipher_core::agent::owner_words(content);
+                if first.is_empty() {
+                    first = words.chars().take(200).collect();
+                }
+                words
+            }
+            Message::Assistant { content, .. } => content.as_str(),
+            Message::Tool { .. } => continue,
+        };
+        if text.len() < SEARCH_TEXT {
+            let room = SEARCH_TEXT - text.len();
+            let cut = piece.char_indices().map(|(i, _)| i).take_while(|&i| i <= room).last().unwrap_or(0);
+            text.push_str(if piece.len() <= room { piece } else { &piece[..cut] });
+            text.push('\n');
+        }
+    }
+    HistoryEntry {
+        id: header.id.clone(),
+        created: header.created,
+        updated: header.updated,
+        messages: header.messages,
+        model: header.model.clone(),
+        info: info.clone(),
+        first,
+        text,
+    }
 }
 
 /// A session read back from disk.
@@ -295,6 +362,7 @@ pub struct Loaded {
     pub passports: Vec<cipher_core::rights::Passport>,
     /// The session's file-change journal, for undo after a resume.
     pub checkpoints: cipher_core::checkpoint::Journal,
+    pub info: SessionInfo,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -370,6 +438,8 @@ impl Store {
             session.passports.revoked_references(),
             session.passports.export(),
             session.checkpoints.clone(),
+            session.info.clone(),
+            false,
         )
     }
 
@@ -382,9 +452,10 @@ impl Store {
         messages: &[Message],
         vault: &Vault,
     ) -> Result<Header, Error> {
-        self.save_with(id, model, messages, vault, Vec::new(), Vec::new(), Default::default())
+        self.save_with(id, model, messages, vault, Vec::new(), Vec::new(), Default::default(), SessionInfo::default(), false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn save_with(
         &self,
         id: &str,
@@ -394,20 +465,26 @@ impl Store {
         revoked: Vec<EntityRef>,
         passports: Vec<cipher_core::rights::Passport>,
         checkpoints: cipher_core::checkpoint::Journal,
+        info: SessionInfo,
+        keep_updated: bool,
     ) -> Result<Header, Error> {
         let path = self.path(id)?;
         fs::create_dir_all(&self.dir).map_err(io)?;
-        let created = self.header(id).map(|h| h.created).unwrap_or_else(|_| now());
+        let previous = self.header(id).ok();
+        let created = previous.as_ref().map(|h| h.created).unwrap_or_else(now);
+        // Renaming or pinning is not activity: History keeps its place.
+        let updated = previous.as_ref().filter(|_| keep_updated).map(|h| h.updated).unwrap_or_else(now);
         let header = Header {
             format: FORMAT,
             id: id.to_string(),
             created,
-            updated: now(),
+            updated,
             messages: messages.len(),
             model: model.to_string(),
         };
+        let entry = history_entry(&header, messages, &info);
 
-        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked, passports, checkpoints };
+        let contents = Contents { messages: messages.to_vec(), vault: vault.export(), revoked, passports, checkpoints, info };
         let plaintext = Zeroizing::new(serde_json::to_vec(&contents).map_err(io)?);
         drop(contents);
 
@@ -430,7 +507,91 @@ impl Store {
             file.sync_all().map_err(io)?;
         }
         fs::rename(&tmp, &path).map_err(io)?;
+        // The index follows; if it cannot be written, History rebuilds it from the files.
+        let mut index = self.read_index();
+        index.retain(|e| e.id != id);
+        index.push(entry);
+        let _ = self.write_index(&index);
         Ok(header)
+    }
+
+    fn read_index(&self) -> Vec<HistoryEntry> {
+        let read = || -> Result<Vec<HistoryEntry>, Error> {
+            let bytes = fs::read(self.dir.join(INDEX_FILE)).map_err(io)?;
+            let sealed: SealedIndex = serde_json::from_slice(&bytes).map_err(|e| Error::Format(e.to_string()))?;
+            let nonce = unhex(&sealed.nonce)?;
+            if nonce.len() != 24 {
+                return Err(Error::Unsealed);
+            }
+            let plaintext = Zeroizing::new(
+                self.cipher()?
+                    .decrypt(XNonce::from_slice(&nonce), Payload { msg: &unhex(&sealed.ciphertext)?, aad: INDEX_AAD })
+                    .map_err(|_| Error::Unsealed)?,
+            );
+            serde_json::from_slice(&plaintext).map_err(|e| Error::Format(e.to_string()))
+        };
+        read().unwrap_or_default()
+    }
+
+    fn write_index(&self, entries: &[HistoryEntry]) -> Result<(), Error> {
+        let plaintext = Zeroizing::new(serde_json::to_vec(entries).map_err(io)?);
+        let mut nonce = [0u8; 24];
+        getrandom::getrandom(&mut nonce).map_err(io)?;
+        let ciphertext = self
+            .cipher()?
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plaintext, aad: INDEX_AAD })
+            .map_err(|_| Error::Io("encryption failed".into()))?;
+        let bytes = serde_json::to_vec(&SealedIndex { nonce: hex(&nonce), ciphertext: hex(&ciphertext) }).map_err(io)?;
+        let path = self.dir.join(INDEX_FILE);
+        let tmp = path.with_extension("sealed.tmp");
+        fs::write(&tmp, bytes).map_err(io)?;
+        fs::rename(&tmp, &path).map_err(io)
+    }
+
+    /// Every session that can still be opened, newest first, from the index. A session the
+    /// index does not know — or knows in an older state — is unsealed once and the index
+    /// brought up to date, so a lost or stale index costs time, never history.
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        let index: std::collections::HashMap<String, HistoryEntry> =
+            self.read_index().into_iter().map(|e| (e.id.clone(), e)).collect();
+        let mut changed = false;
+        let mut out: Vec<HistoryEntry> = self
+            .list()
+            .into_iter()
+            .filter(|h| !self.is_expired(h))
+            .filter_map(|h| match index.get(&h.id) {
+                Some(e) if e.updated == h.updated && e.messages == h.messages => Some(e.clone()),
+                _ => {
+                    changed = true;
+                    self.load(&h.id).ok().map(|l| history_entry(&l.header, &l.messages, &l.info))
+                }
+            })
+            .collect();
+        if changed || out.len() != index.len() {
+            let _ = self.write_index(&out);
+        }
+        out.sort_by(|a, b| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
+        out
+    }
+
+    /// Change how a saved session is filed (name, pin, archive) without touching its contents
+    /// or its place in History.
+    pub fn set_info(&self, id: &str, change: impl FnOnce(&mut SessionInfo)) -> Result<SessionInfo, Error> {
+        let mut loaded = self.load(id)?;
+        change(&mut loaded.info);
+        let info = loaded.info.clone();
+        self.save_with(
+            id,
+            &loaded.header.model,
+            &loaded.messages,
+            &loaded.vault,
+            loaded.revoked,
+            loaded.passports,
+            loaded.checkpoints,
+            loaded.info,
+            true,
+        )?;
+        Ok(info)
     }
 
     fn read(&self, id: &str) -> Result<Sealed, Error> {
@@ -481,6 +642,7 @@ impl Store {
             revoked: contents.revoked,
             passports: contents.passports,
             checkpoints: contents.checkpoints,
+            info: contents.info,
         })
     }
 
@@ -523,7 +685,16 @@ impl Store {
             file.write_all(&vec![0u8; len]).map_err(io)?;
             file.sync_all().map_err(io)?;
         }
-        fs::remove_file(&path).map_err(io)
+        fs::remove_file(&path).map_err(io)?;
+        // A keyless store cannot rewrite the index; History drops ids with no file anyway.
+        if self.key.is_some() {
+            let mut index = self.read_index();
+            if index.iter().any(|e| e.id == id) {
+                index.retain(|e| e.id != id);
+                let _ = self.write_index(&index);
+            }
+        }
+        Ok(())
     }
 
     /// Remove every session past the retention window. Returns the ids removed.
@@ -542,6 +713,78 @@ mod tests {
     use cipher_core::context_ir::EntityKind;
 
     const SECRET: &str = "sk-live-4f8a2bd91c7e5506";
+
+    #[test]
+    fn history_lists_sessions_with_their_filing_and_never_writes_conversation_in_the_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), [7; 32]);
+        let (messages, vault) = session();
+        s.save("a", "gemini:x", &messages, &vault).unwrap();
+        let mut chat = cipher_core::agent::Session::new();
+        chat.info.kind = "chat".into();
+        chat.messages.push(Message::user("plan the quarterly launch"));
+        chat.messages.push(Message::assistant("Here is a plan: CREDENTIAL_01 stays out of it."));
+        s.save_session("b", "gemini:x", &chat).unwrap();
+
+        let h = s.history();
+        assert_eq!(h.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().len(), 2);
+        let b = h.iter().find(|e| e.id == "b").unwrap();
+        assert_eq!(b.info.kind, "chat");
+        assert_eq!(b.first, "plan the quarterly launch");
+        assert!(b.text.contains("Here is a plan"), "replies are searchable");
+        // Nothing of the conversation is readable on disk, index included.
+        for entry in fs::read_dir(dir.path().join("sessions")).unwrap() {
+            let raw = fs::read_to_string(entry.unwrap().path()).unwrap();
+            assert!(!raw.contains("quarterly") && !raw.contains("timeout") && !raw.contains(SECRET), "conversation text in the clear");
+        }
+    }
+
+    #[test]
+    fn a_lost_or_stale_index_is_rebuilt_from_the_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), [7; 32]);
+        let (messages, vault) = session();
+        s.save("a", "m", &messages, &vault).unwrap();
+        s.save("b", "m", &messages, &vault).unwrap();
+        fs::remove_file(dir.path().join("sessions").join(INDEX_FILE)).unwrap();
+        assert_eq!(s.history().len(), 2, "a lost index costs time, never history");
+        // Garbage in place of the index: same.
+        fs::write(dir.path().join("sessions").join(INDEX_FILE), b"not an index").unwrap();
+        assert_eq!(s.history().len(), 2);
+        // A file written before History existed (no info) reads as an unnamed lab session.
+        assert_eq!(s.history()[0].info.kind, "");
+        assert_eq!(s.history()[0].info.title, None);
+    }
+
+    #[test]
+    fn renaming_and_pinning_keep_the_contents_and_the_place_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), [7; 32]);
+        let (messages, vault) = session();
+        s.save("a", "m", &messages, &vault).unwrap();
+        let before = s.header("a").unwrap().updated;
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        s.set_info("a", |i| { i.title = Some("Timeout fix".into()); i.pinned = true; }).unwrap();
+        let loaded = s.load("a").unwrap();
+        assert_eq!(loaded.info.title.as_deref(), Some("Timeout fix"));
+        assert!(loaded.info.pinned);
+        assert_eq!(loaded.messages, messages, "the conversation is untouched");
+        assert_eq!(loaded.vault.export().len(), vault.export().len(), "the vault is untouched");
+        assert_eq!(cipher_core::output::rehydrate("CREDENTIAL_01", &loaded.vault), SECRET);
+        assert_eq!(s.header("a").unwrap().updated, before, "filing is not activity");
+        assert_eq!(s.history()[0].info.title.as_deref(), Some("Timeout fix"));
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), [7; 32]);
+        let (messages, vault) = session();
+        s.save("a", "m", &messages, &vault).unwrap();
+        s.save("b", "m", &messages, &vault).unwrap();
+        s.remove("a").unwrap();
+        assert_eq!(s.history().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec!["b".to_string()]);
+    }
 
     fn store(dir: &Path, key: [u8; 32]) -> Store {
         Store::new(dir.join("sessions"), Key::from_bytes(key), 7)
@@ -653,7 +896,7 @@ mod tests {
         sealed.header.created = sealed.header.updated;
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).unwrap();
-        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new(), passports: Vec::new(), checkpoints: Default::default() }).unwrap();
+        let plaintext = serde_json::to_vec(&Contents { messages, vault: vault.export(), revoked: Vec::new(), passports: Vec::new(), checkpoints: Default::default(), info: Default::default() }).unwrap();
         let ct = s
             .cipher()
             .unwrap()

@@ -1,7 +1,19 @@
 # CIPHER-H Phase 3 — Chat · Lab · Agent Studio · History
 
-Status on 16 December 2026: **not started beyond the foundations below.** Nothing here is claimed
-as built until a slice ships with its tests.
+Status on 17 December 2026 (0.8.0):
+
+| Slice | Status | Evidence |
+|---|---|---|
+| History store and page | **Done** | `store` tests (sealed index, rebuild, filing); `console.mjs` History checks |
+| Chat as its own space | **Done**, except streaming and typeset maths | `core/tests/chat.rs`; `cli_api.py` chat checks; `console.mjs` Chat checks |
+| Agent Studio | **Done**, except agent memory | `core::studio` tests; `cli_api.py` (16 agent checks); `console.mjs` (12 Studio checks) |
+| Lab additions | Not started | — |
+| Teams | Not started (Crew remains) | — |
+| Intelligence layer | Not started | — |
+| Memory manager | Not started | — |
+| Performance | Not started | — |
+
+Nothing below is claimed as built until a slice ships with its tests.
 
 ## What already exists to build on
 

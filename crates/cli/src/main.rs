@@ -1465,6 +1465,7 @@ fn resume(
         eprintln!("  the saved rights passports could not be restored ({e}); values carry none");
     }
     session.checkpoints = loaded.checkpoints;
+    session.info = loaded.info;
     // Continue the same trail, so the saved audit is the whole history of the session.
     let trail = project_dir.join("audit").join(format!("{id}.jsonl"));
     if trail.exists() {
@@ -1518,6 +1519,8 @@ fn serve(options: &Options, settings: &Settings, workspace: &Workspace) {
         files: Some(workspace.clone()),
         models: Some(Box::new(ConsoleModels { privacy: settings.privacy })),
         apps: Some(Box::new(ConsoleApps { active: mcp_servers_in(&registry_names) })),
+        // The owner's agents live in their profile, never in a project.
+        agents: cipher_store::Key::default_dir().map(|d| d.join("agents")),
     };
     let running = cipher_api::start(options.port.unwrap_or(4717), tokens.clone(), harness)
         .unwrap_or_else(|e| fail(format!("could not listen: {e}")));
@@ -1783,6 +1786,8 @@ fn ui(options: &Options, settings: &Settings, workspace: &Workspace) {
         files: Some(workspace.clone()),
         models: Some(Box::new(ConsoleModels { privacy: settings.privacy })),
         apps: Some(Box::new(ConsoleApps { active: mcp_servers_in(&registry_names) })),
+        // The owner's agents live in their profile, never in a project.
+        agents: cipher_store::Key::default_dir().map(|d| d.join("agents")),
     };
     let tokens = cipher_api::Tokens { operator: cipher_api::new_token(), viewer: cipher_api::new_token() };
     let running = cipher_api::start(console_port(options.port), tokens, harness)

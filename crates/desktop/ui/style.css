@@ -73,7 +73,7 @@ main { padding-bottom: 60px; }
 .paste input { flex: 1; min-width: 0; border: 0; background: none; padding: 10px 12px; font: 14px var(--mono); outline: none; }
 .paste .btn { border-radius: 10px; padding: 9px 20px; }
 .status { min-height: 22px; margin: 14px 0 0; font: 13px var(--mono); color: var(--muted); display: flex; justify-content: center; align-items: center; gap: 8px; }
-.status.busy::before { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--line); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; }
+.status.busy::before { content: ""; margin: 9.5px; width: 1px; height: 1px; border: 0; border-radius: 50%; background: transparent; flex: none; animation: orbit-turn 2.4s linear infinite, orbit-glow 1.2s ease-in-out infinite; }
 .status.bad { color: var(--fg); text-align: left; display: block; padding: 10px 12px; border-left: 3px solid var(--fg); background: var(--hover); border-radius: 0 8px 8px 0; white-space: pre-wrap; }
 .status.ok { color: var(--fg); }
 .aside { margin: 18px 0 0; color: var(--muted); font-size: 13px; }
@@ -90,7 +90,7 @@ main { padding-bottom: 60px; }
   border: 1px solid var(--line); border-radius: 16px; background: var(--tint); }
 .pulse { width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1.5px solid var(--fg); }
 .pulse.ok { background: var(--fg); box-shadow: 0 0 0 0 var(--glow); animation: breathe 2.4s ease-in-out infinite; }
-.pulse.busy { border-color: var(--line); border-top-color: var(--fg); animation: spin .8s linear infinite; }
+.pulse.busy { margin: 4.5px; width: 1px; height: 1px; border: 0; border-radius: 50%; background: transparent; flex: none; animation: orbit-turn 2.4s linear infinite, orbit-glow 1.2s ease-in-out infinite; }
 .model-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .model-text b { font-size: 15px; }
 .model-pick select { appearance: none; border: 0; background: none; padding: 0 16px 0 0; font: 12.5px var(--mono); color: var(--muted); cursor: pointer; max-width: 100%;
@@ -160,7 +160,7 @@ main { padding-bottom: 60px; }
 .result.ok::before { content: "✓"; font-weight: 700; }
 .result.bad { color: var(--fg); background: var(--hover); border-left: 3px solid var(--fg); padding: 8px 10px; border-radius: 0 6px 6px 0; white-space: pre-wrap; }
 .result.bad::before { content: "✗"; font-weight: 700; }
-.result.busy::before { content: ""; width: 10px; height: 10px; margin-top: 4px; border: 1.5px solid var(--line); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+.result.busy::before { content: ""; margin: 12.5px 9.5px 0 5.5px; width: 1px; height: 1px; border: 0; border-radius: 50%; background: transparent; flex: none; animation: orbit-turn 2.4s linear infinite, orbit-glow 1.2s ease-in-out infinite; }
 .box { display: grid; gap: 14px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; }
 .profile-box { gap: 18px; }
 .profile-add { display: grid; gap: 12px; }
@@ -178,9 +178,20 @@ textarea { width: 100%; padding: 11px; border: 1px solid var(--line); border-rad
 /* ---- busy ---- */
 .overlay { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(4px); animation: fade .2s ease both; }
 .busy-card { display: flex; align-items: center; gap: 12px; padding: 16px 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); font-weight: 500; }
-.spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; }
+.spinner { display: inline-block; margin: 9.5px; width: 1px; height: 1px; border: 0; border-radius: 50%; background: transparent; flex: none; animation: orbit-turn 2.4s linear infinite, orbit-glow 1.2s ease-in-out infinite; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+/* The working indicator: three glowing dots in orbit. One element (or pseudo-element): a
+   transparent centre whose box-shadows draw the dots; it turns, and the glow passes round. */
+:root { --orbit: #ff4f4f; --orbit-glow: rgba(255, 64, 64, .55); }
+@keyframes orbit-turn { to { transform: rotate(360deg); } }
+@keyframes orbit-glow {
+  0%, 100% { box-shadow: 0 -6px 0 3.1px var(--orbit), 0 -6px 8px 3.5px var(--orbit-glow), 5.2px 3px 0 2.1px var(--orbit), 5.2px 3px 4px 2.4px var(--orbit-glow), -5.2px 3px 0 1.7px var(--orbit), -5.2px 3px 3px 2.0px var(--orbit-glow); }
+  33% { box-shadow: 0 -6px 0 1.7px var(--orbit), 0 -6px 3px 2.0px var(--orbit-glow), 5.2px 3px 0 3.1px var(--orbit), 5.2px 3px 8px 3.5px var(--orbit-glow), -5.2px 3px 0 2.1px var(--orbit), -5.2px 3px 4px 2.4px var(--orbit-glow); }
+  66% { box-shadow: 0 -6px 0 2.1px var(--orbit), 0 -6px 4px 2.4px var(--orbit-glow), 5.2px 3px 0 1.7px var(--orbit), 5.2px 3px 3px 2.0px var(--orbit-glow), -5.2px 3px 0 3.1px var(--orbit), -5.2px 3px 8px 3.5px var(--orbit-glow); }
+}
+@media (prefers-reduced-motion: reduce) { .spinner, .pulse.busy, .status.busy::before, .result.busy::before { animation: none !important; box-shadow: 0 -6px 0 3.1px var(--orbit), 0 -6px 8px 3.5px var(--orbit-glow), 5.2px 3px 0 3.1px var(--orbit), 5.2px 3px 8px 3.5px var(--orbit-glow), -5.2px 3px 0 3.1px var(--orbit), -5.2px 3px 8px 3.5px var(--orbit-glow) !important; } }
+
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes fade { from { opacity: 0; } }
 @keyframes breathe { 50% { box-shadow: 0 0 0 6px var(--glow); } }

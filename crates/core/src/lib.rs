@@ -41,6 +41,7 @@ pub mod render;
 pub mod rights;
 pub mod secrets;
 pub mod semantic;
+pub mod studio;
 pub mod tool;
 pub mod trust;
 pub mod vault;

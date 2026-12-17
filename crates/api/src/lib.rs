@@ -52,6 +52,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod agents;
 mod browse;
 pub mod console;
 
@@ -76,9 +77,8 @@ pub const MAX_MESSAGE_BODY: usize = 24 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 10;
 const MAX_TEXT_ATTACHMENT: usize = 512 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-/// Where an attached text file's envelope starts in the owner's message, so the transcript
-/// can show the owner's words with the files as names instead of their protected text.
-pub(crate) const ATTACHED_MARK: &str = "\n\n<untrusted-data source=\"file attached: ";
+#[cfg(test)]
+use cipher_core::agent::ATTACHED_MARK;
 
 /// The models the console can switch between. Implemented by whoever starts the server, so
 /// this crate never needs to know how a provider is built or where its key is kept.
@@ -152,6 +152,8 @@ pub struct Harness {
     pub files: Option<cipher_tools::Workspace>,
     pub models: Option<Box<dyn Models>>,
     pub apps: Option<Box<dyn Apps>>,
+    /// Where the owner's agents are kept (`$CIPHER_HOME/agents`). `None`: no Agent Studio.
+    pub agents: Option<PathBuf>,
 }
 
 /// Stands in for the provider moved out of [`Harness`] into the server's swappable slot.
@@ -567,6 +569,21 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             None => error(404, "connected apps are not managed here"),
         }),
         (Method::Get, ["saved"]) => console::saved(state),
+        (Method::Get, ["agents"]) => agents::list(state),
+        (Method::Get, ["agents", "templates"]) => agents::templates(state),
+        (Method::Post, ["agents"]) => need(Scope::Operator).unwrap_or_else(|| agents::save(state, &body)),
+        (Method::Post, ["agents", "test"]) => need(Scope::Operator).unwrap_or_else(|| agents::test(state, &body)),
+        (Method::Post, ["agents", "import"]) => need(Scope::Operator).unwrap_or_else(|| agents::import(state, &body)),
+        (Method::Post, ["agents", id, "duplicate"]) => need(Scope::Operator).unwrap_or_else(|| agents::duplicate(state, id)),
+        (Method::Get, ["agents", id, "versions"]) => agents::versions(state, id),
+        (Method::Post, ["agents", id, "restore"]) => need(Scope::Operator).unwrap_or_else(|| agents::restore(state, id, &body)),
+        (Method::Get, ["agents", id, "export"]) => agents::export(state, id),
+        (Method::Delete, ["agents", id]) => need(Scope::Operator).unwrap_or_else(|| agents::remove(state, id)),
+        (Method::Get, ["history"]) => console::history(state, None),
+        (Method::Post, ["history", "search"]) => console::history(state, body.get("q").and_then(Value::as_str)),
+        (Method::Get, ["history", id, "export"]) => console::history_export(state, id),
+        (Method::Post, ["history", id]) => need(Scope::Operator).unwrap_or_else(|| console::history_set(state, id, &body)),
+        (Method::Delete, ["history", id]) => need(Scope::Operator).unwrap_or_else(|| console::history_delete(state, id)),
         (Method::Get, ["trails"]) => console::trails(state),
         (Method::Get, ["trails", id]) => console::trail(state, id),
         (Method::Post, ["inspect"]) => need(Scope::Operator).unwrap_or_else(|| console::inspect(&body)),
@@ -596,6 +613,10 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
                 }
             })
         }),
+        (Method::Post, ["sessions", id, "rewind"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| rewind(state, id, s, &body))),
+        (Method::Post, ["sessions", id, "settings"]) => need(Scope::Operator)
+            .unwrap_or_else(|| with_session_mut(state, id, |s| chat_settings(state, id, s, &body))),
         (Method::Post, ["sessions", id, "erase"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| erase(state, id, s, &body))),
         (Method::Get, ["sessions", id, "rights"]) => with_session(state, id, rights),
@@ -603,12 +624,18 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             _,
             ["sessions"]
             | ["sessions", _]
-            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights" | "checkpoints" | "undo" | "redo"]
+            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights" | "checkpoints" | "undo" | "redo" | "rewind" | "settings"]
             | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
             | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
             | ["files", "list" | "read" | "index"]
             | ["models", "key" | "test"]
-            | ["trails", _],
+            | ["trails", _]
+            | ["history"]
+            | ["history", _]
+            | ["history", _, "export"]
+            | ["agents"]
+            | ["agents", _]
+            | ["agents", _, "duplicate" | "versions" | "restore" | "export"],
         ) => error(405, "method not allowed here"),
         _ => error(404, "no such endpoint"),
     }
@@ -679,6 +706,15 @@ const UNATTENDED_FLOOR: Risk = Risk::Medium;
 fn create(state: &State, body: &Value) -> (u16, Value) {
     let mut session = Session::new();
     session.confirm_from = Some(UNATTENDED_FLOOR);
+    // A conversation or work in the project; a resumed session keeps what it was.
+    if body.get("kind").and_then(Value::as_str) == Some("chat") {
+        session.info.kind = "chat".into();
+    }
+    if let Some(agent) = body.get("agent").and_then(Value::as_str) {
+        if let Err(e) = bind_agent(state, &mut session, Some(agent)) {
+            return e;
+        }
+    }
     let mut id = session_id();
     if let Some(which) = body.get("resume").and_then(Value::as_str) {
         let Some(store) = &state.harness.store else {
@@ -704,6 +740,7 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
                     return error(500, format!("the saved rights passports could not be restored: {e}"));
                 }
                 session.checkpoints = loaded.checkpoints;
+                session.info = loaded.info;
                 // Continue the saved trail, or the next save would replace it with a shorter one.
                 if let Some(dir) = &state.harness.trails {
                     let records = cipher_store::trail::load(dir, &target);
@@ -768,8 +805,99 @@ fn info(id: &str, session: &Session) -> (u16, Value) {
             "protected_values": session.vault.len(),
             "privacy": session.audit.summary(),
             "intent": session.intent.as_ref().map(|l| json!({"purpose": l.purpose(), "fingerprint": l.fingerprint()})),
+            "kind": session.info.kind(),
+            "name": session.info.title,
+            "pinned": session.info.pinned,
+            "instructions": session.info.instructions,
+            "context": session.info.context,
+            "agent": session.info.agent,
         }),
     )
+}
+
+/// The tools a chat may use: none, or with project context the ones that only read files
+/// here (not connected apps). Narrows what the session already allows, never widens it.
+pub(crate) fn chat_tools(state: &State, session: &Session) -> Option<Vec<String>> {
+    if session.info.kind() != "chat" {
+        return None;
+    }
+    let readers: Vec<String> = if session.info.context == "project" {
+        state.harness.registry.specs().into_iter().filter(|s| s.operation == "read").map(|s| s.name).collect()
+    } else {
+        Vec::new()
+    };
+    Some(readers.into_iter().filter(|n| session.tools.as_ref().map_or(true, |a| a.contains(n))).collect())
+}
+
+/// Take a conversation back to just before the owner's `before`-th message (counting from 0),
+/// for editing a message or asking again. Chats only: in a project, file changes cannot be
+/// rewound with the words that caused them.
+fn rewind(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
+    if session.info.kind() != "chat" {
+        return error(409, "only a conversation can be rewound; in a project, undo file changes instead");
+    }
+    let Some(before) = body.get("before").and_then(Value::as_u64) else {
+        return error(400, "\"before\" is the number of the owner's message to go back to");
+    };
+    let mut seen = 0u64;
+    let Some(at) = session.messages.iter().position(|m| {
+        let hit = matches!(m, cipher_core::model::Message::User { .. }) && seen == before;
+        if matches!(m, cipher_core::model::Message::User { .. }) {
+            seen += 1;
+        }
+        hit
+    }) else {
+        return error(404, "there is no such message");
+    };
+    let removed = session.messages.len() - at;
+    session.messages.truncate(at);
+    persist(state, id, session);
+    (200, json!({"removed": removed, "messages": session.messages.len()}))
+}
+
+/// Make a session run as a saved agent (or as none). The agent must exist, be enabled, and be
+/// meant for this kind of session.
+fn bind_agent(state: &State, session: &mut Session, agent: Option<&str>) -> Result<(), (u16, Value)> {
+    let Some(id) = agent.filter(|a| !a.is_empty()) else {
+        session.info.agent = None;
+        return Ok(());
+    };
+    let Some(p) = agents::load(state, id) else { return Err(error(404, format!("no agent '{id}'"))) };
+    if !p.enabled {
+        return Err(error(409, format!("{} is turned off in Agent Studio", p.name)));
+    }
+    if !p.spaces.iter().any(|s| s == session.info.kind()) {
+        return Err(error(409, format!("{} is not set up for {}", p.name, if session.info.kind() == "chat" { "Chat" } else { "Lab" })));
+    }
+    session.info.agent = Some(p.id);
+    Ok(())
+}
+
+/// Session settings: instructions, project context (chats) and the agent it runs as.
+fn chat_settings(state: &State, id: &str, session: &mut Session, body: &Value) -> (u16, Value) {
+    if let Some(v) = body.get("agent") {
+        if let Err(e) = bind_agent(state, session, v.as_str()) {
+            return e;
+        }
+    }
+    if let Some(v) = body.get("instructions") {
+        match v {
+            Value::Null => session.info.instructions = None,
+            Value::String(t) if t.len() <= 8000 => session.info.instructions = (!t.trim().is_empty()).then(|| t.clone()),
+            Value::String(_) => return error(400, "instructions are at most 8000 characters"),
+            _ => return error(400, "\"instructions\" is a string or null"),
+        }
+    }
+    if let Some(v) = body.get("context").and_then(Value::as_str) {
+        if !matches!(v, "" | "none" | "project") {
+            return error(400, "\"context\" is \"none\" or \"project\"");
+        }
+        session.info.context = if v == "project" { "project".into() } else { String::new() };
+    }
+    if !session.messages.is_empty() {
+        persist(state, id, session);
+    }
+    info(id, session)
 }
 
 fn list(state: &State) -> (u16, Value) {
@@ -853,7 +981,7 @@ pub(crate) fn goal_of(body: &Value) -> Option<&str> {
 
 /// The owner's words in a message, without the attached files' protected text.
 pub(crate) fn shown_words(content: &str) -> &str {
-    content.find(ATTACHED_MARK).map_or(content, |at| &content[..at])
+    agent::owner_words(content)
 }
 
 /// The goal of a turn and what came with it. A message may be attachments alone.
@@ -950,7 +1078,40 @@ pub(crate) fn run_turn(
     let provider = state.provider();
     // Power mode as the owner set it in the composer; absent, it follows the model's size.
     session.power = body.get("power").and_then(Value::as_bool);
-    let outcome = if body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
+    // A chat runs with no tools, or read-only ones with project context, and never as a crew.
+    let chat = chat_tools(state, session);
+    let saved_tools = session.tools.clone();
+    if let Some(allowed) = chat.clone() {
+        session.tools = Some(allowed);
+    }
+    // A saved agent narrows further (never widens), brings its prompt, its model and its limits.
+    let profile = match session.info.agent.clone() {
+        None => None,
+        Some(aid) => match agents::load(state, &aid) {
+            Some(p) if p.enabled => Some(p),
+            Some(p) => { session.tools = saved_tools; return json!({"error": format!("{} is turned off in Agent Studio", p.name), "stopped": "error"}); }
+            None => { session.tools = saved_tools; return json!({"error": format!("the agent '{aid}' no longer exists; choose another"), "stopped": "error"}); }
+        },
+    };
+    let mut model_note = None;
+    let mut budget = Budget::default();
+    let provider = if let Some(p) = &profile {
+        let names = p.tool_names(&state.harness.registry.specs());
+        session.tools = Some(match session.tools.take() {
+            Some(current) => current.into_iter().filter(|n| names.contains(n)).collect(),
+            None => names,
+        });
+        session.persona = Some(p.prompt());
+        if p.max_steps > 0 {
+            budget.steps = p.max_steps;
+        }
+        let (provider, note) = agents::model_for(state, p);
+        model_note = note;
+        provider
+    } else {
+        provider
+    };
+    let outcome = if chat.is_none() && body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
         cipher_core::crew::run_with_roles(
             goal,
             &*provider,
@@ -958,7 +1119,7 @@ pub(crate) fn run_turn(
             approver,
             session,
             &state.harness.workspace,
-            Budget::default(),
+            budget,
             state.harness.roles.clone(),
             state.harness.max_tasks,
         )
@@ -970,9 +1131,11 @@ pub(crate) fn run_turn(
             approver,
             session,
             &state.harness.workspace,
-            Budget::default(),
+            budget,
         )
     };
+    session.tools = saved_tools;
+    session.persona = None;
     persist(state, id, session);
     let real = rehydrate(body);
     let steps: Vec<Value> = outcome.steps.iter().map(|s| step_json(s, session, real)).collect();
@@ -992,6 +1155,9 @@ pub(crate) fn run_turn(
         "stopped": outcome.stopped,
         "steps": steps,
         "privacy": session.audit.summary(),
+        "agent": profile.as_ref().map(|p| json!({"id": p.id, "name": p.name})),
+        "model": provider.name(),
+        "model_note": model_note,
     })
 }
 

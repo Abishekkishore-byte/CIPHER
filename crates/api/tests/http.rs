@@ -82,6 +82,7 @@ fn serve_store(
         files: Some(ws.clone()),
         models,
         apps: None,
+        agents: None,
     };
     let running = start(0, tokens.clone(), harness).unwrap();
     Api { running: Some(running), tokens, _dir: dir }

@@ -73,7 +73,12 @@ if ($signed -and -not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
 Write-Host "building CIPHER Desktop and its installer (update signing: $(if ($signed) { 'on' } else { 'off' }))..."
 Push-Location "crates\desktop"
 if ($signed) { cargo tauri build --target $triple }
-else { cargo tauri build --target $triple --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' }
+else {
+  # A file, not inline JSON: Windows PowerShell 5 and PowerShell 7 quote native arguments differently.
+  $unsigned = Join-Path $env:TEMP "cipher-unsigned-updates.json"
+  [System.IO.File]::WriteAllText($unsigned, '{"bundle":{"createUpdaterArtifacts":false}}')
+  cargo tauri build --target $triple --config $unsigned
+}
 $built = $LASTEXITCODE
 Pop-Location
 if ($built -ne 0) { throw "cargo tauri build failed" }

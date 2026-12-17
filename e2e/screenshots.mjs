@@ -154,6 +154,46 @@ try {
   await p.sleep(1200);
   await shot("22-settings");
 
+  // 7b. History, and Chat.
+  await js(`location.hash = '#/history'`);
+  await p.sleep(1500);
+  await shot("27-history");
+  await click(".spaces .space", "Chat");
+  await p.sleep(600);
+  await shot("28-chat-start");
+  await click(".composer .cbtn", "Project");
+  await send("What is in config.py?");
+  await idle();
+  await click(".head .toggle", "Context");
+  await p.sleep(700);
+  await shot("29-chat-with-context");
+  await click("#panel .icon-btn[aria-label='Close the panel']");
+  await click(".spaces .space", "Lab");
+  await p.sleep(400);
+
+  // 7c. Agent Studio.
+  await js(`location.hash = '#/agents'`);
+  await waitFor(`document.querySelector('.studio-empty')`);
+  await click(".studio-empty .btn", "Start from a template");
+  await waitFor(`document.querySelectorAll('.tpl').length`);
+  await shot("30-agent-templates");
+  await click(".tpl", "Senior Code Reviewer");
+  await waitFor(`document.querySelector('[data-field=test]')`);
+  await js(`document.querySelector('[data-field=test]').value = 'Review my uncommitted changes'`);
+  await click("[data-action=test]");
+  await waitFor(`document.querySelector('.test-out')`);
+  await shot("31-agent-builder-and-test");
+  await click("[data-action=save]");
+  await waitFor(`document.querySelector('.ag-card')`);
+  await click(".hist-bar .btn", "Create new agent");
+  await click(".create-opt", "From a template");
+  await waitFor(`document.querySelectorAll('.tpl').length`);
+  await click(".tpl", "Software Engineer");
+  await waitFor(`document.querySelector('[data-action=save]')`);
+  await click("[data-action=save]");
+  await waitFor(`document.querySelectorAll('.ag-card').length >= 2`);
+  await shot("32-agent-studio");
+
   // 8. Dark.
   await click(".side-meta .icon-btn");
   await js(`location.hash = '${sessionA}'`);

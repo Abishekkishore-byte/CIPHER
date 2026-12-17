@@ -245,10 +245,12 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
         live.state.lock().unwrap().running = true;
         runs.insert(id.to_string(), live.clone());
     }
-    {
-        let (_, mut shown) = messages(&session.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let agent_id = {
+        let guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (_, mut shown) = messages(&guard);
         live.state.lock().unwrap().history = shown["messages"].take();
-    }
+        guard.info.agent.clone()
+    };
     // Permission modes, as the owner picks them in the composer:
     //   ask         every risky tool waits for the owner (the default)
     //   auto_edits  file writes and edits go ahead; anything else still asks
@@ -258,6 +260,14 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
     let mut named = crate::approve_list(body);
     if mode == "auto_edits" {
         named.extend(state.harness.registry.specs().into_iter().filter(|s| s.operation == "write").map(|s| s.name));
+    }
+    // An agent's approval policy is a ceiling on what goes ahead unasked: "ask" overrides the
+    // composer's auto-accept, "edits" lets file edits through and nothing else.
+    if let Some(profile) = agent_id.as_deref().and_then(|a| crate::agents::load(state, a)) {
+        match profile.approval.as_str() {
+            "edits" => named.extend(profile.auto_approved(&state.harness.registry.specs())),
+            _ => named.clear(),
+        }
     }
     let readers: Option<Vec<String>> = (mode == "plan").then(|| {
         state
@@ -521,6 +531,143 @@ pub(crate) fn saved(state: &State) -> (u16, Value) {
         })
         .collect();
     (200, json!({"enabled": true, "sessions": shown}))
+}
+
+/// History: every saved session in this project, newest first, with how it is filed. With
+/// `q`, only those whose name or conversation (as the model saw it: references, never values)
+/// contains it, each with the matching line.
+pub(crate) fn history(state: &State, q: Option<&str>) -> (u16, Value) {
+    let Some(store) = &state.harness.store else {
+        return (200, json!({"enabled": false, "sessions": []}));
+    };
+    let open: std::collections::HashMap<String, Arc<Mutex<Session>>> =
+        state.sessions.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let needle = q.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let mut shown = Vec::new();
+    for e in store.history() {
+        // An open session may have been renamed or pinned since it was last saved.
+        let info = open.get(&e.id).and_then(|s| s.try_lock().ok().map(|s| s.info.clone())).unwrap_or_else(|| e.info.clone());
+        let title = info.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| e.first.chars().take(80).collect());
+        let mut matched = None;
+        if let Some(n) = &needle {
+            if title.to_lowercase().contains(n.as_str()) {
+                matched = Some(title.clone());
+            } else if let Some(line) = e.text.lines().find(|l| l.to_lowercase().contains(n.as_str())) {
+                matched = Some(line.chars().take(160).collect::<String>());
+            } else {
+                continue;
+            }
+        }
+        shown.push(json!({
+            "id": e.id, "title": title, "kind": info.kind(), "pinned": info.pinned, "archived": info.archived,
+            "agent": info.agent, "model": e.model, "created": e.created, "updated": e.updated,
+            "messages": e.messages, "open": open.contains_key(&e.id), "match": matched,
+        }));
+    }
+    (200, json!({"enabled": true, "sessions": shown}))
+}
+
+/// Rename, pin or archive a session. One that is open is changed in place and saved; one
+/// that is working must finish first.
+pub(crate) fn history_set(state: &State, id: &str, body: &Value) -> (u16, Value) {
+    let title = match body.get("title") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(t)) => {
+            let t: String = t.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+            if t.chars().count() > 120 {
+                return error(400, "a name is at most 120 characters");
+            }
+            Some((!t.is_empty()).then_some(t))
+        }
+        Some(_) => return error(400, "\"title\" is a string or null"),
+    };
+    let pinned = body.get("pinned").and_then(Value::as_bool);
+    let archived = body.get("archived").and_then(Value::as_bool);
+    let change = |info: &mut cipher_core::agent::SessionInfo| {
+        if let Some(t) = title.clone() {
+            info.title = t;
+        }
+        if let Some(p) = pinned {
+            info.pinned = p;
+        }
+        if let Some(a) = archived {
+            info.archived = a;
+        }
+    };
+    if let Some(session) = crate::get(state, id) {
+        let Ok(mut s) = session.try_lock() else { return error(409, "this session is working; change it when it finishes") };
+        change(&mut s.info);
+        if !s.messages.is_empty() {
+            crate::persist(state, id, &mut s);
+        }
+        return (200, json!({"id": id, "info": s.info}));
+    }
+    let Some(store) = &state.harness.store else { return error(409, "sessions are not saved on this server") };
+    match store.set_info(id, change) {
+        Ok(info) => (200, json!({"id": id, "info": info})),
+        Err(e) => error(404, e.to_string()),
+    }
+}
+
+/// Delete a saved session for good (overwritten, then removed). Its audit trail stays: that
+/// is the record of what was done, kept on its own page.
+pub(crate) fn history_delete(state: &State, id: &str) -> (u16, Value) {
+    if crate::get(state, id).is_some() {
+        return error(409, "close this session before deleting it");
+    }
+    let Some(store) = &state.harness.store else { return error(409, "sessions are not saved on this server") };
+    match store.remove(id) {
+        Ok(()) => (200, json!({"deleted": id})),
+        Err(e) => error(404, e.to_string()),
+    }
+}
+
+/// A session as Markdown, as the model saw it: protected values stay references.
+pub(crate) fn history_export(state: &State, id: &str) -> (u16, Value) {
+    let (title, model, messages) = if let Some(session) = crate::get(state, id) {
+        let Ok(s) = session.try_lock() else { return error(409, "this session is working; export it when it finishes") };
+        (s.info.title.clone(), state.provider().name(), s.messages.clone())
+    } else {
+        let Some(store) = &state.harness.store else { return error(409, "sessions are not saved on this server") };
+        match store.load(id) {
+            Ok(l) => (l.info.title.clone(), l.header.model.clone(), l.messages),
+            Err(e) => return error(404, e.to_string()),
+        }
+    };
+    let first = messages.iter().find_map(|m| match m {
+        Message::User { content, .. } => Some(crate::shown_words(content).chars().take(80).collect::<String>()),
+        _ => None,
+    });
+    let name = title.or(first).unwrap_or_else(|| "CIPHER-H session".into());
+    let mut md = format!("# {name}\n\n_Model: {model}. Protected values appear as references (CREDENTIAL_01 …), never as themselves._\n\n");
+    for m in &messages {
+        match m {
+            Message::User { content, files, images } => {
+                md.push_str(&format!("## You\n\n{}\n", crate::shown_words(content)));
+                for f in files {
+                    md.push_str(&format!("\n- attached file: {f}"));
+                }
+                for i in images {
+                    md.push_str(&format!("\n- attached picture: {}", i.name));
+                }
+                md.push_str("\n\n");
+            }
+            Message::Assistant { content, calls } => {
+                if !content.trim().is_empty() {
+                    md.push_str(&format!("## CIPHER-H\n\n{content}\n\n"));
+                }
+                for c in calls {
+                    md.push_str(&format!("- used `{}`\n", c.tool));
+                }
+                if !calls.is_empty() {
+                    md.push('\n');
+                }
+            }
+            Message::Tool { .. } => {}
+        }
+    }
+    (200, json!({"name": name, "markdown": md}))
 }
 
 pub(crate) fn trails(state: &State) -> (u16, Value) {

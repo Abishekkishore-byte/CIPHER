@@ -3,6 +3,50 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.8.0 — 17 December 2026
+
+**Chat and Lab**
+- A Chat / Lab switch at the top of the sidebar. **Chat** is for conversations: questions, ideas,
+  documents and pictures. It has no tools unless you let it read the project (read-only), and the
+  engine enforces that: a chat cannot edit a file or run a command. **Lab** is the project
+  workspace you know, with approvals, changes and undo.
+- Chat has its own start screen and a Context panel: the model, instructions for the conversation
+  (kept with it; a key typed there still reaches the model as a reference), the project toggle,
+  and what is attached.
+- Message actions in Chat: copy, edit and send again, regenerate, continue.
+- Replies render Markdown properly: headings, lists, tables, quotes, links (they open in your
+  browser), code blocks with a copy button. LaTeX is shown as written; it is not typeset yet.
+
+**History**
+- Every saved session in the project, grouped by Today, Yesterday, the previous 7 and 30 days,
+  and older. Filter by Lab, Chat, pinned or archived.
+- Search names and conversations. History holds what the model saw, so a secret's real value
+  finds nothing.
+- Rename, pin, archive, export to Markdown (references, never values) and delete.
+- Titles and searchable text are in an index sealed with your vault key, next to the sessions.
+  Nothing about a conversation is readable on disk.
+
+**Agent Studio**
+- Create your own agents: from 15 templates, from a quick description, or in the full builder.
+  You set the name, objective, instructions, style, output format, preferred and fallback model,
+  capabilities (read, edit files, run commands, git, connected apps), when it asks before acting,
+  steps per message, and whether it works in Chat, Lab or both.
+- Test an agent before saving it, on the real model, in a throwaway session. Tools that only look
+  run; anything that would change something is shown and refused.
+- Every save keeps the previous version, and any version can be restored. Agents can be
+  duplicated, turned off, favourited, exported (anything that looks secret is replaced first) and
+  imported.
+- Choose who answers from the composer, in Chat or Lab. The engine enforces the agent:
+  - It narrows the session's tools and never widens them.
+  - "Read only" removes edit and run even if they were ticked.
+  - "Asks first" overrides the composer's auto-accept.
+  - In Chat an agent can at most read files.
+- Agents live in your CIPHER profile, never in a project.
+
+**Also**
+- The working indicator is three glowing dots in orbit, in the app and the console.
+- Fixed: CI packaging passed its unsigned-update setting in a way PowerShell 7 broke.
+
 ## 0.7.0 — 16 December 2026
 
 **Attachments: pictures, screenshots and files in a message**

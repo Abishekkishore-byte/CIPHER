@@ -19,8 +19,10 @@
     { id: "auto_edits", label: "Auto-accept edits", icon: "zap", note: "Edits files in this project without asking. Still asks before commands and apps." },
     { id: "plan", label: "Plan mode", icon: "tasks", note: "Reads only, then replies with a plan. Nothing is changed." },
   ];
-  const PAGES = ["apps", "protection", "audit", "playground", "settings"];
+  const PAGES = ["history", "agents", "agent-edit", "apps", "protection", "audit", "playground", "settings"];
   const PANELS = [["changes", "Changes", "diff"], ["files", "Files", "folder"], ["values", "Values", "key"], ["audit", "Audit", "receipt"]];
+  // A conversation has no project tools to show: its panel is what shapes it, and its privacy.
+  const CHAT_PANELS = [["context", "Context", "sliders"], ["values", "Values", "key"], ["audit", "Audit", "receipt"]];
 
   const S = {
     token: read(TOKEN_KEY), project: null, sessions: [], titles: new Map(), view: "chat", current: null,
@@ -32,7 +34,7 @@
     mode: MODES.some((m) => m.id === local("cipher.mode")) ? local("cipher.mode") : "ask",
     panel: PANELS.some(([id]) => id === local("cipher.panel")) ? local("cipher.panel") : null,
     sideHidden: local("cipher.side") === "hidden",
-    valueRef: null, planned: null, queue: [], attach: [], imagesOk: new Set(), search: "", ui: null, choose: null, goals: new Map(),
+    valueRef: null, planned: null, queue: [], attach: [], imagesOk: new Set(), editing: null, chatDraft: { instructions: "", context: "" }, search: "", space: localStorage.getItem("cipher.space") === "chat" ? "chat" : "lab", ui: null, choose: null, goals: new Map(),
   };
 
   // ---- small helpers ------------------------------------------------------------------
@@ -99,6 +101,12 @@
     key: [["circle", { cx: 7.5, cy: 15.5, r: 4.5 }], ["path", { d: "M10.7 12.3 21 2M17 6l3 3M14 9l2 2" }]],
     refresh: [["path", { d: "M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5" }]],
     trash: [["path", { d: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" }]],
+    pin: [["path", { d: "M9 4h6l-1 6 3 3H7l3-3zM12 13v8" }]],
+    chat: [["path", { d: "M4 5h16v11H9l-5 4z" }]],
+    copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M5 15V5a1 1 0 0 1 1-1h9" }]],
+    redo: [["path", { d: "M20 12a8 8 0 1 1-2.3-5.6L20 9" }], ["path", { d: "M20 4v5h-5" }]],
+    archive: [["rect", { x: 3, y: 4, width: 18, height: 5, rx: 1 }], ["path", { d: "M5 9v10h14V9M10 13h4" }]],
+    edit: [["path", { d: "M4 20h4L19 9l-4-4L4 16z" }], ["path", { d: "m14 6 4 4" }]],
     download: [["path", { d: "M12 3v12M7 10l5 5 5-5M5 21h14" }]],
     globe: [["circle", { cx: 12, cy: 12, r: 9 }], ["path", { d: "M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" }]],
     tasks: [["path", { d: "M10 6h10M10 12h10M10 18h10M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" }]],
@@ -170,24 +178,78 @@
       : seg.t);
   }
   /** A model's reply: fenced code, `inline code` and **bold**, built as elements, never parsed as HTML. */
+  // Markdown as models write it, built as DOM nodes (never as HTML), so nothing a model says
+  // can become markup. References stay chips everywhere, code blocks get a copy button, links
+  // open in the browser, and LaTeX is shown as written (it is not typeset).
+  const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
   function richText(text) {
     const frag = document.createDocumentFragment();
-    const s = String(text ?? "");
-    let last = 0;
-    for (const m of s.matchAll(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g)) {
-      frag.append(inline(s.slice(last, m.index).replace(/\n+$/, "")));
-      frag.append(h("pre", { class: "code" }, withRefs(m[1].replace(/\n$/, ""))));
-      last = m.index + m[0].length;
+    const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+    const para = [];
+    const flush = () => { if (para.length) { frag.append(h("p", {}, inline(para.join("\n")))); para.length = 0; } };
+    let i = 0, m;
+    while (i < lines.length) {
+      const line = lines[i];
+      if ((m = /^\s*```\s*([\w+#.-]*)\s*$/.exec(line))) {
+        flush(); const body = []; i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
+        i++; frag.append(codeBlock(body.join("\n"), m[1])); continue;
+      }
+      if (/^\s*\$\$\s*$/.test(line)) {
+        flush(); const body = []; i++;
+        while (i < lines.length && !/^\s*\$\$\s*$/.test(lines[i])) body.push(lines[i++]);
+        i++; frag.append(h("div", { class: "math block", title: "LaTeX" }, body.join("\n"))); continue;
+      }
+      if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) { flush(); frag.append(h("h" + Math.min(6, m[1].length + 2), { class: "md-h" }, inline(m[2]))); i++; continue; }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); frag.append(h("hr")); i++; continue; }
+      if (/^\s*>/.test(line)) {
+        flush(); const body = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
+        frag.append(h("blockquote", {}, richText(body.join("\n")))); continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+        flush();
+        const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const head = cells(line); i += 2; const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        frag.append(h("div", { class: "md-table-wrap" }, h("table", { class: "md-table" },
+          h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, inline(c))))),
+          h("tbody", {}, rows.map((r) => h("tr", {}, head.map((_, k) => h("td", {}, inline(r[k] || "")))))))));
+        continue;
+      }
+      if ((m = LIST_ITEM.exec(line))) {
+        flush();
+        const ordered = /\d/.test(m[2]); const items = [];
+        while (i < lines.length && (m = LIST_ITEM.exec(lines[i]))) {
+          items.push(m[3]); i++;
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !LIST_ITEM.test(lines[i])) items[items.length - 1] += "\n" + lines[i++].trim();
+        }
+        frag.append(h(ordered ? "ol" : "ul", { class: "md-list" }, items.map((t) => h("li", {}, inline(t)))));
+        continue;
+      }
+      if (!line.trim()) { flush(); i++; continue; }
+      para.push(line); i++;
     }
-    frag.append(inline(s.slice(last).replace(/^\n+/, "")));
+    flush();
     return frag;
+  }
+  function codeBlock(body, lang) {
+    return h("div", { class: "code-wrap" },
+      h("div", { class: "code-head" }, h("span", {}, lang || "code"),
+        h("button", { type: "button", class: "linkish small", onclick: () => navigator.clipboard && navigator.clipboard.writeText(body).then(() => toast("Copied")) }, "Copy")),
+      h("pre", { class: "code" }, withRefs(body)));
   }
   function inline(s) {
     const frag = document.createDocumentFragment();
     let last = 0;
-    for (const m of s.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g)) {
+    const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\$(?![\s$])([^$\n]+?)(?<!\s)\$/g;
+    for (const m of s.matchAll(re)) {
       frag.append(withRefs(s.slice(last, m.index)));
-      frag.append(m[1] != null ? h("code", {}, withRefs(m[1])) : h("b", {}, withRefs(m[2])));
+      if (m[1] != null) frag.append(h("code", {}, withRefs(m[1])));
+      else if (m[2] != null) frag.append(h("b", {}, withRefs(m[2])));
+      else if (m[3] != null) frag.append(h("i", {}, withRefs(m[3])));
+      else if (m[4] != null) frag.append(h("a", { href: m[5], target: HOSTED ? "_self" : "_blank", rel: "noopener noreferrer", title: m[5] }, withRefs(m[4])));
+      else frag.append(h("span", { class: "math", title: "LaTeX" }, m[6]));
       last = m.index + m[0].length;
     }
     frag.append(withRefs(s.slice(last)));
@@ -389,7 +451,20 @@
     for (const k of ["protected", "raw_values_exposed", "minimized", "refusals", "blocked", "injections_blocked", "rehydrations", "capabilities_issued"]) t[k] = (t[k] || 0) + (p[k] || 0);
     return t;
   }, {});
-  const titleOf = (s) => (s && (s.title || S.titles.get(s.id))) || "New session";
+  const titleOf = (s) => (s && (s.name || s.title || S.titles.get(s.id))) || (S.space === "chat" ? "New chat" : "New session");
+  const sessionKind = (id) => ((S.sessions.find((s) => s.id === id) || {}).kind) || "lab";
+  /** Whether what is on screen is a conversation (Chat) or work in the project (Lab). */
+  const chatMode = () => (S.current ? sessionKind(S.current) === "chat" : S.space === "chat");
+  const panelsFor = () => (chatMode() ? CHAT_PANELS : PANELS);
+  function switchSpace(space) {
+    if (S.space === space) return;
+    S.space = space; local("cipher.space", space);
+    if (S.current && sessionKind(S.current) !== space) { S.current = null; S.data = null; S.live = null; S.choose = null; }
+    S.editing = null;
+    if (S.panel && !panelsFor().some(([p]) => p === S.panel)) S.panel = null;
+    S.view = "chat";
+    renderSidebar(); mark(); renderAll();
+  }
   const currentInfo = () => S.sessions.find((s) => s.id === S.current) || { id: S.current };
   const projectName = () => (S.project && S.project.workspace.split(/[\\/]/).filter(Boolean).pop()) || "project";
   const modeOf = (id) => MODES.find((m) => m.id === id) || MODES[0];
@@ -409,8 +484,14 @@
     renderAll();
   }
   async function startChat(goal, attachments = []) {
-    const s = await attempt(() => api("POST", "/sessions", {}));
+    const chat = S.space === "chat";
+    let s = await attempt(() => api("POST", "/sessions", { ...(chat ? { kind: "chat" } : {}), ...(S.nextAgent ? { agent: S.nextAgent } : {}) }));
     if (!s) return;
+    S.nextAgent = null;
+    if (chat && (S.chatDraft.instructions.trim() || S.chatDraft.context)) {
+      s = (await attempt(() => api("POST", `/sessions/${s.id}/settings`, S.chatDraft))) || s;
+      S.chatDraft = { instructions: "", context: "" };
+    }
     S.titles.set(s.id, goal.slice(0, 80));
     S.sessions.unshift({ ...s, title: s.title || goal.slice(0, 80) });
     S.current = s.id; S.view = "chat"; S.live = null; S.open.clear(); S.valueRef = null;
@@ -421,7 +502,10 @@
     runGoal(goal, attachments);
   }
   async function openSession(id) {
-    if (S.current !== id) { S.queue = []; S.planned = null; S.valueRef = null; S.open.clear(); }
+    if (S.current !== id) { S.queue = []; S.planned = null; S.valueRef = null; S.open.clear(); S.editing = null; }
+    const kind = sessionKind(id);
+    if (kind !== S.space) { S.space = kind; local("cipher.space", kind); if (S.panel && !CHAT_PANELS.concat(PANELS).some(([p]) => p === S.panel)) S.panel = null; renderSidebar(); }
+    if (S.panel && !(kind === "chat" ? CHAT_PANELS : PANELS).some(([p]) => p === S.panel)) S.panel = null;
     S.current = id; S.view = "chat"; S.data = null; S.live = null; S.choose = null;
     $("app").classList.remove("side-open");
     mark();
@@ -457,8 +541,22 @@
     if (!goal) goal = "Look at what I attached.";
     if (S.view !== "chat") { S.view = "chat"; mark(); renderAll(); }
     if (running()) { S.queue.push({ goal, attachments }); syncComposer(); return; }
+    if (S.editing && S.current) { const at = S.editing.index; S.editing = null; return rewindAndRun(at, goal, attachments); }
     S.planned = null;
     if (!S.current) return startChat(goal, attachments);
+    runGoal(goal, attachments);
+  }
+  /** Take the conversation back to just before the owner's message `index`, then send `goal`. */
+  async function rewindAndRun(index, goal, attachments = []) {
+    // Busy from the first moment: a message typed while the rewind is on its way is queued
+    // behind this one, never sent into a conversation that is being cut back.
+    S.live = { goal, running: true, steps: [], pending: null, result: null, mode: S.mode, started: Date.now() };
+    if (S.data) S.data.messages = S.data.messages.slice(0, (() => { let n = -1; return S.data.messages.findIndex((m) => m.role === "user" && ++n === index); })());
+    refreshThread(true);
+    const r = await attempt(() => api("POST", `/sessions/${S.current}/rewind`, { before: index }));
+    if (!r) { S.live = null; await attempt(loadSession); refreshThread(); return; }
+    await attempt(loadSession);
+    S.live = null;
     runGoal(goal, attachments);
   }
   async function runGoal(goal, attachments = []) {
@@ -547,13 +645,15 @@
     S.view = view;
     $("app").classList.remove("side-open");
     if (view === "audit") { S.trail = null; loadTrails(); }
+    if (view === "history") S.hist = null;
+    if (view === "agents") S.agents = null;
     mark();
     renderAll();
     $("main").focus({ preventScroll: true });
   }
   /** Show what the address names: `#/chat/<id>`, `#/apps`, `#/files` (the panel). */
   function route() {
-    const m = /^#\/([a-z]+)(?:\/([\w.-]+))?$/.exec(location.hash);
+    const m = /^#\/([a-z-]+)(?:\/([\w.-]+))?$/.exec(location.hash);
     if (!m) return false;
     const [, v, id] = m;
     if (v === "chat" || v === "agent" || v === "home") {
@@ -566,10 +666,13 @@
     if (PAGES.includes(v)) {
       S.view = v;
       if (v === "audit") { S.trail = null; loadTrails(); }
+      if (v === "history") S.hist = null;
+      if (v === "agents") S.agents = null;
+      if (v === "agent-edit" && !S.agentEdit) S.view = "agents";
       renderAll();
       return true;
     }
-    if (PANELS.some(([p]) => p === v)) { S.view = "chat"; S.panel = v; renderAll(); return true; }
+    if (PANELS.concat(CHAT_PANELS).some(([p]) => p === v)) { S.view = "chat"; S.panel = v; renderAll(); return true; }
     return false;
   }
   function renderAll() { renderSessions(); renderSideFoot(); renderMain(); renderPanel(); }
@@ -591,15 +694,17 @@
   // ---- sidebar ------------------------------------------------------------------------
   function renderSidebar() {
     const side = clear($("sidebar"));
-    const search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", value: S.search });
+    const search = h("input", { type: "search", placeholder: S.space === "chat" ? "Search chats" : "Search sessions", "aria-label": S.space === "chat" ? "Search chats" : "Search sessions", value: S.search });
     search.addEventListener("input", () => { S.search = search.value; renderSessions(); });
     side.append(
       h("div", { class: "side-top" }, h("span", { class: "brand-wordmark", role: "img", "aria-label": "CIPHER-H" }, h("img", { src: "/ui/brand.svg", alt: "" }), h("b", {}, "CIPHER-H")),
         h("div", { class: "side-title" }, h("span", { title: S.project.workspace }, projectName())),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Hide the sidebar", title: "Hide the sidebar", onclick: toggleSidebar }, icon("sidebar"))),
-      h("button", { type: "button", class: "new-session", onclick: newSession }, icon("plus"), "New session"),
+      h("div", { class: "spaces", role: "tablist", "aria-label": "Chat or Lab" }, [["chat", "Chat", "chat", "Talk with AI: questions, ideas, documents. No tools unless you add the project."], ["lab", "Lab", "flask", "Work in this project: read, change and test code with approvals."]].map(([id, label, ic, tip]) =>
+        h("button", { type: "button", role: "tab", class: "space" + (S.space === id ? " on" : ""), "aria-selected": S.space === id ? "true" : "false", title: tip, onclick: () => switchSpace(id) }, icon(ic), label))),
+      h("button", { type: "button", class: "new-session", onclick: newSession }, icon("plus"), S.space === "chat" ? "New chat" : "New session"),
       h("label", { class: "side-search" }, icon("search"), search, h("kbd", { title: "Search everything" }, "Ctrl K")),
-      h("div", { class: "side-label" }, h("span", { class: "grow" }, "Sessions"),
+      h("div", { class: "side-label" }, h("span", { class: "grow" }, S.space === "chat" ? "Chats" : "Sessions"),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Resume a saved session", title: "Resume a saved session", onclick: resumeDialog }, icon("history"))),
       h("nav", { class: "sessions", id: "sessions", "aria-label": "Sessions" }),
       h("div", { class: "side-foot", id: "side-foot" }));
@@ -611,8 +716,8 @@
     if (!box) return;
     clear(box);
     const q = S.search.trim().toLowerCase();
-    const list = S.sessions.filter((s) => !q || titleOf(s).toLowerCase().includes(q));
-    if (!list.length) box.append(h("div", { class: "empty side-empty" }, q ? "No session matches." : "No sessions yet. Start one above."));
+    const list = S.sessions.filter((s) => (s.kind || "lab") === S.space && (!q || titleOf(s).toLowerCase().includes(q)));
+    if (!list.length) box.append(h("div", { class: "empty side-empty" }, q ? "Nothing matches." : S.space === "chat" ? "No chats open. Start one above, or find older ones in History." : "No sessions yet. Start one above."));
     for (const s of list) {
       const mine = S.current === s.id;
       const busy = s.busy || (mine && running());
@@ -636,7 +741,7 @@
     // Two links for everyday use; the privacy tools fold into one group, open when one is in view.
     const privacy = [["protection", "shield", "Protection"], ["audit", "receipt", "Audit trails"], ["playground", "flask", "Privacy playground"]];
     const inPrivacy = privacy.some(([v]) => v === S.view);
-    foot.append(item(["apps", "plug", "Connected apps"]), item(["settings", "sliders", "Settings"]),
+    foot.append(item(["agents", "users", "Agents"]), item(["history", "history", "History"]), item(["apps", "plug", "Connected apps"]), item(["settings", "sliders", "Settings"]),
       h("details", { class: "nav-group", open: inPrivacy ? true : null },
         h("summary", { class: "nav-item" }, icon("lock"), "Privacy", h("span", { class: "count" }, "3")), privacy.map(item)));
     foot.append(h("div", { class: "side-meta" },
@@ -649,7 +754,7 @@
   function renderMain() {
     const main = clear($("main"));
     if (S.view === "chat") return chatMain(main);
-    const pages = { apps: ["Connected apps", appsPage], protection: ["Protection", protectionPage], audit: ["Audit trails", auditPage],
+    const pages = { history: ["History", historyPage], agents: ["Agent Studio", agentsPage], "agent-edit": ["Agent Studio", agentEditPage], apps: ["Connected apps", appsPage], protection: ["Protection", protectionPage], audit: ["Audit trails", auditPage],
       playground: ["Privacy playground", playgroundPage], settings: ["Settings", settingsPage] };
     const [title, fn] = pages[S.view] || pages.settings;
     S.ui = null;
@@ -660,10 +765,12 @@
     const info = S.current ? currentInfo() : null;
     const changed = S.changes && S.changes.git ? S.changes.files.length : 0;
     return h("header", { class: "head", id: "head" }, sideToggle(),
-      h("h1", { title: info ? titleOf(info) : null }, info ? titleOf(info) : "New session"),
+      h("h1", { title: info ? titleOf(info) : null }, info ? titleOf(info) : chatMode() ? "New chat" : "New session"),
+      chatMode() ? h("span", { class: "pill", title: (info && info.context === "project") || (!info && S.chatDraft.context) ? "This chat can read the project's files. It cannot change anything." : "No tools: it answers from what it knows and what you attach." },
+        (info && info.context === "project") || (!info && S.chatDraft.context) ? "reads the project" : "no tools") : null,
       info && info.intent ? h("span", { class: "pill accent", title: `Sealed to an intent · lock ${info.intent.fingerprint}` }, icon("lock"), info.intent.purpose) : null,
       isDemo() ? h("span", { class: "pill warn", title: "A scripted model for trying CIPHER out. Choose a real one in Settings." }, "demo model") : null,
-      h("div", { class: "toggles" + (S.panel ? " icons" : ""), role: "group", "aria-label": "Side panel" }, PANELS.map(([id, label, ic]) =>
+      h("div", { class: "toggles" + (S.panel ? " icons" : ""), role: "group", "aria-label": "Side panel" }, panelsFor().map(([id, label, ic]) =>
         h("button", { type: "button", class: "toggle", "aria-pressed": S.panel === id ? "true" : "false", title: `${label} panel`, "aria-label": label,
           onclick: () => setPanel(S.panel === id ? null : id) }, icon(ic), h("span", { class: "lbl" }, label),
           id === "changes" && changed ? h("span", { class: "n" }, String(changed)) : null))));
@@ -701,6 +808,17 @@
   function focusComposer() { if (S.ui && S.ui.input && S.ui.input.isConnected && !matchMedia("(pointer: coarse)").matches) S.ui.input.focus({ preventScroll: true }); }
 
   function startView() {
+    if (chatMode()) {
+      const ideas = [["pencil", "Help me write a clear, friendly email"], ["book", "Explain how HTTPS keeps a connection private"], ["flask", "Brainstorm ten names for a note-taking app"],
+        ["file", "Summarise the document I attach"], ["eye", "Compare two approaches and recommend one"]];
+      return h("div", { class: "start" }, h("div", { class: "start-inner" },
+        h("h2", {}, h("img", { src: "/ui/brand.svg", alt: "", class: "start-mark" }), "What’s on your mind?"),
+        h("p", {}, "A conversation with ", h("b", {}, modelName()), ". It has no tools unless you let it read this project. Secrets you paste reach the model as references."),
+        isDemo() ? h("div", { class: "notice demo" }, "You are on the demo model: scripted, no AI. ", h("button", { type: "button", class: "linkish", onclick: () => go("settings") }, "Choose a real model")) : null,
+        composer(), hints(),
+        h("div", { class: "ideas" }, ideas.map(([ic, text]) => h("button", { type: "button", class: "idea", onclick: () => submitGoal(text) }, icon(ic), text))),
+        h("div", { class: "row small" }, h("button", { type: "button", class: "linkish", onclick: () => go("history") }, icon("history"), "Earlier chats are in History"))));
+    }
     const ideas = isDemo()
       ? [["file", "What is in config.py?"], ["pencil", "Set TIMEOUT to 30 in config.py"], ["book", "Summarise notes/meeting.md"], ["folder", "What is in this project?"], ["key", "find API_KEY"]]
       : [["book", "Explain how this project is organised"], ["bug", "Find and fix the failing test"], ["flask", "Write tests for the main module"], ["eye", "Review my uncommitted changes"], ["key", "Find where secrets are configured"]];
@@ -716,6 +834,8 @@
         h("button", { type: "button", class: "linkish", onclick: resumeDialog }, icon("history"), "Resume a saved session"))));
   }
   function hints() {
+    if (chatMode()) return h("div", { class: "c-hint" }, h("span", {}, h("kbd", {}, "Enter"), " send"), h("span", {}, h("kbd", {}, "Shift Enter"), " new line"),
+      h("span", {}, h("kbd", {}, "Ctrl V"), " paste a picture"), h("span", {}, h("kbd", {}, "Esc"), " stop"));
     return h("div", { class: "c-hint" }, h("span", {}, h("kbd", {}, "Shift Tab"), " mode"), h("span", {}, h("kbd", {}, "@"), " files"),
       h("span", {}, h("kbd", {}, "/"), " commands"), h("span", {}, h("kbd", {}, "Esc"), " stop"));
   }
@@ -808,7 +928,8 @@
         if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); items[sel].pick(); return; }
         if (e.key === "Escape") { e.preventDefault(); hidePop(); return; }
       }
-      if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); cycleMode(); return; }
+      if (e.key === "Escape" && S.editing) { e.preventDefault(); S.editing = null; input.value = ""; autosize(input); syncComposer(); return; }
+      if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); if (!chatMode()) cycleMode(); return; }
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
     });
     input.addEventListener("blur", () => setTimeout(() => { if (!pop.matches(":hover")) hidePop(); }, 150));
@@ -825,8 +946,13 @@
     const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (e) => { addFiles(e.target.files); e.target.value = ""; } });
     const clip = h("button", { type: "button", class: "cbtn", "aria-label": "Attach files or pictures", title: "Attach files or pictures. You can also paste a screenshot (Ctrl+V) or drop files here.", onclick: () => picker.click() }, icon("clip"));
     const tray = h("div", { class: "tray", hidden: true, "aria-label": "Attachments" });
-    S.ui = { input, send, pop, queued, modeBtn, crewBtn, powerBtn, modelBtn, tray };
-    const box = h("div", { class: "composer" }, pop, queued, tray, input, picker, h("div", { class: "c-foot" }, clip, at, modeBtn, crewBtn, powerBtn, modelBtn, send));
+    // Chat only: whether this conversation may read the project (read-only tools, enforced by the engine).
+    const ctxBtn = h("button", { type: "button", class: "cbtn", onclick: toggleChatContext }, icon("folder"), h("span", {}, "Project"));
+    const editing = h("div", { class: "editing", hidden: true }, icon("edit"), h("span", {}, "Editing a message. The reply to it and everything after are replaced."),
+      h("button", { type: "button", class: "linkish", onclick: () => { S.editing = null; input.value = ""; autosize(input); syncComposer(); } }, "Cancel"));
+    const agentBtn = h("button", { type: "button", class: "cbtn", title: "Choose who answers: the default assistant or one of your agents", onclick: chooseAgent });
+    S.ui = { input, send, pop, queued, modeBtn, crewBtn, powerBtn, modelBtn, tray, ctxBtn, at, editing, agentBtn };
+    const box = h("div", { class: "composer" }, pop, queued, editing, tray, input, picker, h("div", { class: "c-foot" }, clip, at, ctxBtn, agentBtn, modeBtn, crewBtn, powerBtn, modelBtn, send));
     // Drop files anywhere on the composer.
     let depth = 0;
     box.addEventListener("dragenter", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); depth++; box.classList.add("dropping"); } });
@@ -845,7 +971,25 @@
     u.send.className = "send" + (busy && !typed ? " stop" : typed ? " ready" : "");
     clear(u.send).append(icon(busy && !typed ? "stop" : "up"));
     u.send.setAttribute("aria-label", busy && !typed ? "Stop (Esc)" : busy ? "Queue this message" : "Send");
-    u.input.placeholder = busy ? "CIPHER is working. Type to queue a message, or press Esc to stop" : S.current ? "Reply to CIPHER…" : "Describe a task or ask a question. @ mentions a file, / runs a command";
+    const chat = chatMode();
+    const info = S.current ? currentInfo() : null;
+    const reads = chat && ((info && info.context === "project") || (!info && !!S.chatDraft.context));
+    u.input.placeholder = busy ? "CIPHER is working. Type to queue a message, or press Esc to stop"
+      : chat ? (S.current ? "Message CIPHER-H…" : "Ask anything. Ctrl+V pastes a picture.")
+      : S.current ? "Reply to CIPHER…" : "Describe a task or ask a question. @ mentions a file, / runs a command";
+    u.modeBtn.hidden = chat; u.crewBtn.hidden = chat; u.powerBtn.hidden = chat;
+    u.ctxBtn.hidden = !chat; u.at.hidden = chat && !reads;
+    u.ctxBtn.classList.toggle("on", reads);
+    u.ctxBtn.setAttribute("aria-pressed", reads ? "true" : "false");
+    u.ctxBtn.title = reads ? `This chat can read files in ${projectName()} (read-only). Click to turn it off.` : `Let this chat read files in ${projectName()}. It still cannot change anything.`;
+    u.editing.hidden = !S.editing;
+    const agentId = S.current ? (info || {}).agent : S.nextAgent;
+    const agent = agentId && S.agents ? agentById(agentId) : null;
+    if (agentId && !S.agents) loadAgents().then(syncComposer);
+    clear(u.agentBtn).append(icon("users"), h("span", {}, agent ? agent.name : agentId ? "Agent" : "Default"));
+    u.agentBtn.classList.toggle("on", !!agentId);
+    // An agent that asks before every change is a ceiling on the composer's mode.
+    if (agent && !chat) u.modeBtn.title = agent.approval === "edits" ? `${agent.name} edits files without asking; it asks before commands.` : agent.approval === "readonly" ? `${agent.name} is read only.` : `${agent.name} asks before every change, whatever the mode.`;
     const m = modeOf(S.mode);
     clear(u.modeBtn).append(icon(m.icon), h("span", {}, m.label));
     u.modeBtn.className = "cbtn mode-" + m.id;
@@ -921,7 +1065,7 @@
     const items = [];
     const queue = [];
     for (const m of messages) {
-      if (m.role === "user") items.push({ kind: "user", text: m.content, files: m.files, images: m.images });
+      if (m.role === "user") items.push({ kind: "user", text: m.content, files: m.files, images: m.images, index: items.filter((x) => x.kind === "user").length });
       else if (m.role === "assistant") {
         for (const c of m.calls || []) queue.push(c);
         if (m.content && m.content.trim() && !(m.calls || []).length) items.push({ kind: "reply", text: m.content });
@@ -938,7 +1082,7 @@
   function transcript() {
     const frag = document.createDocumentFragment();
     const items = S.data ? turnsFromMessages(S.data.messages) : [];
-    if (S.live && S.live.goal) items.push({ kind: "user", text: S.live.goal, files: S.live.files, images: S.live.images });
+    if (S.live && S.live.goal) items.push({ kind: "user", text: S.live.goal, files: S.live.files, images: S.live.images, live: true });
     if (S.live) for (const st of S.live.steps || []) items.push({ kind: "step", step: st });
     if (!items.length && !S.live) frag.append(h("div", { class: "empty" }, S.data ? "Nothing here yet. Send a message below." : "Loading…"));
     let steps = null;
@@ -949,10 +1093,10 @@
         return;
       }
       steps = null;
-      frag.append(it.kind === "user" ? h("div", { class: "u-msg" }, attachmentChips(it.files, it.images), withRefs(it.text)) : h("div", { class: "a-msg" }, richText(it.text)));
+      frag.append(it.kind === "user" ? userMessage(it) : assistantMessage(it, items));
     });
     if (S.live && S.live.pending) frag.append(approvalCard(S.live.pending));
-    else if (running()) frag.append(h("div", { class: "working", role: "status" }, h("span", { class: "spin" }),
+    else if (running()) frag.append(h("div", { class: "working", role: "status" }, h("span", { class: "orbit", "aria-hidden": "true" }),
       h("span", {}, S.live.mode === "plan" ? "Planning…" : "Working…"), h("span", { class: "faint", id: "elapsed" }, elapsedText()),
       h("span", { class: "faint" }, "· Esc to interrupt")));
     else if (S.planned && S.planned === S.current) frag.append(planNext());
@@ -1071,15 +1215,15 @@
   function openValue(ref) { S.valueRef = ref; setPanel("values"); }
   function renderPanel() {
     const panel = $("panel");
-    const show = !!S.panel && S.view === "chat";
+    const show = !!S.panel && S.view === "chat" && panelsFor().some(([p]) => p === S.panel);
     panel.hidden = !show;
     if (!show) { clear(panel); return; }
     const key = [S.panel, S.valueRef, S.files.selected].join("|");
     const prev = $("p-body");
     const top = prev && panel.dataset.key === key ? prev.scrollTop : 0;
-    const bodies = { changes: changesPanel, files: filesPanel, values: valuesPanel, audit: auditPanel };
+    const bodies = { changes: changesPanel, files: filesPanel, values: valuesPanel, audit: auditPanel, context: contextPanel };
     clear(panel).append(
-      h("div", { class: "p-head" }, h("div", { class: "tabs", role: "tablist" }, PANELS.map(([id, label]) =>
+      h("div", { class: "p-head" }, h("div", { class: "tabs", role: "tablist" }, panelsFor().map(([id, label]) =>
         h("button", { type: "button", role: "tab", class: "tab", "aria-selected": S.panel === id ? "true" : "false", onclick: () => setPanel(id) }, label))),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Close the panel", title: "Close", onclick: () => setPanel(null) }, icon("x"))),
       h("div", { class: "p-body", id: "p-body" }, bodies[S.panel]()));
@@ -1535,6 +1679,392 @@
           } }, "Resume"))))))));
     body.append(h("p", { class: "muted small" }, "Resuming brings back the conversation and the vault. Grants start empty, and revocations stay revoked."));
     modal("Saved sessions", body, [h("button", { type: "button", class: "btn", onclick: closeModal }, "Close")]);
+  }
+
+
+  // ---- chat: message actions and the context panel ---------------------------------------
+  function userMessage(it) {
+    const canEdit = chatMode() && !it.live && it.index != null && !running();
+    return h("div", { class: "u-msg" + (canEdit ? " editable" : "") }, attachmentChips(it.files, it.images), withRefs(it.text),
+      canEdit ? h("button", { type: "button", class: "msg-edit icon-btn", title: "Edit and send again", "aria-label": "Edit this message", onclick: () => {
+        S.editing = { index: it.index };
+        S.ui.input.value = it.text; autosize(S.ui.input); syncComposer(); S.ui.input.focus();
+      } }, icon("edit")) : null);
+  }
+  function assistantMessage(it, items) {
+    if (!chatMode()) return h("div", { class: "a-msg" }, richText(it.text));
+    const replies = items.filter((x) => x.kind === "reply");
+    const last = replies[replies.length - 1] === it && !running();
+    const users = items.filter((x) => x.kind === "user" && !x.live);
+    const lastUser = users[users.length - 1];
+    const act = (ic, label, fn) => h("button", { type: "button", class: "msg-act", title: label, onclick: fn }, icon(ic), h("span", {}, label));
+    return h("div", { class: "a-msg" }, richText(it.text),
+      h("div", { class: "msg-acts" },
+        act("copy", "Copy", () => navigator.clipboard && navigator.clipboard.writeText(it.text).then(() => toast("Copied. Protected values are copied as their references."))),
+        last && lastUser ? act("redo", "Regenerate", () => rewindAndRun(lastUser.index, lastUser.text)) : null,
+        last ? act("chevDown", "Continue", () => submitGoal("Continue from where you stopped.")) : null));
+  }
+  async function toggleChatContext() {
+    if (!S.current) { S.chatDraft.context = S.chatDraft.context ? "" : "project"; syncComposer(); refreshHead(); return; }
+    const info = currentInfo();
+    const r = await attempt(() => api("POST", `/sessions/${S.current}/settings`, { context: info.context === "project" ? "none" : "project" }));
+    if (!r) return;
+    Object.assign(info, r);
+    toast(r.context === "project" ? `This chat can now read ${projectName()} (read-only).` : "This chat has no tools again.");
+    syncComposer(); refreshHead(); renderPanelIf("context");
+  }
+  function contextPanel() {
+    const info = S.current ? currentInfo() : null;
+    const value = info ? info.instructions || "" : S.chatDraft.instructions;
+    const reads = info ? info.context === "project" : !!S.chatDraft.context;
+    const box = h("textarea", { class: "input", rows: "7", placeholder: "For example: answer briefly, in British English, and show code in Rust.", "aria-label": "Instructions for this chat" }, value);
+    const save = async () => {
+      if (!info) { S.chatDraft.instructions = box.value; toast("Saved. They apply from the first message."); return; }
+      const r = await attempt(() => api("POST", `/sessions/${S.current}/settings`, { instructions: box.value }));
+      if (r) { Object.assign(info, r); toast("Instructions saved. They apply from the next message."); }
+    };
+    const files = [], pictures = [];
+    for (const m of (S.data && S.data.messages) || []) if (m.role === "user") { files.push(...(m.files || [])); pictures.push(...(m.images || []).map((i) => i.name)); }
+    return [
+      h("div", { class: "ctx-sec" }, h("h4", {}, "Model"), h("div", { class: "row" }, h("span", { class: "mdot" + (modelLocal() ? " local" : "") }), h("b", { class: "grow" }, modelName()),
+        h("button", { type: "button", class: "btn small", onclick: () => openModelPopover() }, "Change"))),
+      h("div", { class: "ctx-sec" }, h("h4", {}, "Instructions"), box, h("div", { class: "row" }, h("span", { class: "muted small grow" }, "Kept with this chat. A key typed here still reaches the model as a reference."),
+        h("button", { type: "button", class: "btn small primary", onclick: save }, "Save"))),
+      h("div", { class: "ctx-sec" }, h("h4", {}, "Project"), h("label", { class: "check" }, h("input", { type: "checkbox", checked: reads, onchange: toggleChatContext }),
+        `Let it read files in ${projectName()}`), h("p", { class: "muted small" }, reads ? "It can list, read and search files here. It cannot change anything or run commands." : "Off: no tools at all.")),
+      h("div", { class: "ctx-sec" }, h("h4", {}, "In this chat"),
+        h("p", { class: "small" }, `${info ? info.protected_values || 0 : 0} protected value(s) · ${files.length} file(s) · ${pictures.length} picture(s) attached`),
+        files.length || pictures.length ? h("div", { class: "u-att left" }, files.map((f) => h("span", { class: "u-file" }, icon("file"), f)), pictures.map((p) => h("span", { class: "u-file" }, icon("eye"), p))) : null),
+    ];
+  }
+
+
+  // ---- Agent Studio ------------------------------------------------------------------------
+  // Agents are the owner's: kept in their CIPHER profile, versioned on every save, enforced by
+  // the engine (an agent narrows a session's tools; it never widens them).
+  const BLANK_AGENT = () => ({ name: "", description: "", category: "General", icon: "cpu", color: "#111111", tags: [], objective: "", instructions: "", style: "", output_format: "",
+    model: null, fallback_model: null, capabilities: ["read"], approval: "ask", max_steps: 0, spaces: ["chat", "lab"], enabled: true, favorite: false });
+  async function loadAgents() { S.agents = (await attempt(() => api("GET", "/agents"))) || { enabled: false, agents: [] }; }
+  async function loadTemplates() { if (!S.templates) S.templates = ((await attempt(() => api("GET", "/agents/templates"))) || { templates: [] }).templates; }
+  const agentById = (id) => S.agents && S.agents.agents.find((a) => a.id === id);
+  const capLabel = (c) => ({ read: "Read", write: "Edit files", run: "Run commands", git: "Git", apps: "Apps" })[c] || c;
+  const approvalLabel = (a) => ({ ask: "Asks first", edits: "Edits freely", readonly: "Read only" })[a] || a;
+  function agentIcon(a, big) { return h("span", { class: "ag-ic" + (big ? " big" : ""), style: `--ag:${a.color || "#111"}` }, icon(a.icon || "cpu")); }
+  function readyModelSpecs() {
+    const providers = (S.models && Array.isArray(S.models.providers)) ? S.models.providers : [];
+    const out = providers.filter((p) => p.id !== "custom" && p.id !== "demo" && p.allowed !== false && p.key !== "missing" && p.running !== false).map((p) => `${p.id}:${p.default_model}`);
+    const cur = String((S.models && S.models.current) || "").replace("/", ":");
+    if (cur && !/^demo/.test(cur) && !out.includes(cur)) out.unshift(cur);
+    return out;
+  }
+  async function saveAgent(profile, create) {
+    const r = await attempt(() => api("POST", "/agents", { profile, create: !!create }));
+    if (r) await loadAgents();
+    return r;
+  }
+  function agentsPage() {
+    if (!S.agents) { loadAgents().then(() => { if (S.view === "agents") renderMain(); }); return h("div", { class: "empty" }, "Loading…"); }
+    if (!S.agents.enabled) return h("div", { class: "notice" }, "Agents are not kept by this engine.");
+    const q = (S.agentQ || "").toLowerCase();
+    const cat = S.agentCat || "All";
+    const cats = ["All", "Favourites", ...new Set(S.agents.agents.map((a) => a.category).filter(Boolean))];
+    const list = S.agents.agents.filter((a) => (cat === "All" || (cat === "Favourites" ? a.favorite : a.category === cat)) &&
+      (!q || [a.name, a.description, a.category, ...(a.tags || [])].join(" ").toLowerCase().includes(q)));
+    const bar = h("div", { class: "hist-bar" },
+      h("label", { class: "side-search grow" }, icon("search"), h("input", { type: "search", class: "input", placeholder: "Search agents", value: S.agentQ || "", "aria-label": "Search agents",
+        oninput: (e) => { S.agentQ = e.target.value; renderMain(); setTimeout(() => { const i = document.querySelector(".hist-bar input"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 0); } })),
+      h("button", { type: "button", class: "btn", onclick: importAgent }, icon("download"), "Import"),
+      h("button", { type: "button", class: "btn primary", onclick: createAgentDialog }, icon("plus"), "Create new agent"));
+    const chips = h("div", { class: "chips", style: "margin-bottom:14px" }, cats.map((c) => h("button", { type: "button", class: "chip-btn" + (cat === c ? " on" : ""), onclick: () => { S.agentCat = c; renderMain(); } }, c)));
+    if (!S.agents.agents.length) return [bar, h("div", { class: "studio-empty" },
+      h("h3", {}, "Make an agent that works the way you do"),
+      h("p", { class: "muted" }, "An agent is a role with its own instructions, model, tools and permissions. Use it in Chat or in Lab. The engine enforces what it may do."),
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", onclick: createAgentDialog }, icon("plus"), "Create new agent"),
+        h("button", { type: "button", class: "btn", onclick: () => templateDialog() }, "Start from a template")))];
+    const grid = h("div", { class: "ag-grid" }, list.map((a) => h("div", { class: "ag-card" + (a.enabled ? "" : " off"), "data-agent": a.id },
+      h("div", { class: "ag-top" }, agentIcon(a), h("div", { class: "grow" }, h("h3", {}, a.name), h("div", { class: "muted small" }, `${a.category} · v${a.version}`)),
+        h("button", { type: "button", class: "icon-btn" + (a.favorite ? " on" : ""), title: a.favorite ? "Remove from favourites" : "Add to favourites", "aria-label": "Favourite",
+          onclick: () => saveAgent({ ...a, favorite: !a.favorite }).then(() => renderMain()) }, icon("pin"))),
+      h("p", { class: "ag-desc" }, a.description || h("span", { class: "muted" }, "No description")),
+      h("div", { class: "ag-tags" }, a.spaces.map((s) => h("span", { class: "pill" }, s === "chat" ? "Chat" : "Lab")),
+        h("span", { class: "pill" }, approvalLabel(a.approval)), a.capabilities.map((c) => h("span", { class: "pill faint" }, capLabel(c))),
+        a.model ? h("span", { class: "pill faint", title: "Preferred model" }, a.model) : null),
+      a.missing && a.missing.length ? h("div", { class: "notice small" }, `Not available here: ${a.missing.map(capLabel).join(", ")}. Connect an app to use it.`) : null,
+      h("div", { class: "ag-acts" },
+        a.spaces.map((s) => h("button", { type: "button", class: "btn small" + (s === "chat" ? " primary" : ""), disabled: !a.enabled, onclick: () => useAgent(a, s) }, s === "chat" ? "Use in Chat" : "Use in Lab")),
+        h("span", { class: "grow" }),
+        h("button", { type: "button", class: "icon-btn", title: "Edit", onclick: () => editAgent(a) }, icon("edit")),
+        h("button", { type: "button", class: "icon-btn", title: "Duplicate", onclick: async () => { if (await attempt(() => api("POST", `/agents/${a.id}/duplicate`, {}))) { toast("Duplicated"); await loadAgents(); renderMain(); } } }, icon("copy")),
+        h("button", { type: "button", class: "icon-btn", title: "Versions", onclick: () => versionsDialog(a) }, icon("history")),
+        h("button", { type: "button", class: "icon-btn", title: "Export", onclick: () => exportAgent(a) }, icon("download")),
+        h("label", { class: "switch", title: a.enabled ? "On" : "Off" }, h("input", { type: "checkbox", checked: a.enabled, "aria-label": `${a.name} on or off`, onchange: (e) => saveAgent({ ...a, enabled: e.target.checked }).then(() => renderMain()) }), h("i")),
+        h("button", { type: "button", class: "icon-btn danger", title: "Delete", onclick: () => deleteAgent(a) }, icon("trash"))))));
+    return [bar, chips, list.length ? grid : h("div", { class: "empty" }, "No agent matches.")];
+  }
+  function useAgent(a, space) {
+    S.nextAgent = a.id;
+    if (S.space !== space) { S.space = space; local("cipher.space", space); }
+    newSession(); renderSidebar(); renderAll();
+    toast(`${a.name} will answer your next ${space === "chat" ? "chat" : "session"}.`);
+  }
+  function createAgentDialog() {
+    const opt = (ic, title, text, fn) => h("button", { type: "button", class: "create-opt", onclick: () => { closeModal(); fn(); } }, icon(ic), h("b", {}, title), h("span", { class: "muted small" }, text));
+    modal("Create new agent", h("div", { class: "create-opts" },
+      opt("chat", "Quick create", "Say what it should do. CIPHER-H prepares a configuration to review.", quickCreate),
+      opt("book", "From a template", "Fifteen ready roles: engineer, reviewer, analyst, writer…", () => templateDialog()),
+      opt("sliders", "Advanced builder", "Every setting, from the start.", () => editAgent(BLANK_AGENT(), true))),
+      h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"));
+  }
+  function quickCreate() {
+    const name = h("input", { type: "text", placeholder: "e.g. Release Notes Writer", maxlength: "60" });
+    const what = h("textarea", { rows: "3", placeholder: "What should it do? e.g. Turn our git history into clear release notes for customers." });
+    const objective = h("input", { type: "text", placeholder: "Main objective (optional)" });
+    const model = h("input", { type: "text", placeholder: "Preferred model (optional)", list: "agent-models" });
+    const prepare = () => {
+      if (!name.value.trim() || !what.value.trim()) return toast("Give it a name and say what it should do.", true);
+      const draft = draftFrom(name.value.trim(), what.value.trim(), objective.value.trim(), model.value.trim());
+      closeModal();
+      editAgent(draft, true);
+    };
+    modal("Quick create", [h("label", { class: "field" }, "Name", name), h("label", { class: "field" }, "What it should do", what), h("label", { class: "field" }, "Main objective", objective),
+      h("label", { class: "field" }, "Preferred model", model), h("datalist", { id: "agent-models" }, readyModelSpecs().map((m) => h("option", { value: m }))),
+      h("p", { class: "muted small" }, "Nothing is saved yet: you will see the configuration first.")],
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn primary", onclick: prepare }, "Prepare")]);
+  }
+  /** A starting configuration from a description: rules anyone can read, not a guess by a model. */
+  function draftFrom(name, what, objective, model) {
+    const t = what.toLowerCase();
+    const has = (...w) => w.some((x) => t.includes(x));
+    const code = has("code", "bug", "test", "implement", "refactor", "fix", "build", "function", "api", "script");
+    const review = has("review", "audit", "inspect", "find issues", "security");
+    const writes = has("write", "edit", "update", "fix", "implement", "refactor", "generate", "create file", "document");
+    const runs = has("test", "run", "build", "script", "command", "deploy");
+    const a = BLANK_AGENT();
+    a.name = name; a.description = what.slice(0, 300); a.objective = (objective || what).slice(0, 600);
+    a.instructions = `${what}\n\nWork carefully: look before you change anything, and explain what you did.`;
+    a.model = model || null;
+    if (code || review) {
+      a.category = review && !writes ? "Review" : "Engineering"; a.icon = review ? "eye" : "cpu"; a.spaces = ["lab", "chat"];
+      a.capabilities = ["read", "git"]; if (writes && !review) a.capabilities.push("write"); if (runs && !review) a.capabilities.push("run");
+      a.approval = review && !writes ? "readonly" : "ask";
+    } else { a.category = "General"; a.icon = "chat"; a.spaces = ["chat"]; a.capabilities = []; a.approval = "readonly"; }
+    return a;
+  }
+  async function templateDialog() {
+    await loadTemplates();
+    modal("Start from a template", h("div", { class: "tpl-grid" }, S.templates.map((t) => h("button", { type: "button", class: "tpl", onclick: () => { closeModal(); editAgent({ ...t, id: "", version: 0 }, true); } },
+      agentIcon(t), h("b", {}, t.name), h("span", { class: "muted small" }, t.description),
+      h("span", { class: "small" }, `${t.spaces.map((s) => s === "chat" ? "Chat" : "Lab").join(" · ")} · ${approvalLabel(t.approval)}`)))),
+      h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"));
+  }
+  function editAgent(a, isNew) {
+    S.agentEdit = { draft: JSON.parse(JSON.stringify(a)), isNew: !!isNew, test: null };
+    if (!S.models) loadModels();
+    if (!S.agents) loadAgents().then(() => { if (S.view === "agent-edit") renderMain(); });
+    go("agent-edit");
+  }
+  function agentEditPage() {
+    const E = S.agentEdit;
+    if (!E) { setTimeout(() => go("agents"), 0); return h("div"); }
+    const d = E.draft;
+    const caps = (S.agents && S.agents.capabilities) || [{ id: "read", label: "Read and search files in the project" }, { id: "write", label: "Create and edit files" }, { id: "run", label: "Run commands in a terminal" }, { id: "git", label: "Git" }, { id: "apps", label: "Use connected apps (MCP)" }];
+    const approvals = (S.agents && S.agents.approvals) || [{ id: "ask", label: "Ask before every change" }, { id: "edits", label: "Edit files without asking" }, { id: "readonly", label: "Read only" }];
+    const icons = (S.agents && S.agents.icons) || ["cpu"];
+    const set = (k) => (e) => { d[k] = e.target.value; };
+    const field = (label, el, hint) => h("label", { class: "field" }, label, el, hint ? h("span", { class: "muted small" }, hint) : null);
+    const ta = (k, rows, ph) => h("textarea", { class: "input", rows: String(rows), placeholder: ph || "", "data-field": k, oninput: set(k) }, d[k] || "");
+    const inp = (k, ph, attrs = {}) => h("input", { type: "text", class: "input", value: d[k] || "", placeholder: ph || "", "data-field": k, oninput: set(k), ...attrs });
+    const modelInput = (k) => h("input", { type: "text", class: "input", list: "agent-models-2", value: d[k] || "", placeholder: "The session's model", "data-field": k, oninput: (e) => { d[k] = e.target.value.trim() || null; } });
+    const save = async () => {
+      const r = await saveAgent(d, E.isNew);
+      if (r) { toast(`${r.name} saved (version ${r.version})`); S.agentEdit = null; go("agents"); }
+    };
+    const testBox = h("textarea", { class: "input", rows: "3", placeholder: "A message to try it with", "data-field": "test" }, E.testMessage || "");
+    const runTest = async (btn) => {
+      E.testMessage = testBox.value;
+      if (!testBox.value.trim()) return toast("Write a message to test with.", true);
+      btn.disabled = true; btn.replaceChildren(h("span", { class: "orbit", "aria-hidden": "true" }), "Testing…");
+      E.test = await attempt(() => api("POST", "/agents/test", { profile: d, message: testBox.value, space: E.testSpace || d.spaces[0] }));
+      renderMain();
+    };
+    const T = E.test;
+    const testPanel = h("div", { class: "box studio-test" }, h("div", { class: "box-head" }, icon("flask"), "Test before saving"),
+      h("div", { class: "box-body" },
+        h("p", { class: "muted small" }, "Runs on the real model, in a throwaway session. Tools that only look really run; anything that would change something is shown and refused."),
+        d.spaces.length > 1 ? h("div", { class: "chips" }, d.spaces.map((s) => h("button", { type: "button", class: "chip-btn" + ((E.testSpace || d.spaces[0]) === s ? " on" : ""), onclick: () => { E.testSpace = s; E.testMessage = testBox.value; renderMain(); } }, s === "chat" ? "As in Chat" : "As in Lab"))) : null,
+        testBox, h("div", { class: "row" }, h("span", { class: "grow" }), h("button", { type: "button", class: "btn primary", "data-action": "test", onclick: (e) => runTest(e.currentTarget) }, icon("flask"), "Run test")),
+        T ? h("div", { class: "test-out" },
+          h("div", { class: "small muted" }, `Model: ${T.model} · tools: ${T.tools.length ? T.tools.join(", ") : "none"}`),
+          T.diagnostics.length ? h("div", { class: "notice small" }, T.diagnostics.map((x) => h("div", {}, x))) : null,
+          T.steps.length ? h("div", { class: "steps" }, T.steps.map((st, i) => stepItem(st, `t${i}`))) : null,
+          h("div", { class: "a-msg" }, richText(T.reply || "(no reply)"))) : null));
+    return [h("datalist", { id: "agent-models-2" }, readyModelSpecs().map((m) => h("option", { value: m }))),
+      h("div", { class: "studio-head" }, agentIcon(d, true), h("div", { class: "grow" }, h("h2", {}, d.name || "New agent"), h("div", { class: "muted small" }, E.isNew ? "Not saved yet" : `Version ${d.version} · saving keeps this version`)),
+        h("button", { type: "button", class: "btn", onclick: () => { S.agentEdit = null; go("agents"); } }, "Cancel"),
+        h("button", { type: "button", class: "btn primary", "data-action": "save", onclick: save }, E.isNew ? "Create agent" : "Save")),
+      h("div", { class: "studio" },
+        h("div", { class: "stack" },
+          h("div", { class: "box" }, h("div", { class: "box-head" }, icon("users"), "Identity"), h("div", { class: "box-body" },
+            field("Name", inp("name", "e.g. Release Notes Writer", { maxlength: "60", oninput: (e) => { d.name = e.target.value; const t = document.querySelector(".studio-head h2"); if (t) t.textContent = d.name || "New agent"; } })),
+            field("Description", inp("description", "One line: what it is for")),
+            h("div", { class: "grid2 tight" }, field("Category", inp("category", "General")), field("Tags", h("input", { type: "text", class: "input", value: (d.tags || []).join(", "), placeholder: "comma, separated", oninput: (e) => { d.tags = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); } }))),
+            h("div", { class: "row" }, h("span", { class: "muted small" }, "Icon"), h("div", { class: "icon-pick" }, icons.map((ic) => h("button", { type: "button", class: "icon-btn" + (d.icon === ic ? " on" : ""), "aria-label": ic, onclick: () => { d.icon = ic; renderMain(); } }, icon(ic)))),
+              h("input", { type: "color", value: d.color || "#111111", "aria-label": "Colour", oninput: (e) => { d.color = e.target.value; } })))),
+          h("div", { class: "box" }, h("div", { class: "box-head" }, icon("cpu"), "Intelligence"), h("div", { class: "box-body" },
+            field("Main objective", ta("objective", 2, "What a good result looks like")),
+            field("Instructions", ta("instructions", 8, "How it should work: what to check first, what to avoid, when to stop."), "Sent to the model with every message. A key typed here still reaches it as a reference."),
+            h("div", { class: "grid2 tight" }, field("Communication style", inp("style", "e.g. concise, friendly, British English")), field("Output format", inp("output_format", "e.g. a summary, then a table"))),
+            h("div", { class: "grid2 tight" }, field("Preferred model", modelInput("model"), "Empty: the session's model"), field("Fallback model", modelInput("fallback_model"), "Tried if the first is unavailable")),
+            field("Steps per message", h("input", { type: "number", class: "input", min: "0", max: "60", value: String(d.max_steps || 0), oninput: (e) => { d.max_steps = Math.max(0, Math.min(60, Number(e.target.value) || 0)); } }), "0 uses the engine default (24)"))),
+          h("div", { class: "box" }, h("div", { class: "box-head" }, icon("shield"), "Capabilities and permissions"), h("div", { class: "box-body" },
+            caps.map((c) => h("label", { class: "check" }, h("input", { type: "checkbox", "data-cap": c.id, checked: d.capabilities.includes(c.id), disabled: d.approval === "readonly" && (c.id === "write" || c.id === "run"),
+              onchange: (e) => { d.capabilities = e.target.checked ? [...new Set([...d.capabilities, c.id])] : d.capabilities.filter((x) => x !== c.id); } }), c.label)),
+            h("div", { class: "field" }, "Before acting", approvals.map((a) => h("label", { class: "check" }, h("input", { type: "radio", name: "approval", "data-approval": a.id, checked: d.approval === a.id,
+              onchange: () => { d.approval = a.id; if (a.id === "readonly") d.capabilities = d.capabilities.filter((x) => x !== "write" && x !== "run"); renderMain(); } }), a.label))),
+            h("div", { class: "field" }, "Where it can be used", h("div", { class: "row" }, [["chat", "Chat"], ["lab", "Lab"]].map(([s, l]) => h("label", { class: "check" }, h("input", { type: "checkbox", "data-space": s, checked: d.spaces.includes(s),
+              onchange: (e) => { d.spaces = e.target.checked ? [...new Set([...d.spaces, s])] : d.spaces.filter((x) => x !== s); } }), l)))),
+            h("p", { class: "muted small" }, "In Chat an agent can at most read files, whatever is ticked. The engine enforces all of this: an agent can never do more than the session it runs in allows.")))),
+        testPanel)];
+  }
+  async function versionsDialog(a) {
+    const r = await attempt(() => api("GET", `/agents/${a.id}/versions`));
+    if (!r) return;
+    modal(`${a.name}: versions`, r.versions.length ? h("div", { class: "box" }, h("table", {}, h("tbody", {}, r.versions.map((v) => h("tr", {}, h("td", {}, `Version ${v.version}`), h("td", { class: "muted" }, new Date(v.updated * 1000).toLocaleString()),
+      h("td", {}, h("button", { type: "button", class: "btn small", onclick: async () => {
+        const back = await attempt(() => api("POST", `/agents/${a.id}/restore`, { version: v.version }));
+        if (back) { closeModal(); toast(`Restored version ${v.version} as version ${back.version}`); await loadAgents(); renderMain(); }
+      } }, "Restore"))))))) : h("p", { class: "muted" }, `Only the current version (${r.current}) exists so far. Each save keeps the one before.`),
+      h("button", { type: "button", class: "btn", onclick: closeModal }, "Close"));
+  }
+  async function exportAgent(a) {
+    const r = await attempt(() => api("GET", `/agents/${a.id}/export`));
+    if (!r) return;
+    const link = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" })), download: `${a.id}.cipher-agent.json` });
+    document.body.append(link); link.click(); link.remove();
+    toast(r.removed ? `Exported. ${r.removed} value(s) that looked secret were replaced by references.` : "Exported. No credentials are ever part of an agent.");
+  }
+  function importAgent() {
+    const picker = h("input", { type: "file", accept: ".json,application/json", onchange: async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      let body; try { body = JSON.parse(await f.text()); } catch { return toast("That file is not an agent export.", true); }
+      const r = await attempt(() => api("POST", "/agents/import", body));
+      if (r) { toast(`Imported ${r.name}. Review its permissions before using it.`); await loadAgents(); editAgent(r); }
+    } });
+    picker.click();
+  }
+  function deleteAgent(a) {
+    modal(`Delete ${a.name}?`, h("p", {}, "The agent and its earlier versions are removed. Sessions that used it keep their history, and will ask you to choose another agent."),
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn danger", onclick: async () => {
+        closeModal(); if (await attempt(() => api("DELETE", `/agents/${a.id}`))) { toast("Deleted"); await loadAgents(); renderMain(); }
+      } }, "Delete")]);
+  }
+  /** The composer's agent picker: who answers in this session. */
+  async function chooseAgent() {
+    if (!S.agents) await loadAgents();
+    const space = chatMode() ? "chat" : "lab";
+    const cur = S.current ? currentInfo().agent : S.nextAgent;
+    const list = (S.agents.agents || []).filter((a) => a.enabled && a.spaces.includes(space));
+    const pick = async (id) => {
+      closeModal();
+      if (!S.current) { S.nextAgent = id; syncComposer(); refreshHead(); return; }
+      const r = await attempt(() => api("POST", `/sessions/${S.current}/settings`, { agent: id }));
+      if (r) { Object.assign(currentInfo(), r); syncComposer(); refreshHead(); toast(id ? `${agentById(id).name} answers from now on` : "Back to the default assistant"); }
+    };
+    modal("Who should answer?", h("div", { class: "ag-pick" },
+      h("button", { type: "button", class: "ag-row" + (!cur ? " on" : ""), onclick: () => pick(null) }, agentIcon({ icon: chatMode() ? "chat" : "cpu", color: "#111" }), h("div", {}, h("b", {}, "Default assistant"), h("div", { class: "muted small" }, chatMode() ? "Answers conversationally" : "The CIPHER-H engineer"))),
+      list.map((a) => h("button", { type: "button", class: "ag-row" + (cur === a.id ? " on" : ""), onclick: () => pick(a.id) }, agentIcon(a),
+        h("div", {}, h("b", {}, a.name), h("div", { class: "muted small" }, a.description || approvalLabel(a.approval))))),
+      !list.length ? h("p", { class: "muted small" }, `No agents for ${space === "chat" ? "Chat" : "Lab"} yet. `, h("button", { type: "button", class: "linkish", onclick: () => { closeModal(); go("agents"); } }, "Open Agent Studio")) : null),
+      h("button", { type: "button", class: "btn", onclick: closeModal }, "Close"));
+  }
+
+  // ---- history --------------------------------------------------------------------------
+  // Every saved session in this project: searchable (names and conversation as the model saw
+  // it, so references, never values), grouped by when it was last used, filed by pin and archive.
+  const HIST_FILTERS = [["all", "All"], ["lab", "Lab"], ["chat", "Chat"], ["pinned", "Pinned"], ["archived", "Archived"]];
+  let histTimer = null;
+  async function loadHistory() {
+    const q = (S.histQ || "").trim();
+    const r = await attempt(() => q ? api("POST", "/history/search", { q }) : api("GET", "/history"));
+    S.hist = r || { enabled: true, sessions: [] };
+    if (S.view === "history") renderMain();
+  }
+  function histGroup(ts) {
+    const d = new Date(ts * 1000), now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((day(now) - day(d)) / 86400000);
+    return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "Previous 7 days" : days < 30 ? "Previous 30 days" : "Older";
+  }
+  async function histSet(s, change, done) {
+    const r = await attempt(() => api("POST", `/history/${s.id}`, change));
+    if (!r) return;
+    if (done) toast(done);
+    await loadHistory();
+    loadSessions().then(renderSessions);
+  }
+  function histRename(s) {
+    const input = h("input", { type: "text", value: s.title || "", maxlength: "120", "aria-label": "Name" });
+    const save = () => { closeModal(); histSet(s, { title: input.value.trim() || null }, "Renamed"); };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+    modal("Rename session", [input, h("p", { class: "muted small" }, "Leave it empty to show the first thing you asked.")],
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn primary", onclick: save }, "Save")]);
+  }
+  async function histExport(s) {
+    const r = await attempt(() => api("GET", `/history/${s.id}/export`));
+    if (!r) return;
+    const a = h("a", { href: URL.createObjectURL(new Blob([r.markdown], { type: "text/markdown" })), download: `${(r.name || "session").replace(/[^\w.-]+/g, "-").slice(0, 60)}.md` });
+    document.body.append(a); a.click(); a.remove();
+    toast("Exported as Markdown. Protected values stay references.");
+  }
+  function histDelete(s) {
+    modal("Delete this session?", [h("p", {}, h("b", {}, s.title || "Untitled session")),
+      h("p", { class: "muted" }, "The conversation is overwritten and removed from this computer. It cannot be brought back. Its audit trail stays on the Audit trails page.")],
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"),
+       h("button", { type: "button", class: "btn danger", onclick: async () => {
+         closeModal();
+         if (await attempt(() => api("DELETE", `/history/${s.id}`))) { toast("Deleted"); loadHistory(); }
+       } }, "Delete")]);
+  }
+  async function histOpen(s) {
+    if (s.open) return openSession(s.id);
+    const opened = await attempt(() => api("POST", "/sessions", { resume: s.id }));
+    if (!opened) return;
+    await attempt(loadSessions);
+    openSession(opened.id);
+  }
+  function historyPage() {
+    if (!S.hist) { loadHistory(); return h("div", { class: "empty" }, "Loading…"); }
+    if (!S.hist.enabled) return h("div", { class: "notice" }, "Sessions are not saved for this project. Run `cipher init` in it to keep them, sealed with your vault key.");
+    const f = S.histFilter || "all";
+    const search = h("input", { type: "search", class: "input", placeholder: "Search names and conversations", value: S.histQ || "", "aria-label": "Search history",
+      oninput: (e) => { S.histQ = e.target.value; clearTimeout(histTimer); histTimer = setTimeout(loadHistory, 250); } });
+    const chips = h("div", { class: "chips", role: "tablist" }, HIST_FILTERS.map(([id, label]) => h("button", { type: "button", role: "tab", class: "chip-btn" + (f === id ? " on" : ""), "aria-selected": f === id ? "true" : "false",
+      onclick: () => { S.histFilter = id; renderMain(); } }, label)));
+    const all = S.hist.sessions || [];
+    const list = all.filter((s) => f === "archived" ? s.archived : !s.archived && (f === "all" || (f === "pinned" ? s.pinned : s.kind === f)));
+    const out = h("div", { class: "hist" });
+    if (!list.length) out.append(h("div", { class: "empty" }, S.histQ ? `Nothing matches “${S.histQ}”.` : f === "archived" ? "Nothing archived." : "No saved sessions yet. Each conversation is saved here after its first reply."));
+    const groups = new Map();
+    for (const s of list) { const g = s.pinned && f !== "archived" ? "Pinned" : histGroup(s.updated); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(s); }
+    for (const g of ["Pinned", "Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"]) {
+      if (!groups.has(g)) continue;
+      out.append(h("h3", { class: "hist-group" }, g));
+      for (const s of groups.get(g)) {
+        const act = (ic, label, fn, cls = "") => h("button", { type: "button", class: "icon-btn " + cls, title: label, "aria-label": `${label}: ${s.title || "Untitled session"}`, onclick: (e) => { e.stopPropagation(); fn(); } }, icon(ic));
+        out.append(h("div", { class: "hist-row", role: "button", tabindex: "0", onclick: () => histOpen(s), onkeydown: (e) => { if (e.key === "Enter") histOpen(s); } },
+          h("span", { class: "hist-kind " + s.kind, title: s.kind === "chat" ? "A conversation" : "Work in this project" }, s.kind === "chat" ? "Chat" : "Lab"),
+          h("div", { class: "hist-main" }, h("div", { class: "hist-title" }, s.pinned ? icon("pin") : null, s.title || "Untitled session", s.open ? h("span", { class: "pill" }, "open") : null),
+            h("div", { class: "muted small" }, `${s.model} · ${s.messages} messages · ${ago(s.updated * 1000)}`),
+            s.match ? h("div", { class: "hist-match small" }, withRefs(s.match)) : null),
+          h("div", { class: "hist-acts" },
+            act("edit", "Rename", () => histRename(s)),
+            act("pin", s.pinned ? "Unpin" : "Pin", () => histSet(s, { pinned: !s.pinned }, s.pinned ? "Unpinned" : "Pinned"), s.pinned ? "on" : ""),
+            act("archive", s.archived ? "Unarchive" : "Archive", () => histSet(s, { archived: !s.archived }, s.archived ? "Back in History" : "Archived")),
+            act("download", "Export as Markdown", () => histExport(s)),
+            act("trash", "Delete", () => histDelete(s), "danger"))));
+      }
+    }
+    return [h("div", { class: "hist-bar" }, h("label", { class: "side-search grow" }, icon("search"), search), chips), out];
   }
 
   // ---- connected apps -----------------------------------------------------------------
