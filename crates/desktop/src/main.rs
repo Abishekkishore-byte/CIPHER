@@ -454,6 +454,13 @@ impl Engine {
     }
 
     fn stop(mut self) {
+        // The engine starts processes of its own (connected apps, helpers), some of them the
+        // same cipher.exe. Stop the whole tree: a survivor keeps the file open, and an update
+        // then cannot replace it.
+        #[cfg(windows)]
+        {
+            let _ = hidden(Command::new("taskkill").args(["/F", "/T", "/PID", &self.child.id().to_string()])).output();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -463,6 +470,8 @@ impl Engine {
 
 struct AppState {
     engine: Mutex<Option<Engine>>,
+    /// Set while an update is being installed: no engine may start, or it would hold cipher.exe.
+    updating: AtomicBool,
     prefs: Mutex<Prefs>,
     /// The port of the engine the window may show; read by the navigation guard.
     port: Arc<AtomicU16>,
@@ -542,11 +551,38 @@ async fn check_for_update(app: AppHandle, asked: bool) {
     // here, or the new copy would install itself again.
     std::env::remove_var("CIPHER_UPDATE_YES");
     std::env::remove_var("CIPHER_UPDATE_REINSTALL");
-    // The engine is a child process whose file the installer replaces: stop it first.
-    stop_engine(&app.state::<AppState>());
-    match update.download_and_install(|_, _| {}, || {}).await {
+    // The installer replaces cipher.exe. Nothing may start an engine from here on, the running
+    // one stops with everything it started, and the install waits until the file is free —
+    // otherwise the installer stops at "cannot write cipher.exe" and never reopens the app.
+    let state = app.state::<AppState>();
+    state.updating.store(true, Ordering::SeqCst);
+    stop_engine(&state);
+    let bytes = match update.download(|_, _| {}, || {}).await {
+        Ok(b) => b,
+        Err(e) => {
+            state.updating.store(false, Ordering::SeqCst);
+            return say("CIPHER-H update", format!("The update could not be downloaded: {e}\n\nNothing was changed."), MessageLevel::Error).await;
+        }
+    };
+    if let Ok(exe) = engine_exe() {
+        let free = || std::fs::OpenOptions::new().append(true).open(&exe).is_ok();
+        for _ in 0..30 {
+            if free() {
+                break;
+            }
+            tokio_sleep(std::time::Duration::from_millis(500)).await;
+        }
+        if !free() {
+            state.updating.store(false, Ordering::SeqCst);
+            return say("CIPHER-H update", format!("{} is still in use by another program, so the update was not installed. Close any CIPHER window or terminal using it, then choose Help → Check for Updates.", exe.display()), MessageLevel::Warning).await;
+        }
+    }
+    match update.install(bytes) {
         Ok(()) => app.restart(),
-        Err(e) => say("CIPHER-H update", format!("The update was not installed: {e}\n\nNothing was changed. You can try again from Help → Check for Updates."), MessageLevel::Error).await,
+        Err(e) => {
+            state.updating.store(false, Ordering::SeqCst);
+            say("CIPHER-H update", format!("The update was not installed: {e}\n\nNothing was changed. You can try again from Help → Check for Updates."), MessageLevel::Error).await
+        }
     }
 }
 
@@ -614,6 +650,9 @@ fn open(app: &AppHandle, project: PathBuf, model: String, base: Option<String>, 
         if keys::status(profile.provider.as_str(), choice_key_env(&choice)).is_none() && keys::profile_status(&profile.provider, &profile.id).is_none() {
             return Err(format!("the active {} profile '{}' has no stored key; choose another profile or add it again", model_label(&model), profile.name));
         }
+    }
+    if state.updating.load(Ordering::SeqCst) {
+        return Err("CIPHER-H is installing an update; it opens again in a moment.".into());
     }
     stop_engine(&state);
     if !demo && !project.is_dir() {
@@ -1250,6 +1289,7 @@ fn main() {
         }))
         .manage(AppState {
             engine: Mutex::new(None),
+            updating: AtomicBool::new(false),
             prefs: Mutex::new(load_prefs()),
             port,
             error: Mutex::new(None),

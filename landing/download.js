@@ -3,7 +3,7 @@
 // newer version, but it is offered only once its files are here — a private GitHub link would
 // ask every visitor to sign in.
 const $ = (id) => document.getElementById(id);
-const BUILT = "0.8.0";
+const BUILT = "0.8.1";
 const latest = await fetch("/api/latest-release").then((r) => r.ok ? r.json() : null).catch(() => null);
 const here = async (file) => fetch(`/downloads/${file}.sha256`, { method: "HEAD" }).then((r) => r.ok).catch(() => false);
 const candidate = latest?.tag?.replace(/^v/, "");

@@ -3,6 +3,19 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.8.1 — 17 December 2026
+
+**Fixed: updates now finish and reopen CIPHER-H**
+- Installing an update could stop at "Error opening file for writing: cipher.exe", so CIPHER-H
+  did not reopen. A process the engine had started was still holding the file. Before
+  installing, CIPHER-H now:
+  - stops the engine together with everything it started;
+  - lets no project open until the update is in;
+  - waits until cipher.exe is free.
+  If the file stays in use, it says so instead of leaving the installer waiting.
+- Updating to this version still uses the old updater. If the installer stops on that message,
+  close CIPHER-H, press Retry, and it finishes. From 0.8.1 on, it does not happen.
+
 ## 0.8.0 — 17 December 2026
 
 **Chat and Lab**

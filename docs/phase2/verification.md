@@ -138,8 +138,10 @@ installer from the site, verified its signature against the built-in public key 
 - PASS — `desktop.json` is byte-identical.
 - PASS — the stored keys are unchanged.
 
-**Not verified:** reopening by itself afterwards. The updater passes `/P /UPDATE /R` to the
-installer, but CIPHER did not come back. The test ran with the screen locked, and the installer
-relaunches through the signed-in user's Explorer session; that is the likely cause. It needs a
-check with someone at the screen. Until then, if CIPHER-H does not reopen after an update, open it
-from the Start menu: the new version is installed.
+**Reopening by itself: root cause found and fixed in 0.8.1.** The earlier guess (a locked screen)
+was wrong. The installer stopped at "Error opening file for writing: cipher.exe" (read from its
+dialog with UI Automation): a process started by the engine survived and held the file, so the
+installer never reached its reopen step. With the file free, the installer finished and reopened
+CIPHER-H by itself (verified by pressing Retry). 0.8.1 stops the engine's whole process tree,
+blocks new engines while updating, and waits until the file is free. The live re-test is in the
+0.8.1 notes.
