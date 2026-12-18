@@ -1,0 +1,4226 @@
+{
+  "components": {
+    "responses": {
+      "Error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "An error, in the standard model."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "properties": {
+          "error": {
+            "properties": {
+              "category": {
+                "enum": [
+                  "validation",
+                  "authentication",
+                  "authorization",
+                  "not_found",
+                  "conflict",
+                  "limits",
+                  "provider",
+                  "internal"
+                ],
+                "type": "string"
+              },
+              "code": {
+                "examples": [
+                  "invalid_request",
+                  "unauthenticated",
+                  "forbidden",
+                  "not_found",
+                  "route_not_found",
+                  "conflict",
+                  "rate_limited",
+                  "provider_error",
+                  "internal"
+                ],
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "retry_after": {
+                "description": "Seconds, for rate_limited and unavailable.",
+                "type": "integer"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "category",
+              "retryable",
+              "request_id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "The engine on this machine. Loopback only; every route but /health and the console sign-in needs a bearer token (viewer reads, operator runs). Values reach clients as references unless the operator asks for them.",
+    "title": "CIPHER-H local API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/agents": {
+      "get": {
+        "operationId": "getAgents",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The owner's agents, with the tools each one gets here.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      },
+      "post": {
+        "operationId": "postAgents",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "object"
+                  },
+                  "space": {
+                    "enum": [
+                      "chat",
+                      "lab"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Create or update an agent; each save keeps the previous version.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/import": {
+      "post": {
+        "operationId": "postAgentsImport",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Import an exported agent as a new one.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/templates": {
+      "get": {
+        "operationId": "getAgentsTemplates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Ready-to-edit agent templates.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/agents/test": {
+      "post": {
+        "operationId": "postAgentsTest",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "object"
+                  },
+                  "space": {
+                    "enum": [
+                      "chat",
+                      "lab"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Run a draft agent on one message in a throwaway session; nothing changes.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/{id}": {
+      "delete": {
+        "operationId": "deleteAgentsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete an agent and its versions.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/{id}/duplicate": {
+      "post": {
+        "operationId": "postAgentsIdDuplicate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Copy an agent.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/{id}/export": {
+      "get": {
+        "operationId": "getAgentsIdExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "An agent to share, with anything secret-looking replaced.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/agents/{id}/restore": {
+      "post": {
+        "operationId": "postAgentsIdRestore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "version": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Bring back an earlier version, as a new version.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/agents/{id}/versions": {
+      "get": {
+        "operationId": "getAgentsIdVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "An agent's earlier versions.",
+        "tags": [
+          "agents"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/apps": {
+      "get": {
+        "operationId": "getApps",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Connected apps (MCP servers) and presets.",
+        "tags": [
+          "apps"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      },
+      "post": {
+        "operationId": "postApps",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Add, toggle or remove a connected app.",
+        "tags": [
+          "apps"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/changes": {
+      "get": {
+        "operationId": "getChanges",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Uncommitted changes in the project, secrets masked.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/files/copy": {
+      "post": {
+        "operationId": "postFilesCopy",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Copy a file or folder inside the project. Never overwrites.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/create": {
+      "post": {
+        "operationId": "postFilesCreate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "dir": {
+                    "type": "boolean"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Create a file (with optional content) or a folder. Never overwrites.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/delete": {
+      "post": {
+        "operationId": "postFilesDelete",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Move a file or folder to .cipher/trash (reversible).",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/edit": {
+      "post": {
+        "operationId": "postFilesEdit",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Open a file for editing: its text with secrets as references, and an edit id.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/index": {
+      "get": {
+        "operationId": "getFilesIndex",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Every file path in the project, for search.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/files/list": {
+      "post": {
+        "operationId": "postFilesList",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "List a folder in the project, under the tools' own rules.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/files/read": {
+      "post": {
+        "operationId": "postFilesRead",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read a file in the project with secrets masked.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/files/rename": {
+      "post": {
+        "operationId": "postFilesRename",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Rename or move a file or folder inside the project. Never overwrites.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/restore": {
+      "post": {
+        "operationId": "postFilesRestore",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "trash": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "trash"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Put a deleted item back where it was.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/reveal": {
+      "post": {
+        "operationId": "postFilesReveal",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Show a file or folder in the system's file manager.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/files/save": {
+      "post": {
+        "operationId": "postFilesSave",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "edit": {
+                    "type": "string"
+                  },
+                  "force": {
+                    "type": "boolean"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edit",
+                  "text"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Save an edit: references become the real values again. Refuses if the file changed since it was opened.",
+        "tags": [
+          "files"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Whether the server is up. Says nothing else.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "public"
+      }
+    },
+    "/history": {
+      "get": {
+        "operationId": "getHistory",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Every saved session with how it is filed: kind, name, pinned, archived.",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/history/search": {
+      "post": {
+        "operationId": "postHistorySearch",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "q": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "q"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Search names and conversations (as the model saw them). Returns matching lines, so operator only.",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/history/{id}": {
+      "delete": {
+        "operationId": "deleteHistoryId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete a saved session for good (its audit trail stays).",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "post": {
+        "operationId": "postHistoryId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "archived": {
+                    "type": "boolean"
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Rename, pin or archive a saved session.",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/history/{id}/export": {
+      "get": {
+        "operationId": "getHistoryIdExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "A session as Markdown, references not values. Operator only: it is the conversation.",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/inspect": {
+      "post": {
+        "operationId": "postInspect",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The privacy playground: what each destination would be sent for one text.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/memory": {
+      "get": {
+        "operationId": "getMemory",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Memories (sealed with the project's key): text, scope, where they apply, on or off, suggested or written by you.",
+        "tags": [
+          "memory"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "post": {
+        "operationId": "postMemory",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "scope": {
+                    "type": "string"
+                  },
+                  "spaces": {
+                    "items": {
+                      "enum": [
+                        "chat",
+                        "lab"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Write a memory {text, scope?, spaces?}. Nothing secret can be saved.",
+        "tags": [
+          "memory"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/memory/{id}": {
+      "delete": {
+        "operationId": "deleteMemoryId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Forget a memory.",
+        "tags": [
+          "memory"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "post": {
+        "operationId": "postMemoryId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "spaces": {
+                    "items": {
+                      "enum": [
+                        "chat",
+                        "lab"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Edit, switch on (approve a suggestion) or off {text?, enabled?, spaces?}.",
+        "tags": [
+          "memory"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Request counts, latency, limits hit, active runs and streams. No bodies, no values.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/model": {
+      "post": {
+        "operationId": "postModel",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "base": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "spec": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "spec"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Switch the model new runs use.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models": {
+      "get": {
+        "operationId": "getModels",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Providers, which are ready, and the current model.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/models/connect": {
+      "post": {
+        "operationId": "postModelsConnect",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Paste any API key: recognise the provider, pick a model, prove it answers.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models/key": {
+      "post": {
+        "operationId": "postModelsKey",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Store a provider key in the OS credential store.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models/key/hint": {
+      "post": {
+        "operationId": "postModelsKeyHint",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Which provider a key looks like it belongs to (nothing stored).",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models/key/remove": {
+      "post": {
+        "operationId": "postModelsKeyRemove",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Remove a stored provider key.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models/list": {
+      "post": {
+        "operationId": "postModelsList",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The models a provider offers to the stored key.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/models/test": {
+      "post": {
+        "operationId": "postModelsTest",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Ask a model one fixed question to prove it answers.",
+        "tags": [
+          "models"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenapiJson",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "This API's contract, generated from the route table the gateway enforces.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/previews": {
+      "get": {
+        "operationId": "getPreviews",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Running previews: command, status (starting, ready, not_answering, failed, stopped), address, recent output.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "post": {
+        "operationId": "postPreviews",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "cwd": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "port": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Start a dev server {command, port?, cwd?} in a terminal; the address is found in its output.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/previews/{id}": {
+      "delete": {
+        "operationId": "deletePreviewsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Stop and forget a preview.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "get": {
+        "operationId": "getPreviewsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One preview's status, address and recent output.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/previews/{id}/screenshot": {
+      "post": {
+        "operationId": "postPreviewsIdScreenshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "height": {
+                    "type": "integer"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "A PNG of the preview (Edge, headless), as a data URL. This machine's addresses only.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/previews/{id}/stop": {
+      "post": {
+        "operationId": "postPreviewsIdStop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Stop the dev server and everything it started.",
+        "tags": [
+          "preview"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/project": {
+      "get": {
+        "operationId": "getProject",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Model, tools and policy for this engine. No data.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/saved": {
+      "get": {
+        "operationId": "getSaved",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Sessions sealed to disk (headers and titles).",
+        "tags": [
+          "history"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions": {
+      "get": {
+        "operationId": "getSessions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Open sessions: counts and titles, never values.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      },
+      "post": {
+        "operationId": "postSessions",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "agent": {
+                    "type": "string"
+                  },
+                  "intent": {
+                    "type": "object"
+                  },
+                  "kind": {
+                    "enum": [
+                      "lab",
+                      "chat"
+                    ],
+                    "type": "string"
+                  },
+                  "passports": {
+                    "type": "array"
+                  },
+                  "require_passports": {
+                    "type": "boolean"
+                  },
+                  "resume": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Create a session (lab or chat), optionally resumed, sealed to an intent, or bound to an agent.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}": {
+      "delete": {
+        "operationId": "deleteSessionsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Close a session (a saved one stays in History).",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "get": {
+        "operationId": "getSessionsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One session's counts and settings.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions/{id}/approve": {
+      "post": {
+        "operationId": "postSessionsIdApprove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approval": {
+                    "type": "integer"
+                  },
+                  "decision": {
+                    "enum": [
+                      "once",
+                      "session",
+                      "deny"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "approval",
+                  "decision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Answer a pending approval: once, for the session, or deny.",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/audit": {
+      "get": {
+        "operationId": "getSessionsIdAudit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The session's audit trail.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions/{id}/cancel": {
+      "post": {
+        "operationId": "postSessionsIdCancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Stop the current run at the next step.",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/checkpoints": {
+      "get": {
+        "operationId": "getSessionsIdCheckpoints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "File changes this session made, for undo.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions/{id}/erase": {
+      "post": {
+        "operationId": "postSessionsIdErase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reference"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Forget one value for good.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/events": {
+      "get": {
+        "operationId": "getSessionsIdEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "A text/event-stream: `step`, `approval` and `done` events, each with an id to resume from."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The current run as a server-sent event stream (step, approval, done), resumable with Last-Event-ID.",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/intent": {
+      "post": {
+        "operationId": "postSessionsIdIntent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Seal the session's intent, once.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/live": {
+      "get": {
+        "operationId": "getSessionsIdLive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The current run: steps, a pending approval, the result (polling).",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/messages": {
+      "get": {
+        "operationId": "getSessionsIdMessages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The conversation as the model saw it: references, never values.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/passports": {
+      "post": {
+        "operationId": "postSessionsIdPassports",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Issue a value's rights passport, once.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/privacy": {
+      "get": {
+        "operationId": "getSessionsIdPrivacy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Privacy counters and a trace per reference. No values.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions/{id}/redo": {
+      "post": {
+        "operationId": "postSessionsIdRedo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Redo the change last undone.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/reveal": {
+      "post": {
+        "operationId": "postSessionsIdReveal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reference"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "What one reference stands for. Recorded in the audit trail.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/revoke": {
+      "post": {
+        "operationId": "postSessionsIdRevoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reference"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Withdraw every right over one reference.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/rewind": {
+      "post": {
+        "operationId": "postSessionsIdRewind",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "before": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "before"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Take a chat back to before one of the owner's messages (edit and resend, regenerate).",
+        "tags": [
+          "chat"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/rights": {
+      "get": {
+        "operationId": "getSessionsIdRights",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The sealed intent, the rules, every rights passport.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/sessions/{id}/run": {
+      "post": {
+        "operationId": "postSessionsIdRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approve": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "attachments": {
+                    "type": "array"
+                  },
+                  "crew": {
+                    "type": "boolean"
+                  },
+                  "goal": {
+                    "type": "string"
+                  },
+                  "interactive": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "enum": [
+                      "ask",
+                      "auto_edits",
+                      "plan"
+                    ],
+                    "type": "string"
+                  },
+                  "power": {
+                    "type": "boolean"
+                  },
+                  "rehydrate": {
+                    "type": "boolean"
+                  },
+                  "send_images": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Run one goal. With \"interactive\": true it returns at once and the run is followed live.",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/settings": {
+      "post": {
+        "operationId": "postSessionsIdSettings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "agent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "context": {
+                    "enum": [
+                      "",
+                      "none",
+                      "project"
+                    ],
+                    "type": "string"
+                  },
+                  "instructions": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Instructions, project context and the agent a session runs as.",
+        "tags": [
+          "chat"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/tool": {
+      "post": {
+        "operationId": "postSessionsIdTool",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approve": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "arguments": {
+                    "type": "object"
+                  },
+                  "rehydrate": {
+                    "type": "boolean"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Call one tool directly, through the same gate as the agent.",
+        "tags": [
+          "runs"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/sessions/{id}/undo": {
+      "post": {
+        "operationId": "postSessionsIdUndo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Undo the session's latest file change, if the file still holds what it wrote.",
+        "tags": [
+          "sessions"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/settings": {
+      "get": {
+        "operationId": "getSettings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Every setting: its value, where it came from (project, user or default), its type and help.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      },
+      "post": {
+        "operationId": "postSettings",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "scope": {
+                    "enum": [
+                      "user",
+                      "project"
+                    ],
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "values"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Change settings {scope: user|project, values}; null removes a value at that scope. All checked before any is saved.",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals": {
+      "get": {
+        "operationId": "getTerminals",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The open terminals: shell, folder, running or exit code, recent commands (masked).",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      },
+      "post": {
+        "operationId": "postTerminals",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "cwd": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "shell": {
+                    "enum": [
+                      "powershell",
+                      "pwsh",
+                      "cmd"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Open a terminal (PowerShell on Windows) in the project or a folder inside it.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals/{id}": {
+      "delete": {
+        "operationId": "deleteTerminalsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Stop and forget a terminal.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals/{id}/events": {
+      "get": {
+        "operationId": "getTerminalsIdEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "A text/event-stream: `step`, `approval` and `done` events, each with an id to resume from."
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Output as server-sent events (output, exit), resumable with Last-Event-ID.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals/{id}/input": {
+      "post": {
+        "operationId": "postTerminalsIdInput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "data": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "data"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Send a line of input. Recorded, masked, in .cipher/activity.log.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals/{id}/output": {
+      "get": {
+        "operationId": "getTerminalsIdOutput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Output after ?after=SEQ, waiting up to ?wait=MS for something new. Secrets are masked.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/terminals/{id}/stop": {
+      "post": {
+        "operationId": "postTerminalsIdStop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Stop the shell and everything it started.",
+        "tags": [
+          "terminals"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/tokens/rotate": {
+      "post": {
+        "operationId": "postTokensRotate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "scope": {
+                    "enum": [
+                      "viewer",
+                      "operator",
+                      "both"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Replace the viewer token, the operator token or both. The old ones stop working at once.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/trails": {
+      "get": {
+        "operationId": "getTrails",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Saved audit trails.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/trails/{id}": {
+      "get": {
+        "operationId": "getTrailsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One saved trail and its receipt check.",
+        "tags": [
+          "security"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/ui/login": {
+      "post": {
+        "operationId": "postUiLogin",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Exchange a one-time console sign-in code for a token (console only).",
+        "tags": [
+          "system"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "public"
+      }
+    },
+    "/workflow-runs": {
+      "get": {
+        "operationId": "getWorkflowRuns",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Runs, newest first: status, each step's status and result (references, never values).",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflow-runs/{id}": {
+      "get": {
+        "operationId": "getWorkflowRunsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One run, with the sessions each step ran in.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflow-runs/{id}/cancel": {
+      "post": {
+        "operationId": "postWorkflowRunsIdCancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Cancel a run, and the agents working for it.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflow-runs/{id}/decide": {
+      "post": {
+        "operationId": "postWorkflowRunsIdDecide",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "continue",
+                      "stop"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "decision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Answer a run waiting at an approval step: continue or stop.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflows": {
+      "get": {
+        "operationId": "getWorkflows",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Saved workflows and teams, with the engine's limits.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      },
+      "post": {
+        "operationId": "postWorkflows",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "workflow": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "workflow"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Create or update a workflow {workflow, create?}; steps are agent, parallel, approval and condition.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflows/templates": {
+      "get": {
+        "operationId": "getWorkflowsTemplates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Ready-made workflows: review then fix, a research team, a security gate.",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "viewer"
+      }
+    },
+    "/workflows/{id}": {
+      "delete": {
+        "operationId": "deleteWorkflowsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Delete a workflow (its past runs stay).",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": false,
+        "x-cipher-scope": "operator"
+      }
+    },
+    "/workflows/{id}/run": {
+      "post": {
+        "operationId": "postWorkflowsIdRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "input": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Start a run {input}. Each agent step runs as a real session, unattended (only the tools the step allows).",
+        "tags": [
+          "workflows"
+        ],
+        "x-cipher-heavy": true,
+        "x-cipher-scope": "operator"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}/api/v1"
+    }
+  ]
+}

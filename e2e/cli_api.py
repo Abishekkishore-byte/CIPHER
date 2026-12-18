@@ -23,7 +23,9 @@ REPO = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get("CIPHER_E2E_DIR", REPO / "target" / "e2e")) / "cli"
 BIN = os.environ.get("CIPHER_BIN", str(REPO / "target" / "release" / "cipher.exe"))
 FIXTURE = str(REPO / "crates" / "mcp" / "tests" / "fixtures" / "server.py").replace("\\", "/")
-ENV = dict(os.environ, CIPHER_HOME=str(ROOT / "home"), CIPHER_CONNECTIONS=str(ROOT / "conn.json"), NO_COLOR="1")
+# This suite is a load generator (dozens of model runs in seconds): the gateway's heavy-call
+# limit is raised for it. e2e/gateway.py tests the limits themselves.
+ENV = dict(os.environ, CIPHER_HOME=str(ROOT / "home"), CIPHER_CONNECTIONS=str(ROOT / "conn.json"), NO_COLOR="1", CIPHER_API_HEAVY_RATE="100000")
 for k in list(ENV):
     if k.endswith("_API_KEY"):
         del ENV[k]

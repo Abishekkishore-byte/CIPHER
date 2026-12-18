@@ -63,6 +63,17 @@ pub(crate) fn load(state: &State, id: &str) -> Option<AgentProfile> {
     read(&path(state.harness.agents.as_deref()?, id)?)
 }
 
+/// A saved agent, or a built-in template used as it is (`code-reviewer`, …). A saved agent with
+/// the same id wins.
+pub(crate) fn resolve(state: &State, id: &str) -> Option<AgentProfile> {
+    load(state, id).or_else(|| {
+        studio::templates().into_iter().find(|t| t.id == id).and_then(|mut t| {
+            t.normalize().ok()?;
+            Some(t)
+        })
+    })
+}
+
 fn all(dir: &Path) -> Vec<AgentProfile> {
     let mut out: Vec<AgentProfile> = fs::read_dir(dir)
         .map(|entries| {

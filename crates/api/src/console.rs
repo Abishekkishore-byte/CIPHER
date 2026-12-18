@@ -52,9 +52,11 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// `frame-src` admits this machine's own dev servers only, for the Preview panel; the frame is
+/// sandboxed and on another origin, so the page inside cannot reach the console.
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; \
-    base-uri 'none'; form-action 'none'";
+    frame-src http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'";
 
 fn now() -> u64 {
     cipher_core::capability::now()
@@ -97,7 +99,7 @@ pub(crate) fn login(state: &State, body: &Value) -> (u16, Value) {
     match hit.map(|i| &mut logins[i]) {
         Some(l) if !l.used && l.expires > at => {
             l.used = true;
-            (200, json!({"token": state.tokens.operator}))
+            (200, json!({"token": state.tokens.read().unwrap().operator.clone()}))
         }
         _ => error(
             401,
@@ -151,6 +153,111 @@ impl Live {
 
     fn running(&self) -> bool {
         self.state.lock().unwrap().running
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running()
+    }
+
+    /// Ask the run to stop at its next step boundary.
+    pub(crate) fn cancel_now(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    /// Wait until the run has something new past what a stream has sent — steps after
+    /// `after`, an approval other than `seen` — or has ended, or `timeout` passes.
+    fn wait_change(&self, after: usize, seen: u64, timeout: Duration) -> Delta {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut st = self.state.lock().unwrap();
+        loop {
+            let fresh = st.steps.len() > after || (st.pending.is_some() && st.pending_id != seen) || !st.running;
+            let now = std::time::Instant::now();
+            if fresh || now >= deadline {
+                return Delta {
+                    steps: st.steps.get(after..).map(<[Value]>::to_vec).unwrap_or_default(),
+                    pending: st.pending.clone().map(|p| (st.pending_id, p)),
+                    result: st.result.clone(),
+                    running: st.running,
+                };
+            }
+            st = self.changed.wait_timeout(st, deadline - now).unwrap().0;
+        }
+    }
+}
+
+struct Delta {
+    steps: Vec<Value>,
+    pending: Option<(u64, Value)>,
+    result: Option<Value>,
+    running: bool,
+}
+
+/// Write a live run as server-sent events on the raw connection, one chunk per event, flushed
+/// as it happens. Event ids are `steps:approval` (e.g. `4:1`), so a client that reconnects with
+/// `Last-Event-ID` gets only what it missed; `done` ends the stream. A quiet run sends a
+/// comment every 15 s so proxies and clients know it is alive.
+pub(crate) fn stream_events(state: &State, request: tiny_http::Request, id: &str, resume: Option<&str>, request_id: &str) {
+    use std::io::Write;
+    let (mut sent, mut seen) = match resume.and_then(|r| r.split_once(':')) {
+        Some((s, a)) => (s.parse::<usize>().unwrap_or(0), a.parse::<u64>().unwrap_or(0)),
+        None => (0, 0),
+    };
+    let finished_before = resume == Some("done");
+    let live = state.live.lock().unwrap().get(id).cloned();
+    let mut w = request.into_writer();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Request-Id: {request_id}\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    let chunk = |w: &mut Box<dyn Write + Send>, data: &str| -> std::io::Result<()> {
+        write!(w, "{:x}\r\n{}\r\n", data.len(), data)?;
+        w.flush()
+    };
+    if w.write_all(head.as_bytes()).and_then(|_| w.flush()).is_err() {
+        return;
+    }
+    let event = |kind: &str, id: &str, data: &Value| format!("id: {id}\nevent: {kind}\ndata: {data}\n\n");
+    let mut ok = true;
+    match live {
+        None => ok = chunk(&mut w, &event("idle", "idle", &json!({"running": false}))).is_ok(),
+        Some(_) if finished_before => {}
+        Some(live) => loop {
+            let delta = live.wait_change(sent, seen, Duration::from_secs(15));
+            let mut wrote = false;
+            for step in &delta.steps {
+                sent += 1;
+                wrote = true;
+                if chunk(&mut w, &event("step", &format!("{sent}:{seen}"), step)).is_err() {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+            if let Some((pid, pending)) = &delta.pending {
+                if *pid != seen {
+                    seen = *pid;
+                    wrote = true;
+                    if chunk(&mut w, &event("approval", &format!("{sent}:{seen}"), pending)).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !delta.running {
+                let result = delta.result.unwrap_or_else(|| json!({"stopped": "unknown"}));
+                ok = chunk(&mut w, &event("done", "done", &result)).is_ok();
+                break;
+            }
+            if !wrote && chunk(&mut w, ": keep-alive\n\n").is_err() {
+                ok = false;
+                break;
+            }
+        },
+    }
+    if ok {
+        let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush());
     }
 }
 
@@ -263,7 +370,7 @@ pub(crate) fn start_live(state: &Arc<State>, id: &str, body: &Value) -> (u16, Va
     }
     // An agent's approval policy is a ceiling on what goes ahead unasked: "ask" overrides the
     // composer's auto-accept, "edits" lets file edits through and nothing else.
-    if let Some(profile) = agent_id.as_deref().and_then(|a| crate::agents::load(state, a)) {
+    if let Some(profile) = agent_id.as_deref().and_then(|a| crate::agents::resolve(state, a)) {
         match profile.approval.as_str() {
             "edits" => named.extend(profile.auto_approved(&state.harness.registry.specs())),
             _ => named.clear(),

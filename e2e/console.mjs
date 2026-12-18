@@ -5,6 +5,7 @@ import { WORK, BIN, FIXTURE } from "./paths.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import http from "node:http";
+import { join } from "node:path";
 
 const A = `${WORK}/console`;
 const S = A;
@@ -377,6 +378,148 @@ try {
   await click(".composer .cbtn", "Default");
   check("the Lab's agent picker offers Lab agents only", await waitFor(`document.querySelector('.ag-pick')`, 3000) && (await text(".ag-pick")).includes("Senior Code Reviewer") && !(await text(".ag-pick")).includes("Trip Planner"));
   await click(".modal .btn", "Close");
+
+  // ---- Lab files: create, edit (secrets stay references), rename, delete and undo ---------
+  await click(".new-session");
+  await sleep(300);
+  await js(`location.hash = '#/files'`);
+  await waitFor(`document.querySelector('#panel .p-body')`, 5000);
+  await js(`document.querySelector('#panel [aria-label="Back to the files"]')?.click()`);
+  check("the Files panel opens", await waitFor(`document.querySelector('#panel .tree')`, 8000), await text("#panel"));
+  await js(`document.querySelector('#panel [aria-label="New file"]').click()`);
+  await waitFor(`document.querySelector('.modal input')`);
+  await js(`document.querySelector('.modal input').value = 'scratch.txt'`);
+  await click(".modal .btn", "OK");
+  check("New file creates it and opens the editor", await waitFor(`document.querySelector('.editor-area')`, 5000) && existsSync(join(PROJ, "scratch.txt")));
+  await js(`const a = document.querySelector('.editor-area'); a.value = 'first line\\nsecond line'; a.dispatchEvent(new Event('input'))`);
+  await click("#panel .btn", "Save");
+  await sleep(800);
+  check("Save writes the file", readFileSync(join(PROJ, "scratch.txt"), "utf8") === "first line\nsecond line");
+  await click("#panel [aria-label='Close the editor']");
+  await sleep(500);
+  await js(`document.querySelector('#panel [aria-label="Back to the files"]').click()`);
+  await waitFor(`document.querySelector('#panel .file-line[data-path="config.py"]')`);
+  await js(`document.querySelector('#panel .file-line[data-path="config.py"] [title="Edit"]').click()`);
+  check("editing a file with secrets shows references, never the values", await waitFor(`document.querySelector('.editor-area')`, 5000) && (await js(`return document.querySelector('.editor-area').value`)).includes("CREDENTIAL_01") && !(await text("body")).includes(key));
+  check("…and says so", (await text("#panel .notice")).includes("reference"));
+  await js(`const a = document.querySelector('.editor-area'); a.value = a.value.replace(/TIMEOUT = \\d+/, 'TIMEOUT = 77'); a.dispatchEvent(new Event('input'))`);
+  await click("#panel .btn", "Save");
+  await sleep(800);
+  check("saving puts the real secret back: the key on disk is intact", config().includes("TIMEOUT = 77") && config().includes(key));
+  await click("#panel [aria-label='Close the editor']");
+  await sleep(400);
+  await js(`document.querySelector('#panel [aria-label="Back to the files"]')?.click()`);
+  await waitFor(`document.querySelector('#panel .file-line[data-path="scratch.txt"]')`);
+  await js(`document.querySelector('#panel .file-line[data-path="scratch.txt"] [title="Rename or move"]').click()`);
+  await waitFor(`document.querySelector('.modal input')`);
+  await js(`document.querySelector('.modal input').value = 'notes/scratch-moved.txt'`);
+  await click(".modal .btn", "OK");
+  await sleep(900);
+  check("Rename moves it into another folder", existsSync(join(PROJ, "notes", "scratch-moved.txt")) && !existsSync(join(PROJ, "scratch.txt")));
+  await js(`const row = document.querySelector('#panel .file-line[data-path="notes"] .file-row'); if (row.getAttribute('aria-expanded') !== 'true') row.click()`);
+  await waitFor(`document.querySelector('#panel .file-line[data-path="notes/scratch-moved.txt"]')`);
+  await js(`document.querySelector('#panel .file-line[data-path="notes/scratch-moved.txt"] [title="Delete"]').click()`);
+  await click(".modal .btn", "Delete");
+  await sleep(900);
+  check("Delete moves it to the project's trash", !existsSync(join(PROJ, "notes", "scratch-moved.txt")) && existsSync(join(PROJ, ".cipher", "trash")));
+  await click("#toasts .linkish", "Undo");
+  await sleep(900);
+  check("…and Undo brings it back", existsSync(join(PROJ, "notes", "scratch-moved.txt")));
+  const escape = await js(`const r = await fetch('/api/v1/files/create', { method: 'POST', headers: { Authorization: 'Bearer ' + sessionStorage.getItem('cipher.console.token'), 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '../outside.txt' }) }); return r.status`);
+  check("a path outside the project is refused", escape === 403 && !existsSync(join(PROJ, "..", "outside.txt")));
+  check("every operation is in the activity log, without contents", (() => { const log = readFileSync(join(PROJ, ".cipher", "activity.log"), "utf8"); return ["create_file", "save", "move", "delete", "restore"].every((op) => log.includes(`"${op}"`)) && !log.includes(key); })());
+  await click("#panel [aria-label='Close the panel']");
+
+  // ---- the terminal: a real shell in the project --------------------------------------------
+  await js(`location.hash = '#/terminal'`);
+  await click("#panel .btn", "Open a terminal");
+  check("a terminal opens in the project", await waitFor(`document.querySelector('.term-in') && !document.querySelector('.term-in').disabled`, 10000), await text("#panel"));
+  await js(`document.querySelector('.term-in').focus()`);
+  await p.type("Get-Content config.py; Write-Output ('ran-' + (6*7))");
+  await p.key("Enter");
+  check("a command runs and its output appears", await waitFor(`document.querySelector('.term-out').textContent.includes('ran-42')`, 15000), await text(".term-out"));
+  check("…with the secret in it masked", !(await text(".term-out")).includes(key) && (await text(".term-out")).includes("«credential»"));
+  await p.key("ArrowUp");
+  check("Up brings back the last command", (await js(`return document.querySelector('.term-in').value`)).startsWith("Get-Content config.py"));
+  await js(`document.querySelector('.term-in').value = ''`);
+  await js(`document.querySelector('#panel [aria-label="Stop"]').click()`);
+  check("Stop ends it", await waitFor(`document.querySelector('.term-in').disabled`, 8000));
+  check("the commands are recorded without the secret", (() => { const log = readFileSync(join(PROJ, ".cipher", "activity.log"), "utf8"); return log.includes("terminal_command") && log.includes("Get-Content config.py") && !log.includes(key); })());
+  await click("#panel [aria-label='Close the panel']");
+
+  // ---- preview: a real dev server ---------------------------------------------------------
+  writeFileSync(join(PROJ, "index.html"), "<!doctype html><title>Preview test</title><h1 id=hello>Hello from the preview</h1>");
+  const previewPort = await new Promise((ok) => { const srv = http.createServer(); srv.listen(0, "127.0.0.1", () => { const p2 = srv.address().port; srv.close(() => ok(p2)); }); });
+  await js(`location.hash = '#/preview'`);
+  await waitFor(`document.querySelector('#panel input[aria-label="Dev server command"]')`, 5000);
+  await js(`document.querySelector('#panel input[aria-label="Dev server command"]').value = 'python -m http.server ${previewPort} --bind 127.0.0.1'`);
+  await click("#panel .btn", "Start preview");
+  check("a dev server starts and its address is found", await waitFor(`document.querySelector('#panel .pill.ok') && document.querySelector('#panel code').textContent.includes(':${previewPort}/')`, 30000), await text("#panel"));
+  check("…and the page is shown in the panel", await js(`return document.querySelector('.preview-frame')?.getAttribute('src')`) === `http://127.0.0.1:${previewPort}/`);
+  await click("#panel .btn", "Screenshot");
+  check("Screenshot captures the page", await waitFor(`document.querySelector('.preview-shot img') && document.querySelector('.preview-shot img').src.startsWith('data:image/png;base64,')`, 45000), await text("#panel"));
+  await js(`document.querySelector('#panel [aria-label="Stop the preview"]').click()`);
+  check("Stop ends the dev server", await waitFor(`!document.querySelector('#panel .pill.ok')`, 15000) && await (async () => { for (let i = 0; i < 20; i++) { const up = await new Promise((ok) => { const r = http.get({ host: "127.0.0.1", port: previewPort, path: "/", timeout: 500 }, () => ok(true)); r.on("error", () => ok(false)); r.on("timeout", () => { r.destroy(); ok(false); }); }); if (!up) return true; await sleep(300); } return false; })());
+  await js(`document.querySelector('#panel [aria-label="Close the preview"]').click()`);
+  await click("#panel [aria-label='Close the panel']");
+
+  // ---- workflows and teams ---------------------------------------------------------------
+  await js(`location.hash = '#/workflows'`);
+  check("Workflows shows the templates", await waitFor(`[...document.querySelectorAll('.wf-tpls .tpl')].some(t => t.textContent.includes('Review, then fix'))`, 8000), await text("#main"));
+  await click(".wf-tpls .tpl", "Review, then fix");
+  check("a template opens in the builder with its steps", await waitFor(`document.querySelectorAll('.wf-step').length === 3`, 5000));
+  await click("[data-action=save-workflow]");
+  check("saving lists it", await waitFor(`[...document.querySelectorAll('.ag-card h3')].some(h => h.textContent === 'Review, then fix')`, 5000));
+  await js(`[...document.querySelectorAll('.ag-card')].find(c => c.textContent.includes('Review, then fix')).querySelector('.btn.primary').click()`);
+  await waitFor(`document.querySelector('.modal textarea')`);
+  await js(`document.querySelector('.modal textarea').value = 'Look at config.py'`);
+  await click(".modal .btn", "Run");
+  check("a run starts and waits for your approval after the review", await waitFor(`[...document.querySelectorAll('.run-step.waiting')].length === 1`, 60000), await text("#main"));
+  check("…the review step links to its session", (await text(".run-step.done .btn")).includes("Open session"));
+  await click(".run-step.waiting .btn", "Continue");
+  check("Continue runs the rest to the end", await waitFor(`document.querySelectorAll('.run-step.done').length === 3`, 90000), await text("#main"));
+  check("…and no secret is on the page", !(await text("body")).includes(key));
+  await js(`location.hash = '#/workflows'`);
+  check("the run is in the list", await waitFor(`[...document.querySelectorAll('.hist-row')].some(r => r.textContent.includes('Review, then fix') && r.textContent.includes('done'))`, 8000));
+  await js(`location.hash = '#/chat'`);
+  await sleep(400);
+
+  // ---- memory --------------------------------------------------------------------------
+  await js(`location.hash = '#/memory'`);
+  await waitFor(`document.querySelector('[aria-label="New memory"]')`, 6000);
+  await js(`document.querySelector('[aria-label="New memory"]').value = 'We deploy with GitHub Actions'`);
+  await click(".box .btn", "Remember");
+  check("a memory can be written on the Memory page", await waitFor(`[...document.querySelectorAll('.mem-text')].some(t => t.textContent === 'We deploy with GitHub Actions')`, 5000));
+  await js(`document.querySelector('[aria-label="New memory"]').value = 'Remember that the admin password is hunter2'`);
+  await click(".box .btn", "Remember");
+  await sleep(600);
+  check("…but nothing secret", !(await text(".mem-list")).includes("hunter2") && (await toasts()).includes("not saved"));
+  await js(`location.hash = '#/chat'`);
+  await sleep(300);
+  await click(".spaces .space", "Lab");
+  await click(".new-session");
+  await send("Always use pytest for tests");
+  await idle();
+  await js(`location.hash = '#/memory'`);
+  check("a lasting statement turns into a suggestion to keep", await waitFor(`document.querySelector('.mem-row.suggested') && document.querySelector('.mem-row.suggested').textContent.includes('Always use pytest for tests')`, 6000), await text("#main"));
+  await click(".mem-row.suggested .btn", "Keep");
+  check("Keep switches it on", await waitFor(`!document.querySelector('.mem-row.suggested') && [...document.querySelectorAll('.mem-row:not(.off) .mem-text')].some(t => t.textContent.includes('pytest'))`, 5000));
+  await js(`location.hash = '#/chat'`);
+  await sleep(300);
+
+  // ---- preferences ----------------------------------------------------------------------
+  await js(`location.hash = '#/settings'`);
+  check("Settings lists the engine's preferences with their source", await waitFor(`document.querySelector('[data-setting="terminal.shell"]') && document.querySelector('.prefs').textContent.includes('from the default')`, 8000));
+  await js(`const s = document.querySelector('[data-setting="preview.default_command"]'); s.value = 'python -m http.server 9000'; s.dispatchEvent(new Event('input'))`);
+  await js(`[...document.querySelector('[data-setting="preview.default_command"]').closest('.pref-row').querySelectorAll('[data-save]')].find(b => b.dataset.save === 'project').click()`);
+  check("saving for this project shows the new source", await waitFor(`[...document.querySelectorAll('.pref-row')].some(r => r.textContent.includes('Dev server command') && r.textContent.includes('from this project'))`, 5000));
+  check("…and it is written to the project's settings file", readFileSync(join(PROJ, ".cipher", "settings.json"), "utf8").includes("python -m http.server 9000"));
+  await js(`[...document.querySelectorAll('.pref-row')].find(r => r.textContent.includes('Dev server command')).querySelector('button[title^="Remove"]').click()`);
+  check("Reset removes it again", await waitFor(`[...document.querySelectorAll('.pref-row')].some(r => r.textContent.includes('Dev server command') && r.textContent.includes('from the default'))`, 5000) && !readFileSync(join(PROJ, ".cipher", "settings.json"), "utf8").includes("http.server 9000"));
+  await js(`const i = document.querySelector('[aria-label="Search settings"]'); i.value = 'shell'; i.dispatchEvent(new Event('input'))`);
+  check("settings can be searched", await waitFor(`document.querySelectorAll('.pref-row').length === 1`, 3000));
+  await js(`location.hash = '#/chat'`);
+  await sleep(300);
 
   // ---- search palette ------------------------------------------------------------------
   await p.key("k", { ctrl: true });

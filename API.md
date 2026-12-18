@@ -20,6 +20,37 @@ curl -s -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json"
      -d '{}' http://127.0.0.1:4717/sessions
 ```
 
+## The gateway (v1)
+
+Every route is declared once, in `crates/api/src/gateway.rs`. The gateway enforces scope from
+that table before any handler runs, and publishes the same table as the contract:
+[`docs/api/openapi.json`](docs/api/openapi.json), or `GET /api/v1/openapi.json` on a running
+engine.
+
+| | |
+|---|---|
+| versions | `/api/v1/...` is the stable surface. The unprefixed paths below are the same routes and remain supported. |
+| request ids | Every response has `X-Request-Id`: yours, if you send a safe one (1–64 of `A-Za-z0-9._-`), otherwise `req_…`. v1 responses add `X-API-Version: 1`. |
+| errors | v1: `{"error": {"code", "message", "category", "retryable", "request_id", "retry_after"?}}`. Unprefixed: `"error": "message"`, with the same fields beside it. Messages never contain secrets or your home folder. |
+| codes | `invalid_request`, `unauthenticated`, `forbidden`, `not_found`, `route_not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `unsupported_media_type`, `rate_limited`, `overloaded`, `provider_error`, `internal` |
+| unknown routes | Without a valid token: `401` (route names are not disclosed). With one: `404 route_not_found`, or `405 method_not_allowed` with the methods that work. |
+| rate limits | Per token: 1200 requests a minute in bursts of 300. Routes that call a model or run tools: 120 a minute in bursts of 30. Over the limit: `429` with `Retry-After`. Set with `CIPHER_API_RATE` and `CIPHER_API_HEAVY_RATE`. |
+| capacity | At most 64 requests in flight and 16 event streams; beyond that, `503` (retryable). |
+| streaming | `GET /api/v1/sessions/{id}/events` (operator) is a `text/event-stream` of the current run: `step`, `approval`, `done` (or `idle`). Ids look like `4:1`; send `Last-Event-ID` to resume after the last one you received. A comment every 15 s keeps it alive. |
+| tokens | `POST /api/v1/tokens/rotate {"scope": "viewer" \| "operator" \| "both"}` (operator). The old token stops working at once; the response holds the new one. |
+| metrics | `GET /api/v1/metrics` (viewer): requests, errors, limits hit, latency percentiles, per-route counts, in-flight requests, streams, sessions, runs. No bodies, tokens or values. |
+| logs | `CIPHER_API_LOG=1`: one JSON line per request on stderr (time, request id, method, route, status, ms). Never a body. |
+
+Conversation is operator-only:
+- `GET /sessions/{id}/messages`
+- `POST /history/search`
+- `GET /history/{id}/export`
+- `GET /sessions/{id}/events`
+
+```bash
+curl -N -H "Authorization: Bearer $OPERATOR" http://127.0.0.1:4717/api/v1/sessions/$ID/events
+```
+
 ## Endpoints
 
 | method | path | scope | body | returns |

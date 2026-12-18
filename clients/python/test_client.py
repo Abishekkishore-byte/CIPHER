@@ -141,6 +141,28 @@ def main() -> int:
         except CipherError as e:
             check("a viewer cannot revoke", e.status == 403, e)
 
+    # The gateway: error model, request ids, the contract, metrics, a live run streamed.
+    try:
+        operator.open("no-such-session").info()
+        check("a missing session is an error", False, "it was found")
+    except CipherError as e:
+        check("errors carry a code and a request id", e.code == "not_found" and bool(e.request_id) and e.status == 404, (e.code, e.request_id))
+    spec = operator.openapi()
+    check("the contract is published", spec.get("openapi", "").startswith("3.1") and "/sessions/{id}/events" in spec.get("paths", {}))
+    m = viewer.metrics()
+    check("metrics count requests", m.get("requests", 0) > 0, m.get("requests"))
+    with operator.session() as s:
+        s.start(f"Set TIMEOUT to 41 in {TARGET}")
+        kinds, seen, answered = [], [], False
+        for ev in s.events():
+            kinds.append(ev["event"])
+            seen.append(ev)
+            if ev["event"] == "approval" and not answered:
+                answered = True
+                s.answer(ev["data"], "deny")
+        check("a live run streams steps, an approval and done", "approval" in kinds and kinds[-1] == "done", kinds)
+        no_secret("the event stream", seen)
+
     print()
     if failures:
         print(f"{len(failures)} failed: {', '.join(failures)}")

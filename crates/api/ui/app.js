@@ -19,8 +19,8 @@
     { id: "auto_edits", label: "Auto-accept edits", icon: "zap", note: "Edits files in this project without asking. Still asks before commands and apps." },
     { id: "plan", label: "Plan mode", icon: "tasks", note: "Reads only, then replies with a plan. Nothing is changed." },
   ];
-  const PAGES = ["history", "agents", "agent-edit", "apps", "protection", "audit", "playground", "settings"];
-  const PANELS = [["changes", "Changes", "diff"], ["files", "Files", "folder"], ["values", "Values", "key"], ["audit", "Audit", "receipt"]];
+  const PAGES = ["history", "memory", "agents", "agent-edit", "workflows", "workflow-edit", "workflow-run", "apps", "protection", "audit", "playground", "settings"];
+  const PANELS = [["changes", "Changes", "diff"], ["files", "Files", "folder"], ["terminal", "Terminal", "terminal"], ["preview", "Preview", "eye"], ["values", "Values", "key"], ["audit", "Audit", "receipt"]];
   // A conversation has no project tools to show: its panel is what shapes it, and its privacy.
   const CHAT_PANELS = [["context", "Context", "sliders"], ["values", "Values", "key"], ["audit", "Audit", "receipt"]];
 
@@ -28,7 +28,7 @@
     token: read(TOKEN_KEY), project: null, sessions: [], titles: new Map(), view: "chat", current: null,
     data: null, live: null, known: new Set(), revoked: new Set(), revealed: new Map(), open: new Set(), filters: new Set(),
     trails: null, trail: null, crew: false, power: (() => { const v = local("cipher.power"); return v === "true" ? true : v === "false" ? false : null; })(), models: null, apps: null, changes: null, index: null,
-    files: { entries: new Map(), expanded: new Set([""]), selected: null, content: null },
+    files: { entries: new Map(), expanded: new Set([""]), selected: null, content: null, editing: null },
     playground: { text: "Send ₹25,000 to Ravi's account ending 8832.", purpose: "", stage: "execute", result: null },
     diffOpen: new Set(),
     mode: MODES.some((m) => m.id === local("cipher.mode")) ? local("cipher.mode") : "ask",
@@ -81,6 +81,7 @@
     plus: [["path", { d: "M12 5v14M5 12h14" }]],
     up: [["path", { d: "M12 19V5M5.5 11.5 12 5l6.5 6.5" }]],
     stop: [["rect", { x: 7, y: 7, width: 10, height: 10, rx: 2 }]],
+    terminal: [["rect", { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ["path", { d: "m7 9 3 3-3 3M12 15h5" }]],
     at: [["circle", { cx: 12, cy: 12, r: 4 }], ["path", { d: "M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1" }]],
     term: [["path", { d: "m4 17 6-6-6-6M12 19h8" }]],
     pencil: [["path", { d: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" }]],
@@ -103,6 +104,8 @@
     trash: [["path", { d: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" }]],
     pin: [["path", { d: "M9 4h6l-1 6 3 3H7l3-3zM12 13v8" }]],
     chat: [["path", { d: "M4 5h16v11H9l-5 4z" }]],
+    flow: [["rect", { x: 3, y: 3, width: 6, height: 6, rx: 1.5 }], ["rect", { x: 15, y: 15, width: 6, height: 6, rx: 1.5 }], ["path", { d: "M9 6h4a2 2 0 0 1 2 2v7" }]],
+    chevUp: [["path", { d: "m6 15 6-6 6 6" }]],
     copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M5 15V5a1 1 0 0 1 1-1h9" }]],
     redo: [["path", { d: "M20 12a8 8 0 1 1-2.3-5.6L20 9" }], ["path", { d: "M20 4v5h-5" }]],
     archive: [["rect", { x: 3, y: 4, width: 18, height: 5, rx: 1 }], ["path", { d: "M5 9v10h14V9M10 13h4" }]],
@@ -604,6 +607,8 @@
     // A turn that ended badly says why in the conversation, not only in a toast that fades:
     // "model error" alone left the owner guessing that their API key had been refused.
     S.failed = null;
+    if (result.routing && result.stopped === "done") toast(`${result.routing.from} did not answer, so ${result.routing.to} did (your fallback policy: ${result.routing.policy.replace("_", " ")}).`);
+    else if (result.model_note) toast(result.model_note);
     if (result.error) { toast(result.error, true); S.failed = { id, stopped: result.stopped || "error", text: result.error }; }
     else if (result.stopped && result.stopped !== "done") {
       toast(`Stopped: ${String(result.stopped).replace(/_/g, " ")}`);
@@ -646,7 +651,9 @@
     $("app").classList.remove("side-open");
     if (view === "audit") { S.trail = null; loadTrails(); }
     if (view === "history") S.hist = null;
+    if (view === "memory") S.mem = null;
     if (view === "agents") S.agents = null;
+    if (view === "workflows") S.wf = null;
     mark();
     renderAll();
     $("main").focus({ preventScroll: true });
@@ -668,6 +675,8 @@
       if (v === "audit") { S.trail = null; loadTrails(); }
       if (v === "history") S.hist = null;
       if (v === "agents") S.agents = null;
+      if (v === "workflows") S.wf = null;
+      if (v === "memory") S.mem = null;
       if (v === "agent-edit" && !S.agentEdit) S.view = "agents";
       renderAll();
       return true;
@@ -741,7 +750,7 @@
     // Two links for everyday use; the privacy tools fold into one group, open when one is in view.
     const privacy = [["protection", "shield", "Protection"], ["audit", "receipt", "Audit trails"], ["playground", "flask", "Privacy playground"]];
     const inPrivacy = privacy.some(([v]) => v === S.view);
-    foot.append(item(["agents", "users", "Agents"]), item(["history", "history", "History"]), item(["apps", "plug", "Connected apps"]), item(["settings", "sliders", "Settings"]),
+    foot.append(item(["agents", "users", "Agents"]), item(["workflows", "flow", "Workflows"]), item(["history", "history", "History"]), item(["memory", "book", "Memory"]), item(["apps", "plug", "Connected apps"]), item(["settings", "sliders", "Settings"]),
       h("details", { class: "nav-group", open: inPrivacy ? true : null },
         h("summary", { class: "nav-item" }, icon("lock"), "Privacy", h("span", { class: "count" }, "3")), privacy.map(item)));
     foot.append(h("div", { class: "side-meta" },
@@ -754,7 +763,8 @@
   function renderMain() {
     const main = clear($("main"));
     if (S.view === "chat") return chatMain(main);
-    const pages = { history: ["History", historyPage], agents: ["Agent Studio", agentsPage], "agent-edit": ["Agent Studio", agentEditPage], apps: ["Connected apps", appsPage], protection: ["Protection", protectionPage], audit: ["Audit trails", auditPage],
+    const pages = { history: ["History", historyPage], memory: ["Memory", memoryPage], agents: ["Agent Studio", agentsPage], "agent-edit": ["Agent Studio", agentEditPage],
+      workflows: ["Workflows and teams", workflowsPage], "workflow-edit": ["Workflows and teams", workflowEditPage], "workflow-run": ["Workflow run", runPage], apps: ["Connected apps", appsPage], protection: ["Protection", protectionPage], audit: ["Audit trails", auditPage],
       playground: ["Privacy playground", playgroundPage], settings: ["Settings", settingsPage] };
     const [title, fn] = pages[S.view] || pages.settings;
     S.ui = null;
@@ -1221,7 +1231,7 @@
     const key = [S.panel, S.valueRef, S.files.selected].join("|");
     const prev = $("p-body");
     const top = prev && panel.dataset.key === key ? prev.scrollTop : 0;
-    const bodies = { changes: changesPanel, files: filesPanel, values: valuesPanel, audit: auditPanel, context: contextPanel };
+    const bodies = { changes: changesPanel, files: filesPanel, terminal: terminalPanel, preview: previewPanel, values: valuesPanel, audit: auditPanel, context: contextPanel };
     clear(panel).append(
       h("div", { class: "p-head" }, h("div", { class: "tabs", role: "tablist" }, panelsFor().map(([id, label]) =>
         h("button", { type: "button", role: "tab", class: "tab", "aria-selected": S.panel === id ? "true" : "false", onclick: () => setPanel(id) }, label))),
@@ -1311,9 +1321,248 @@
     renderPanelIf("files");
   }
   function showFile(path) { setPanel("files"); openFile(path); }
+
+
+
+  // ---- preview --------------------------------------------------------------------------
+  // The project's dev server, run by the engine in a terminal; the page in a sandboxed frame.
+  let previewTimer = null;
+  async function startPreview(command, port) {
+    const body = { command };
+    if (port) body.port = Number(port);
+    const r = await attempt(() => api("POST", "/previews", body));
+    if (!r) return;
+    S.preview = r;
+    local("cipher.preview.command", command);
+    renderPanelIf("preview");
+    watchPreview();
+  }
+  function watchPreview() {
+    clearTimeout(previewTimer);
+    const tick = async () => {
+      if (!S.preview || S.panel !== "preview") return;
+      const r = await attempt(() => api("GET", `/previews/${S.preview.id}`));
+      if (!r || !S.preview) return;
+      const changed = r.status !== S.preview.status || r.url !== S.preview.url;
+      S.preview = { ...S.preview, ...r };
+      if (changed) renderPanelIf("preview");
+      else { const log = document.querySelector(".preview-log"); if (log) log.textContent = r.log; }
+      if (["starting", "ready", "not_answering"].includes(r.status)) previewTimer = setTimeout(tick, r.status === "ready" ? 4000 : 1200);
+    };
+    previewTimer = setTimeout(tick, 600);
+  }
+  function previewPanel() {
+    const P = S.preview;
+    if (!P) {
+      const cmd = h("input", { class: "input", type: "text", value: local("cipher.preview.command") || (setting("preview.default_command") || {}).value || "", placeholder: "npm run dev", spellcheck: "false", "aria-label": "Dev server command" });
+      const port = h("input", { class: "input", type: "number", min: "1", max: "65535", placeholder: "auto", "aria-label": "Port", style: "max-width:110px" });
+      const go = () => cmd.value.trim() && startPreview(cmd.value.trim(), port.value.trim());
+      cmd.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      setTimeout(() => cmd.focus(), 0);
+      return [h("div", { class: "section-title" }, icon("eye"), h("span", { class: "grow" }, "Preview")),
+        h("p", { class: "muted small" }, `Start your project's dev server. CIPHER runs it in a terminal in ${projectName()}, finds its local address in the output, and shows the page here.`),
+        h("label", { class: "field" }, "Command", cmd),
+        h("div", { class: "row" }, h("label", { class: "field" }, "Port (if it does not print one)", port), h("span", { class: "grow" }),
+          h("button", { type: "button", class: "btn primary", onclick: go }, icon("eye"), "Start preview")),
+        h("div", { class: "chips" }, ["npm run dev", "npm start", "python -m http.server 8000", "cargo run"].map((c) => h("button", { type: "button", class: "chip-btn", onclick: () => { cmd.value = c; cmd.focus(); } }, c)))];
+    }
+    const status = { starting: "starting…", ready: "ready", not_answering: "not answering", failed: "failed", stopped: "stopped" }[P.status] || P.status;
+    const live = P.status === "ready";
+    const open = P.url ? h("a", { class: "btn small", href: P.url, target: HOSTED ? "_self" : "_blank", rel: "noopener noreferrer" }, "Open in browser") : null;
+    const shot = h("button", { type: "button", class: "btn small", disabled: !live, onclick: async (e) => {
+      e.target.disabled = true; e.target.textContent = "Capturing…";
+      const r = await attempt(() => api("POST", `/previews/${P.id}/screenshot`, {}));
+      S.preview.shot = r && r.image; renderPanelIf("preview");
+    } }, "Screenshot");
+    const stop = h("button", { type: "button", class: "icon-btn", title: "Stop the dev server", "aria-label": "Stop the preview", onclick: async () => {
+      if (await attempt(() => api("POST", `/previews/${P.id}/stop`, {}))) { toast("Stopped the dev server"); watchPreview(); }
+    } }, icon("stop"));
+    const close = h("button", { type: "button", class: "icon-btn", title: "Close", "aria-label": "Close the preview", onclick: async () => {
+      await attempt(() => api("DELETE", `/previews/${P.id}`)); S.preview = null; clearTimeout(previewTimer); renderPanelIf("preview");
+    } }, icon("x"));
+    return [h("div", { class: "section-title" }, icon("eye"), h("span", { class: "grow", title: P.command }, P.command),
+        h("span", { class: "pill" + (live ? " ok" : P.status === "failed" ? " warn" : "") }, status), live || P.status === "starting" ? stop : null, close),
+      h("div", { class: "row small" }, P.url ? h("code", {}, P.url) : h("span", { class: "muted" }, "waiting for an address…"), h("span", { class: "grow" }), open, shot),
+      live ? h("iframe", { class: "preview-frame", src: P.url, title: "Preview", sandbox: "allow-scripts allow-forms allow-same-origin allow-popups allow-modals" }) : null,
+      P.shot ? h("figure", { class: "preview-shot" }, h("img", { src: P.shot, alt: "Screenshot of the preview" }), h("figcaption", { class: "muted small" }, "Screenshot (Edge, headless)")) : null,
+      h("details", { open: !live ? true : null }, h("summary", { class: "muted small" }, "Server output"), h("pre", { class: "preview-log" }, P.log || ""))];
+  }
+
+  // ---- terminal -------------------------------------------------------------------------
+  // A real shell in the project, run by the engine. Output arrives by long polling (one request
+  // waits for what is new), secrets in it masked by the engine before they reach this page.
+  async function openTerminal() {
+    const r = await attempt(() => api("POST", "/terminals", {}));
+    if (!r) return;
+    S.term = { id: r.id, shell: r.shell, cwd: r.cwd, next: 0, text: "", running: true, exit: null, history: [], at: -1 };
+    renderPanelIf("terminal");
+    followTerminal(r.id);
+  }
+  async function followTerminal(id) {
+    while (S.term && S.term.id === id && S.term.running) {
+      let r;
+      try { r = await api("GET", `/terminals/${id}/output?after=${S.term.next}&wait=10000`); }
+      catch { await new Promise((ok) => setTimeout(ok, 1000)); continue; }
+      if (!S.term || S.term.id !== id) return;
+      const add = r.chunks.map((c) => c.text).join("");
+      S.term.next = r.next;
+      if (r.dropped) S.term.text += "\n[…older output dropped…]\n";
+      if (add) {
+        S.term.text = (S.term.text + add).slice(-400000);
+        const out = document.querySelector(".term-out");
+        if (out) { const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40; out.append(add); if (atEnd) out.scrollTop = out.scrollHeight; }
+      }
+      if (!r.running) { S.term.running = false; S.term.exit = r.exit_code; renderPanelIf("terminal"); }
+    }
+  }
+  async function sendTerminal(line) {
+    const T = S.term;
+    if (!T || !T.running) return;
+    if (line.trim()) { T.history.push(line); if (T.history.length > 100) T.history.shift(); }
+    T.at = -1;
+    await attempt(() => api("POST", `/terminals/${T.id}/input`, { data: line }));
+  }
+  function terminalPanel() {
+    const T = S.term;
+    if (!T) return [h("div", { class: "section-title" }, icon("terminal"), h("span", { class: "grow" }, "Terminal")),
+      h("div", { class: "empty" }, h("p", {}, `A ${navigator.platform.startsWith("Win") ? "PowerShell" : "shell"} in ${projectName()}, run by CIPHER on this computer.`),
+        h("button", { type: "button", class: "btn primary", onclick: openTerminal }, icon("terminal"), "Open a terminal")),
+      h("p", { class: "muted small" }, "This is your shell, not the agent's: it runs what you type. Secrets in its output are masked before they reach this page, and every command is recorded in .cipher/activity.log.")];
+    const out = h("pre", { class: "term-out", "aria-live": "polite" }, T.text);
+    const input = h("input", { class: "term-in", type: "text", spellcheck: "false", autocomplete: "off", disabled: !T.running, placeholder: T.running ? "Type a command and press Enter" : "This terminal has ended", "aria-label": "Terminal input" });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); const v = input.value; input.value = ""; sendTerminal(v); }
+      else if (e.key === "ArrowUp" && T.history.length) { e.preventDefault(); T.at = T.at < 0 ? T.history.length - 1 : Math.max(0, T.at - 1); input.value = T.history[T.at]; }
+      else if (e.key === "ArrowDown" && T.at >= 0) { e.preventDefault(); T.at = T.at + 1 >= T.history.length ? -1 : T.at + 1; input.value = T.at < 0 ? "" : T.history[T.at]; }
+      else if (e.key === "c" && e.ctrlKey && !input.value) { e.preventDefault(); stopTerminal(); }
+    });
+    const stopTerminal = async () => { if (await attempt(() => api("POST", `/terminals/${T.id}/stop`, {}))) toast("Stopped the terminal and everything it started"); };
+    setTimeout(() => { out.scrollTop = out.scrollHeight; if (T.running) input.focus(); }, 0);
+    return [h("div", { class: "section-title" }, icon("terminal"), h("span", { class: "grow" }, `${T.shell} · ${T.cwd || projectName()}`),
+        h("span", { class: "pill" + (T.running ? " ok" : "") }, T.running ? "running" : `exited ${T.exit ?? ""}`),
+        T.running ? h("button", { type: "button", class: "icon-btn", title: "Stop (Ctrl+C on an empty line)", "aria-label": "Stop", onclick: stopTerminal }, icon("stop")) : null,
+        h("button", { type: "button", class: "icon-btn", title: "New terminal", "aria-label": "New terminal", onclick: async () => {
+          if (T.running) await attempt(() => api("DELETE", `/terminals/${T.id}`)); S.term = null; openTerminal(); } }, icon("plus"))),
+      out, h("div", { class: "term-line" }, h("span", { class: "term-ps" }, ">"), input)];
+  }
+
+  // ---- file operations and the editor ---------------------------------------------------
+  // Everything goes through the engine's workspace rules; delete moves to .cipher/trash and can
+  // be undone; the editor sees secrets as references and the engine restores them on save.
+  async function refreshFiles() {
+    const F = S.files;
+    F.entries.clear(); S.index = null;
+    await loadDir("");
+    for (const p of F.expanded) if (p) await loadDir(p);
+    renderPanelIf("files");
+  }
+  const parentOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+  function askPath(title, label, initial, hint, onOk) {
+    const input = h("input", { type: "text", value: initial, spellcheck: "false", "aria-label": label });
+    const go = () => { const v = input.value.trim().replace(/^\/+|\/+$/g, ""); if (!v) return; closeModal(); onOk(v); };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    modal(title, [h("label", { class: "field" }, label, input), hint ? h("p", { class: "muted small" }, hint) : null],
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn primary", onclick: go }, "OK")]);
+    setTimeout(() => { input.focus(); const dot = input.value.lastIndexOf("."); input.setSelectionRange(input.value.lastIndexOf("/") + 1, dot > input.value.lastIndexOf("/") ? dot : input.value.length); }, 0);
+  }
+  function newEntry(dir, folder) {
+    const base = S.files.selected && !folder ? parentOf(S.files.selected) : dir || "";
+    askPath(folder ? "New folder" : "New file", "Path in the project", base ? base + "/" : "", "Folders in the path must already exist.", async (path) => {
+      const r = await attempt(() => api("POST", "/files/create", { path, dir: folder }));
+      if (!r) return;
+      if (parentOf(r.path)) S.files.expanded.add(parentOf(r.path));
+      await refreshFiles();
+      toast(`Created ${r.path}`);
+      if (!folder) editFile(r.path);
+    });
+  }
+  function moveEntry(path) {
+    askPath("Rename or move", "New path", path, "Type a new name, or a path in another folder to move it.", async (to) => {
+      if (to === path) return;
+      const r = await attempt(() => api("POST", "/files/rename", { from: path, to }));
+      if (!r) return;
+      if (S.files.selected === path) { S.files.selected = r.to; S.files.content = null; }
+      await refreshFiles();
+      if (S.files.selected === r.to) openFile(r.to);
+      toast(`Moved to ${r.to}`);
+    });
+  }
+  function copyEntry(path) {
+    const dot = path.lastIndexOf(".");
+    const suggestion = dot > path.lastIndexOf("/") ? `${path.slice(0, dot)} copy${path.slice(dot)}` : `${path} copy`;
+    askPath("Copy", "Copy to", suggestion, null, async (to) => {
+      const r = await attempt(() => api("POST", "/files/copy", { from: path, to }));
+      if (r) { await refreshFiles(); toast(`Copied to ${r.to}${r.files > 1 ? ` (${r.files} files)` : ""}`); }
+    });
+  }
+  function deleteEntry(path, dir) {
+    modal(`Delete ${path.split("/").pop()}?`, h("p", {}, `${dir ? "The folder and everything in it" : "The file"} moves to .cipher/trash in this project. You can undo it.`),
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn danger", onclick: async () => {
+        closeModal();
+        const r = await attempt(() => api("POST", "/files/delete", { path }));
+        if (!r) return;
+        if (S.files.selected === path || (S.files.selected || "").startsWith(path + "/")) { S.files.selected = null; S.files.content = null; S.files.editing = null; }
+        await refreshFiles();
+        const t = h("div", { class: "toast", role: "status" }, `Moved ${r.path} to the trash. `,
+          h("button", { type: "button", class: "linkish", onclick: async () => { t.remove(); if (await attempt(() => api("POST", "/files/restore", { trash: r.trash }))) { await refreshFiles(); toast(`Restored ${r.path}`); } } }, "Undo"));
+        $("toasts").append(t); setTimeout(() => t.remove(), 9000);
+      } }, "Delete")]);
+  }
+  async function editFile(path) {
+    const F = S.files;
+    F.selected = path; F.content = null;
+    F.editing = { loading: true };
+    renderPanelIf("files");
+    const r = await attempt(() => api("POST", "/files/edit", { path }));
+    F.editing = r ? { ...r, dirty: false } : null;
+    if (!r) openFile(path); else renderPanelIf("files");
+  }
+  async function saveEdit(force) {
+    const E = S.files.editing;
+    const area = document.querySelector(".editor-area");
+    if (!E || !area) return;
+    try {
+      await api("POST", "/files/save", { edit: E.edit, text: area.value, ...(force ? { force: true } : {}) });
+    } catch (e) {
+      if (e.status === 409) {
+        return modal("The file changed on disk", h("p", {}, `${E.path} was changed by something else since you opened it. Saving replaces those changes with yours.`),
+          [h("button", { type: "button", class: "btn", onclick: closeModal }, "Keep editing"), h("button", { type: "button", class: "btn danger", onclick: () => { closeModal(); saveEdit(true); } }, "Save anyway")]);
+      }
+      return toast(e.message || "Could not save", true);
+    }
+    E.dirty = false; E.text = area.value;
+    toast(`Saved ${E.path}`);
+    S.changes = null; loadChanges().then(() => refreshHead());
+    renderPanelIf("files");
+  }
+  function editorView() {
+    const F = S.files, E = F.editing;
+    if (E.loading) return h("div", { class: "empty" }, "Opening…");
+    const area = h("textarea", { class: "editor-area", spellcheck: "false", "aria-label": `Editing ${E.path}` }, E.text);
+    area.addEventListener("input", () => { if (!E.dirty) { E.dirty = true; const b = document.querySelector(".editor-dirty"); if (b) b.hidden = false; } });
+    area.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveEdit(); }
+      if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); area.setRangeText("    ", area.selectionStart, area.selectionEnd, "end"); E.dirty = true; }
+    });
+    const close = () => {
+      const leave = () => { F.editing = null; openFile(E.path); };
+      if (!E.dirty) return leave();
+      modal("Close without saving?", h("p", {}, `Your changes to ${E.path} are not saved.`),
+        [h("button", { type: "button", class: "btn", onclick: closeModal }, "Keep editing"), h("button", { type: "button", class: "btn danger", onclick: () => { closeModal(); leave(); } }, "Discard changes")]);
+    };
+    setTimeout(() => area.focus(), 0);
+    return [h("div", { class: "p-sub" },
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Close the editor", title: "Close", onclick: close }, icon("chevLeft")),
+      h("span", { class: "path", title: E.path }, E.path), h("span", { class: "pill editor-dirty", hidden: !E.dirty }, "unsaved"),
+      h("button", { type: "button", class: "btn small primary", title: "Save (Ctrl+S)", onclick: () => saveEdit() }, "Save")),
+      E.references ? h("div", { class: "notice small" }, icon("lock"), ` ${E.references} secret${E.references === 1 ? " is" : "s are"} shown as a reference (CREDENTIAL_01…). Leave them as they are: the real values are written back when you save. This page never receives them.`) : null,
+      area];
+  }
+
   function filesPanel() {
     const F = S.files;
     if (!F.entries.has("")) { loadDir("").then(() => renderPanelIf("files")); return h("div", { class: "empty" }, "Loading…"); }
+    if (F.editing) return editorView();
     if (F.selected) return fileViewer();
     const tree = h("div", { class: "tree" });
     const draw = (path, depth) => {
@@ -1328,14 +1577,19 @@
           } },
           icon(e.denied ? "lock" : e.dir ? (open ? "chevDown" : "chev") : "file"), h("span", { class: "nm" }, e.name));
         row.style.paddingLeft = 8 + depth * 14 + "px";
-        tree.append(row);
+        const act = (ic, label, fn) => h("button", { type: "button", class: "icon-btn", title: label, "aria-label": `${label}: ${e.name}`, onclick: (ev) => { ev.stopPropagation(); fn(); } }, icon(ic));
+        tree.append(e.denied ? row : h("div", { class: "file-line", "data-path": e.path }, row, h("span", { class: "file-acts" },
+          e.dir ? act("plus", "New file here", () => newEntry(e.path, false)) : act("pencil", "Edit", () => editFile(e.path)),
+          act("edit", "Rename or move", () => moveEntry(e.path)), act("copy", "Copy", () => copyEntry(e.path)), act("trash", "Delete", () => deleteEntry(e.path, e.dir)))));
         if (e.dir && open) draw(e.path, depth + 1);
       }
     };
     draw("", 0);
     return [h("div", { class: "section-title" }, icon("folder"), h("span", { class: "grow" }, projectName()),
-      h("button", { type: "button", class: "icon-btn", "aria-label": "Refresh", title: "Refresh", onclick: async () => {
-        F.entries.clear(); S.index = null; await loadDir(""); for (const p of F.expanded) if (p) await loadDir(p); renderPanelIf("files"); } }, icon("refresh"))),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "New file", title: "New file", onclick: () => newEntry("", false) }, icon("plus")),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "New folder", title: "New folder", onclick: () => newEntry("", true) }, icon("folder")),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Show the project in Explorer", title: "Show in Explorer", onclick: () => attempt(() => api("POST", "/files/reveal", { path: "." })) }, icon("eye")),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Refresh", title: "Refresh", onclick: refreshFiles }, icon("refresh"))),
     tree, h("p", { class: "muted small" }, "The project as the agent sees it. Files marked with a lock are never read, and secrets are masked before they reach this page.")];
   }
   function fileViewer() {
@@ -1358,6 +1612,10 @@
     return [h("div", { class: "p-sub" },
       h("button", { type: "button", class: "icon-btn", "aria-label": "Back to the files", title: "Back", onclick: () => { F.selected = null; F.content = null; renderPanel(); } }, icon("chevLeft")),
       h("span", { class: "path", title: F.selected }, F.selected),
+      c && !c.binary && !c.error ? h("button", { type: "button", class: "btn small", title: "Edit this file", onclick: () => editFile(F.selected) }, icon("pencil"), "Edit") : null,
+      h("button", { type: "button", class: "icon-btn", title: "Rename or move", "aria-label": "Rename or move", onclick: () => moveEntry(F.selected) }, icon("edit")),
+      h("button", { type: "button", class: "icon-btn", title: "Show in Explorer", "aria-label": "Show in Explorer", onclick: () => attempt(() => api("POST", "/files/reveal", { path: F.selected })) }, icon("eye")),
+      h("button", { type: "button", class: "icon-btn danger", title: "Delete", "aria-label": "Delete", onclick: () => deleteEntry(F.selected, false) }, icon("trash")),
       h("button", { type: "button", class: "btn small", title: "Mention this file in your message", onclick: () => mention(F.selected) }, icon("at"), "Mention")),
     c && (c.secrets || c.truncated) ? h("div", { class: "row" }, c.secrets ? h("span", { class: "pill warn" }, icon("lock"), `${c.secrets} secret${c.secrets === 1 ? "" : "s"} masked`) : null,
       c.truncated ? h("span", { class: "pill" }, "first 1 MB") : null) : null,
@@ -1978,6 +2236,192 @@
       h("button", { type: "button", class: "btn", onclick: closeModal }, "Close"));
   }
 
+
+  // ---- workflows and teams ---------------------------------------------------------------
+  // One engine: a team is a workflow of agents. Each agent step is a real session you can open.
+  const STEP_KINDS = [["agent", "Agent", "One agent works on a goal"], ["parallel", "Team (side by side)", "Several agents at once; their results are combined"],
+    ["approval", "Your approval", "The run waits until you continue or stop it"], ["condition", "Condition", "End the run unless the previous result contains some text"]];
+  const RUN_STATUS = { running: "running", waiting: "waiting for you", done: "done", failed: "failed", cancelled: "cancelled" };
+  let runTimer = null;
+  async function loadWorkflows() {
+    const [w, r, t] = await Promise.all([attempt(() => api("GET", "/workflows")), attempt(() => api("GET", "/workflow-runs")),
+      S.wfTemplates ? null : attempt(() => api("GET", "/workflows/templates"))]);
+    if (t) S.wfTemplates = t.templates;
+    S.wf = { list: (w && w.workflows) || [], limits: (w && w.limits) || {}, runs: (r && r.runs) || [] };
+  }
+  function agentChoices() {
+    const saved = (S.agents && S.agents.agents || []).filter((a) => a.enabled).map((a) => [a.id, `${a.name} (yours)`, a.spaces]);
+    const tpls = (S.templates || []).map((t) => [t.id, t.name, t.spaces]);
+    return [["", "Default assistant", ["lab", "chat"]], ...saved, ...tpls.filter(([id]) => !saved.some(([s]) => s === id))];
+  }
+  function workflowsPage() {
+    if (!S.wf) { Promise.all([loadWorkflows(), loadAgents(), loadTemplates()]).then(() => { if (S.view === "workflows") renderMain(); }); return h("div", { class: "empty" }, "Loading…"); }
+    const W = S.wf;
+    const card = (w) => h("div", { class: "ag-card" },
+      h("div", { class: "ag-top" }, h("span", { class: "ag-ic", style: "--ag:#111" }, icon(w.kind === "team" ? "users" : "flow")), h("div", { class: "grow" }, h("h3", {}, w.name), h("div", { class: "muted small" }, `${w.kind === "team" ? "Team" : "Workflow"} · ${w.steps.length} step${w.steps.length === 1 ? "" : "s"} · v${w.version}`))),
+      h("p", { class: "ag-desc" }, w.description || h("span", { class: "muted" }, w.steps.map(stepTitle).join(" → "))),
+      h("div", { class: "ag-acts" }, h("button", { type: "button", class: "btn small primary", onclick: () => runWorkflow(w) }, "Run"), h("span", { class: "grow" }),
+        h("button", { type: "button", class: "icon-btn", title: "Edit", "aria-label": `Edit ${w.name}`, onclick: () => editWorkflow(w) }, icon("edit")),
+        h("button", { type: "button", class: "icon-btn danger", title: "Delete", "aria-label": `Delete ${w.name}`, onclick: () => modal(`Delete ${w.name}?`, h("p", {}, "Its past runs stay in the list."),
+          [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn danger", onclick: async () => { closeModal(); if (await attempt(() => api("DELETE", `/workflows/${w.id}`))) { await loadWorkflows(); renderMain(); } } }, "Delete")]) }, icon("trash"))));
+    const runRow = (r) => h("div", { class: "hist-row", role: "button", tabindex: "0", onclick: () => openRun(r.id), onkeydown: (e) => { if (e.key === "Enter") openRun(r.id); } },
+      h("span", { class: "hist-kind" + (r.status === "waiting" ? " chat" : "") }, RUN_STATUS[r.status] ? r.status : "?"),
+      h("div", { class: "hist-main" }, h("div", { class: "hist-title" }, r.name), h("div", { class: "muted small" }, `${r.steps.filter((s) => s.status === "done").length}/${r.steps.length} steps · ${ago(r.started * 1000)}${r.note ? " · " + r.note : ""}`)));
+    return [h("div", { class: "hist-bar" }, h("p", { class: "muted grow", style: "margin:0" }, "Chain agents into a process, or have a team work side by side. Each agent works in its own session, with its own permissions; nothing runs that its step does not allow."),
+        h("button", { type: "button", class: "btn", onclick: () => editWorkflow({ name: "", description: "", kind: "team", steps: [{ kind: "parallel", name: "Together", steps: [{ kind: "agent", agent: "", goal: "{{input}}" }, { kind: "agent", agent: "", goal: "{{input}}" }] }] }, true) }, icon("users"), "New team"),
+        h("button", { type: "button", class: "btn primary", onclick: () => editWorkflow({ name: "", description: "", steps: [{ kind: "agent", agent: "", goal: "{{input}}" }] }, true) }, icon("plus"), "New workflow")),
+      W.list.length ? h("div", { class: "ag-grid" }, W.list.map(card)) : null,
+      h("h3", { class: "hist-group" }, "Start from a template"),
+      h("div", { class: "tpl-grid wf-tpls" }, (S.wfTemplates || []).map((t) => h("button", { type: "button", class: "tpl", onclick: () => editWorkflow({ ...t, id: "", version: 0 }, true) },
+        h("b", {}, t.name), h("span", { class: "muted small" }, t.description), h("span", { class: "small" }, t.steps.map(stepTitle).join(" → "))))),
+      h("h3", { class: "hist-group" }, "Runs"),
+      W.runs.length ? h("div", { class: "hist" }, W.runs.slice(0, 30).map(runRow)) : h("div", { class: "empty" }, "No runs yet.")];
+  }
+  function stepTitle(s) {
+    if (s.kind === "agent") return s.name || (agentChoices().find(([id]) => id === s.agent) || [0, "Agent"])[1];
+    if (s.kind === "parallel") return s.name || `${s.steps.length} agents together`;
+    if (s.kind === "approval") return s.name || "Your approval";
+    return s.name || `If it says "${s.contains}"`;
+  }
+  async function runWorkflow(w) {
+    const input = h("textarea", { class: "input", rows: "3", placeholder: "What this run is about (fills {{input}})" });
+    modal(`Run ${w.name}`, [input, h("p", { class: "muted small" }, "Agents run unattended: each uses only the tools its step allows. Approval steps wait for you here.")],
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn primary", onclick: async () => {
+        closeModal();
+        const r = await attempt(() => api("POST", `/workflows/${w.id}/run`, { input: input.value }));
+        if (r) openRun(r.id);
+      } }, "Run")]);
+    setTimeout(() => input.focus(), 0);
+  }
+  function openRun(id) { S.runView = { id, run: null }; go("workflow-run"); }
+  function runPage() {
+    const V = S.runView;
+    if (!V) { setTimeout(() => go("workflows"), 0); return h("div"); }
+    clearTimeout(runTimer);
+    const refresh = async () => {
+      const r = await attempt(() => api("GET", `/workflow-runs/${V.id}`));
+      if (!r || S.view !== "workflow-run" || S.runView !== V) return;
+      const changed = JSON.stringify(r) !== JSON.stringify(V.run);
+      V.run = r;
+      if (changed) renderMain();
+      if (["running", "waiting"].includes(r.status)) runTimer = setTimeout(refresh, 1200);
+    };
+    if (!V.run) { refresh(); return h("div", { class: "empty" }, "Loading…"); }
+    runTimer = setTimeout(refresh, 1200);
+    const R = V.run;
+    const decide = (decision) => attempt(() => api("POST", `/workflow-runs/${R.id}/decide`, { decision })).then(refresh);
+    return [h("div", { class: "studio-head" }, h("span", { class: "ag-ic big", style: "--ag:#111" }, icon("flow")),
+        h("div", { class: "grow" }, h("h2", {}, R.name), h("div", { class: "muted small" }, `${RUN_STATUS[R.status] || R.status}${R.note ? " · " + R.note : ""}${R.input ? " · input: " + R.input.slice(0, 80) : ""}`)),
+        ["running", "waiting"].includes(R.status) ? h("button", { type: "button", class: "btn danger", onclick: () => attempt(() => api("POST", `/workflow-runs/${R.id}/cancel`, {})).then(refresh) }, "Cancel run") : null,
+        h("button", { type: "button", class: "btn", onclick: () => { S.wf = null; go("workflows"); } }, "Back")),
+      h("ol", { class: "run-steps" }, R.steps.map((s) => h("li", { class: "run-step " + s.status },
+        h("div", { class: "run-head" }, h("span", { class: "run-dot" }, s.status === "running" ? h("span", { class: "orbit", "aria-hidden": "true" }) : null), h("b", {}, `${s.index}. ${s.name}`),
+          h("span", { class: "pill faint" }, s.kind), h("span", { class: "muted small" }, s.status + (s.seconds ? ` · ${s.seconds} s` : "")), h("span", { class: "grow" }),
+          s.sessions.map((sid, i) => h("button", { type: "button", class: "btn small", onclick: () => openSession(sid) }, s.sessions.length > 1 ? `Session ${i + 1}` : "Open session"))),
+        s.error ? h("div", { class: "notice small" }, s.error) : null,
+        s.status === "waiting" ? h("div", { class: "row" }, h("span", { class: "grow" }, s.output || "Continue?"),
+          h("button", { type: "button", class: "btn", onclick: () => decide("stop") }, "Stop here"), h("button", { type: "button", class: "btn primary", onclick: () => decide("continue") }, "Continue")) : null,
+        s.output && s.status !== "waiting" && s.kind !== "approval" ? h("details", { open: s.index === R.steps.length || s.status === "done" && R.steps.filter((x) => x.status === "done").pop() === s ? true : null },
+          h("summary", { class: "muted small" }, "Result"), h("div", { class: "a-msg" }, richText(s.output))) : null)))];
+  }
+  function editWorkflow(w, isNew) {
+    S.wfEdit = { draft: JSON.parse(JSON.stringify(w)), isNew: !!isNew };
+    Promise.all([S.agents ? null : loadAgents(), loadTemplates()]).then(() => { if (S.view === "workflow-edit") renderMain(); });
+    go("workflow-edit");
+  }
+  function workflowEditPage() {
+    const E = S.wfEdit;
+    if (!E) { setTimeout(() => go("workflows"), 0); return h("div"); }
+    const d = E.draft;
+    const tools = ((S.project && S.project.tools) || []).map((t) => (typeof t === "string" ? t : t.name)).filter((n) => /write_file|edit_file|run_command|git_commit/.test(n));
+    const choices = agentChoices();
+    const agentFields = (s, inTeam) => h("div", { class: "wf-agent" },
+      h("div", { class: "grid2 tight" },
+        h("label", { class: "field" }, "Agent", h("select", { class: "input", onchange: (e) => { s.agent = e.target.value; const sp = (choices.find(([id]) => id === s.agent) || [0, 0, ["lab"]])[2]; if (!sp.includes(s.space || "lab")) s.space = sp[0]; renderMain(); } },
+          choices.map(([id, label]) => h("option", { value: id, selected: (s.agent || "") === id ? true : null }, label)))),
+        h("label", { class: "field" }, "Name", h("input", { class: "input", type: "text", value: s.name || "", placeholder: inTeam ? "e.g. Analyst" : "e.g. Review", oninput: (e) => { s.name = e.target.value; } }))),
+      h("label", { class: "field" }, "Goal", h("textarea", { class: "input", rows: "3", placeholder: "Use {{input}}, {{prev}} (the previous step's result) or {{step:1}}", oninput: (e) => { s.goal = e.target.value; } }, s.goal || "")),
+      h("div", { class: "row small" }, h("span", { class: "muted" }, "Runs as"), ...[["lab", "Lab"], ["chat", "Chat"]].map(([v, l]) => h("label", { class: "check" }, h("input", { type: "radio", name: `sp-${Math.random()}`, checked: (s.space || "lab") === v, onchange: () => { s.space = v; if (v === "chat") s.allow = []; renderMain(); } }), l)),
+        (s.space || "lab") === "chat" ? h("span", { class: "muted", style: "margin-left:12px" }, "A chat step has no tools.") : h("span", { class: "muted", style: "margin-left:12px" }, "May use without asking:"),
+        ...((s.space || "lab") === "chat" ? [] : tools).map((t) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: (s.allow || []).includes(t), onchange: (e) => { s.allow = e.target.checked ? [...new Set([...(s.allow || []), t])] : (s.allow || []).filter((x) => x !== t); } }), t))));
+    const move = (i, by) => { const j = i + by; if (j < 0 || j >= d.steps.length) return; [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]]; renderMain(); };
+    const stepCard = (s, i) => h("div", { class: "box wf-step" }, h("div", { class: "box-head" }, h("b", {}, `${i + 1}.`), h("span", { class: "grow" }, (STEP_KINDS.find(([k]) => k === s.kind) || [0, s.kind])[1]),
+        h("button", { type: "button", class: "icon-btn", title: "Move up", "aria-label": "Move up", onclick: () => move(i, -1) }, icon("chevUp")),
+        h("button", { type: "button", class: "icon-btn", title: "Move down", "aria-label": "Move down", onclick: () => move(i, 1) }, icon("chevDown")),
+        h("button", { type: "button", class: "icon-btn danger", title: "Remove", "aria-label": "Remove step", onclick: () => { d.steps.splice(i, 1); renderMain(); } }, icon("trash"))),
+      h("div", { class: "box-body" },
+        s.kind === "agent" ? agentFields(s) : null,
+        s.kind === "parallel" ? [h("label", { class: "field" }, "Name", h("input", { class: "input", type: "text", value: s.name || "", oninput: (e) => { s.name = e.target.value; } })),
+          s.steps.map((sub, j) => h("div", { class: "wf-sub" }, h("div", { class: "row small" }, h("b", { class: "grow" }, `Agent ${j + 1}`),
+            h("button", { type: "button", class: "linkish", disabled: s.steps.length <= 1, onclick: () => { s.steps.splice(j, 1); renderMain(); } }, "Remove")), agentFields(sub, true))),
+          s.steps.length < 4 ? h("button", { type: "button", class: "btn small", onclick: () => { s.steps.push({ kind: "agent", agent: "", goal: "{{input}}" }); renderMain(); } }, icon("plus"), "Add an agent") : null] : null,
+        s.kind === "approval" ? [h("label", { class: "field" }, "Name", h("input", { class: "input", type: "text", value: s.name || "", oninput: (e) => { s.name = e.target.value; } })),
+          h("label", { class: "field" }, "What to check", h("input", { class: "input", type: "text", value: s.message || "", placeholder: "Read the review, then continue", oninput: (e) => { s.message = e.target.value; } }))] : null,
+        s.kind === "condition" ? h("div", { class: "grid2 tight" }, h("label", { class: "field" }, "Continue only if the previous result contains", h("input", { class: "input", type: "text", value: s.contains || "", oninput: (e) => { s.contains = e.target.value; } })),
+          h("label", { class: "check", style: "align-self:end" }, h("input", { type: "checkbox", checked: !!s.negate, onchange: (e) => { s.negate = e.target.checked; } }), "…does not contain it, instead")) : null));
+    const save = async () => {
+      const r = await attempt(() => api("POST", "/workflows", { workflow: d, create: E.isNew }));
+      if (r) { toast(`${r.name} saved`); S.wfEdit = null; S.wf = null; go("workflows"); }
+    };
+    return [h("div", { class: "studio-head" }, h("span", { class: "ag-ic big", style: "--ag:#111" }, icon(d.kind === "team" ? "users" : "flow")),
+        h("div", { class: "grow" }, h("input", { class: "input wf-name", type: "text", value: d.name || "", placeholder: d.kind === "team" ? "Team name" : "Workflow name", "aria-label": "Name", oninput: (e) => { d.name = e.target.value; } })),
+        h("button", { type: "button", class: "btn", onclick: () => { S.wfEdit = null; go("workflows"); } }, "Cancel"), h("button", { type: "button", class: "btn primary", "data-action": "save-workflow", onclick: save }, E.isNew ? "Create" : "Save")),
+      h("label", { class: "field" }, "Description", h("input", { class: "input", type: "text", value: d.description || "", oninput: (e) => { d.description = e.target.value; } })),
+      h("div", { class: "stack" }, d.steps.map(stepCard)),
+      h("div", { class: "row", style: "margin-top:12px" }, h("span", { class: "muted small" }, "Add a step:"),
+        STEP_KINDS.map(([k, label, tip]) => h("button", { type: "button", class: "btn small", title: tip, onclick: () => {
+          d.steps.push(k === "agent" ? { kind: "agent", agent: "", goal: "{{prev}}" } : k === "parallel" ? { kind: "parallel", steps: [{ kind: "agent", agent: "", goal: "{{prev}}" }, { kind: "agent", agent: "", goal: "{{prev}}" }] }
+            : k === "approval" ? { kind: "approval", message: "" } : { kind: "condition", contains: "" });
+          renderMain();
+        } }, label)))];
+  }
+
+
+  // ---- memory -----------------------------------------------------------------------------
+  // What the owner approved CIPHER to remember in this project. Sealed; nothing automatic.
+  async function loadMemory() { S.mem = (await attempt(() => api("GET", "/memory"))) || { enabled: false, memories: [] }; }
+  function memoryPage() {
+    if (!S.mem) { Promise.all([loadMemory(), S.agents ? null : loadAgents()]).then(() => { if (S.view === "memory") renderMain(); }); return h("div", { class: "empty" }, "Loading…"); }
+    if (!S.mem.enabled) return h("div", { class: "notice" }, "Memory needs a project whose sessions are saved: run `cipher init` in it. Memories are sealed with the same key.");
+    const q = (S.memQ || "").toLowerCase(), f = S.memFilter || "all";
+    const list = S.mem.memories.filter((m) => (f === "all" || (f === "suggested" ? m.source === "suggested" && !m.enabled : f === "on" ? m.enabled : !m.enabled)) && (!q || m.text.toLowerCase().includes(q)));
+    const pending = S.mem.memories.filter((m) => m.source === "suggested" && !m.enabled).length;
+    const save = async (id, change, done) => { if (await attempt(() => api("POST", `/memory/${id}`, change))) { if (done) toast(done); await loadMemory(); renderMain(); } };
+    const forget = async (m) => { if (await attempt(() => api("DELETE", `/memory/${m.id}`))) { toast("Forgotten"); await loadMemory(); renderMain(); } };
+    const scopes = [["project", `This project (${projectName()})`], ...((S.agents && S.agents.agents) || []).map((a) => [`agent:${a.id}`, `Only for ${a.name}`])];
+    const text = h("input", { class: "input", type: "text", maxlength: "600", placeholder: "Something CIPHER should always keep in mind here, e.g. We deploy with GitHub Actions", "aria-label": "New memory" });
+    const scope = h("select", { class: "input", "aria-label": "Scope", style: "max-width:240px" }, scopes.map(([v, l]) => h("option", { value: v }, l)));
+    const inChat = h("input", { type: "checkbox", checked: true }), inLab = h("input", { type: "checkbox", checked: true });
+    const add = async () => {
+      if (!text.value.trim()) return;
+      const spaces = [inChat.checked && "chat", inLab.checked && "lab"].filter(Boolean);
+      if (!spaces.length) return toast("Choose Chat, Lab or both.", true);
+      if (await attempt(() => api("POST", "/memory", { text: text.value, scope: scope.value, spaces }))) { toast("Remembered"); await loadMemory(); renderMain(); }
+    };
+    text.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+    const scopeLabel = (s) => (s === "project" ? "project" : `agent: ${(agentById(s.slice(6)) || { name: s.slice(6) }).name}`);
+    const row = (m) => h("div", { class: "mem-row" + (m.enabled ? "" : " off") + (m.source === "suggested" && !m.enabled ? " suggested" : ""), "data-memory": m.id },
+      h("div", { class: "grow" }, h("div", { class: "mem-text" }, m.text),
+        h("div", { class: "ag-tags" }, h("span", { class: "pill faint" }, scopeLabel(m.scope)), m.spaces.map((s) => h("span", { class: "pill faint" }, s === "chat" ? "Chat" : "Lab")),
+          h("span", { class: "muted small" }, `${m.source === "suggested" ? "suggested from a conversation" : "written by you"} · ${ago(m.updated * 1000)}${m.used ? ` · used ${m.used}×` : ""}`))),
+      m.source === "suggested" && !m.enabled
+        ? h("div", { class: "row" }, h("button", { type: "button", class: "btn small", onclick: () => forget(m) }, "Dismiss"), h("button", { type: "button", class: "btn small primary", onclick: () => save(m.id, { enabled: true }, "Kept: CIPHER will remember it") }, "Keep"))
+        : h("div", { class: "row" },
+          h("button", { type: "button", class: "icon-btn", title: "Edit", "aria-label": "Edit", onclick: () => {
+            const box = h("textarea", { class: "input", rows: "3", maxlength: "600" }, m.text);
+            modal("Edit memory", box, [h("button", { type: "button", class: "btn", onclick: closeModal }, "Cancel"), h("button", { type: "button", class: "btn primary", onclick: () => { closeModal(); save(m.id, { text: box.value }, "Saved"); } }, "Save")]);
+          } }, icon("edit")),
+          h("label", { class: "switch", title: m.enabled ? "On" : "Off" }, h("input", { type: "checkbox", checked: m.enabled, "aria-label": "On or off", onchange: (e) => save(m.id, { enabled: e.target.checked }) }), h("i")),
+          h("button", { type: "button", class: "icon-btn danger", title: "Forget", "aria-label": "Forget", onclick: () => forget(m) }, icon("trash"))));
+    return [h("p", { class: "lead" }, "What CIPHER remembers in this project. Nothing is kept unless you add it or keep a suggestion; nothing secret can be kept at all; everything here is sealed with your vault key."),
+      h("div", { class: "box" }, h("div", { class: "box-body" }, h("div", { class: "row" }, h("span", { class: "grow" }, text), h("button", { type: "button", class: "btn primary", onclick: add }, "Remember")),
+        h("div", { class: "row small" }, scope, h("label", { class: "check" }, inChat, "In Chat"), h("label", { class: "check" }, inLab, "In Lab")))),
+      h("div", { class: "hist-bar", style: "margin-top:14px" }, h("label", { class: "side-search grow" }, icon("search"), h("input", { type: "search", class: "input", placeholder: "Search memories", value: S.memQ || "", "aria-label": "Search memories",
+        oninput: (e) => { S.memQ = e.target.value; renderMain(); setTimeout(() => { const i = document.querySelector('[aria-label="Search memories"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 0); } })),
+        h("div", { class: "chips" }, [["all", "All"], ["suggested", `Suggested${pending ? ` (${pending})` : ""}`], ["on", "On"], ["off", "Off"]].map(([id, l]) => h("button", { type: "button", class: "chip-btn" + (f === id ? " on" : ""), onclick: () => { S.memFilter = id; renderMain(); } }, l)))),
+      list.length ? h("div", { class: "mem-list" }, list.map(row)) : h("div", { class: "empty" }, S.mem.memories.length ? "Nothing matches." : "Nothing remembered yet. Add something above, or tell CIPHER “always …” or “remember that …” in a conversation and keep the suggestion.")];
+  }
+
   // ---- history --------------------------------------------------------------------------
   // Every saved session in this project: searchable (names and conversation as the model saw
   // it, so references, never values), grouped by when it was last used, filed by pin and archive.
@@ -2423,8 +2867,62 @@
           h("div", { class: "box" }, h("div", { class: "box-head" }, icon("lock"), "About"), h("div", { class: "box-body" }, h("dl", { class: "kv plain" },
             h("dt", {}, "version"), h("dd", {}, S.project.version), h("dt", {}, "project"), h("dd", {}, S.project.workspace),
             h("dt", {}, "privacy"), h("dd", {}, String((S.project.about || {}).privacy || "standard").toLowerCase()),
-            h("dt", {}, "listens on"), h("dd", {}, `${location.host} (this machine only)`))))))];
+            h("dt", {}, "listens on"), h("dd", {}, `${location.host} (this machine only)`)))))), preferencesBox()];
   }
+
+  // ---- preferences (the engine's settings service) ----------------------------------------
+  // One list, typed by the engine; each value shows where it comes from (this project, you, or
+  // the default), and can be saved for you or for this project, or reset.
+  async function loadSettings() { const r = await attempt(() => api("GET", "/settings")); S.settings = r ? r.settings : []; return S.settings; }
+  const setting = (key) => (S.settings || []).find((r) => r.key === key);
+  /** Settings the console itself applies: theme, the composer's default mode. */
+  function applySettings() {
+    const theme = setting("appearance.theme");
+    if (theme && theme.source !== "default" && theme.value !== "system") document.documentElement.dataset.theme = theme.value;
+    else if (theme && theme.value === "system" && theme.source !== "default") document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const mode = setting("lab.default_mode");
+    if (mode && mode.source !== "default" && !S.current) S.mode = mode.value;
+  }
+  function preferencesBox() {
+    if (!S.settings) { loadSettings().then(() => { if (S.view === "settings") renderMain(); }); return h("div", { class: "box" }, h("div", { class: "box-body empty" }, "Loading…")); }
+    const q = (S.prefQ || "").toLowerCase();
+    const rows = S.settings.filter((r) => !q || `${r.section} ${r.label} ${r.help} ${r.key}`.toLowerCase().includes(q));
+    const save = async (key, value, scope) => {
+      const r = await attempt(() => api("POST", "/settings", { scope, values: { [key]: value } }));
+      if (!r) return;
+      S.settings = r.settings;
+      toast(r.restart_needed && r.restart_needed.length ? "Saved. It applies the next time the project is opened." : `Saved ${scope === "project" ? "for this project" : "for you"}`);
+      applySettings(); renderMain();
+    };
+    const control = (r) => {
+      const k = r.kind;
+      if (k.type === "bool") return h("input", { type: "checkbox", checked: !!r.value, "data-setting": r.key, onchange: (e) => (r.pending = e.target.checked) });
+      if (k.type === "choice") return h("select", { class: "input", "data-setting": r.key, onchange: (e) => (r.pending = e.target.value) }, k.options.map((o) => h("option", { value: o, selected: r.value === o ? true : null }, o.replace(/_/g, " "))));
+      if (k.type === "int") return h("input", { class: "input", type: "number", min: String(k.min), max: String(k.max), value: String(r.value), "data-setting": r.key, oninput: (e) => (r.pending = Number(e.target.value)) });
+      if (k.type === "models") return h("input", { class: "input", type: "text", value: (r.value || []).join(", "), placeholder: "provider:model, provider:model", "data-setting": r.key, oninput: (e) => (r.pending = e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) });
+      return h("input", { class: "input", type: "text", value: r.value || "", "data-setting": r.key, oninput: (e) => (r.pending = e.target.value) });
+    };
+    const value = (r) => (r.pending !== undefined ? r.pending : r.value);
+    let section = null;
+    const list = [];
+    for (const r of rows) {
+      if (r.section !== section) { section = r.section; list.push(h("h4", { class: "pref-section" }, section)); }
+      list.push(h("div", { class: "pref-row" },
+        h("div", { class: "grow" }, h("div", { class: "pref-label" }, r.label, r.restart ? h("span", { class: "pill faint" }, "applies on restart") : null),
+          h("div", { class: "muted small" }, r.help), h("div", { class: "small pref-source" }, `from ${r.source === "project" ? "this project" : r.source === "user" ? "your settings" : "the default"}`)),
+        h("div", { class: "pref-ctl" }, control(r),
+          h("div", { class: "row small" },
+            h("button", { type: "button", class: "linkish", "data-save": "user", title: "Save as your own default, for every project", onclick: () => save(r.key, value(r), "user") }, "For me"),
+            h("button", { type: "button", class: "linkish", "data-save": "project", title: "Save for this project only (it wins over yours)", onclick: () => save(r.key, value(r), "project") }, "This project"),
+            r.source !== "default" ? h("button", { type: "button", class: "linkish", title: "Remove the value at its source; the next one down applies", onclick: () => save(r.key, null, r.source) }, "Reset") : null))));
+    }
+    return h("div", { class: "box prefs" }, h("div", { class: "box-head" }, icon("sliders"), h("span", { class: "grow" }, "Preferences"),
+        h("input", { type: "search", class: "input pref-search", placeholder: "Search settings", value: S.prefQ || "", "aria-label": "Search settings",
+          oninput: (e) => { S.prefQ = e.target.value; renderMain(); setTimeout(() => { const i = document.querySelector('[aria-label="Search settings"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 0); } })),
+      h("div", { class: "box-body" }, h("p", { class: "muted small" }, "A value set for this project wins over yours, which wins over the default. Keys are never settings: they stay in the credential store."),
+        rows.length ? list : h("div", { class: "empty" }, "No setting matches.")));
+  }
+
 
   // ---- command palette ----------------------------------------------------------------
   async function openPalette() {
@@ -2526,6 +3024,8 @@
     try {
       S.project = await api("GET", "/project");
       await loadSessions();
+      await loadSettings();
+      applySettings();
     } catch (e) { if (e.status !== 401) renderSignedOut(e.message); return; }
     $("app").classList.remove("bare");
     $("app").classList.toggle("no-side", S.sideHidden);

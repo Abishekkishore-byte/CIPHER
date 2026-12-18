@@ -86,3 +86,65 @@ pub fn evaluate(text: &str) -> MemoryDecision {
         MemoryDecision::Store(facts)
     }
 }
+
+// "remember that …", "always …", "never …", "I prefer …", "from now on …": the owner stating
+// something meant to last.
+static RE_DURABLE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^\s*(?:please\s+)?(?:remember(?:\s+that)?|from now on|always|never|i (?:always |usually )?prefer|we (?:always|never) use|our [a-z ]{1,30} is)\b[\s,:]*(.{4,240}?)[.!]?\s*$").unwrap()
+});
+
+/// A memory worth *suggesting* from something the owner said, or `None`. Never stored on its
+/// own: the owner approves each one. A turn holding a secret or a sensitive identifier is never
+/// suggested, whatever it says (see [`evaluate`]).
+pub fn suggest(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
+    if line.len() > 300 {
+        return None;
+    }
+    if let MemoryDecision::Discard { reason } = evaluate(line) {
+        if reason != "nothing durable to remember" {
+            return None;
+        }
+    }
+    if let MemoryDecision::Store(facts) = evaluate(line) {
+        if let Some(f) = facts.first() {
+            return Some(format!("Reply in {}.", f.value));
+        }
+    }
+    let caps = RE_DURABLE.captures(line)?;
+    let lead = line[..caps.get(1)?.start()].trim().to_lowercase();
+    let body = caps[1].trim();
+    let fact = if lead.starts_with("always") || lead.starts_with("never") {
+        format!("{}{}", if lead.starts_with("always") { "Always " } else { "Never " }, body)
+    } else if lead.contains("prefer") {
+        format!("The owner prefers {body}")
+    } else if lead.starts_with("our") || lead.starts_with("we") {
+        line.trim_end_matches(['.', '!']).to_string()
+    } else {
+        let mut c = body.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    Some(fact.trim_end_matches(['.', '!']).to_string() + ".")
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::suggest;
+
+    #[test]
+    fn durable_statements_become_suggestions() {
+        assert_eq!(suggest("Remember that our staging server is staging.internal").as_deref(), Some("Our staging server is staging.internal."));
+        assert_eq!(suggest("Always write tests with pytest").as_deref(), Some("Always write tests with pytest."));
+        assert_eq!(suggest("I prefer tabs over spaces").as_deref(), Some("The owner prefers tabs over spaces."));
+        assert_eq!(suggest("please reply in Tamil").as_deref(), Some("Reply in Tamil."));
+    }
+
+    #[test]
+    fn ordinary_requests_and_secrets_are_never_suggested() {
+        assert_eq!(suggest("What is in config.py?"), None);
+        assert_eq!(suggest("Fix the failing test"), None);
+        assert_eq!(suggest("Remember that my password is hunter2"), None);
+        assert_eq!(suggest("Always use the API key sk-live-4f8a2bd91c7e5506"), None);
+        assert_eq!(suggest("Remember my phone number is +91 98765 43210"), None);
+    }
+}

@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -39,13 +41,55 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 DEFAULT_TIMEOUT = 600.0
 
 
-class CipherError(RuntimeError):
-    """An error from the API, or a refusal by this client."""
+API = "/api/v1"
+"""The versioned surface. The unprefixed paths still work; this client uses the stable one."""
 
-    def __init__(self, message: str, status: int | None = None):
+
+class CipherError(RuntimeError):
+    """An error from the API, or a refusal by this client.
+
+    `code` is the API's error code (``not_found``, ``forbidden``, ``rate_limited`` …),
+    `request_id` the id to quote when reporting it, `retryable` whether trying again later can
+    help, and `retry_after` how many seconds the server asked to wait.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        *,
+        code: str | None = None,
+        request_id: str | None = None,
+        retryable: bool = False,
+        retry_after: int | None = None,
+    ):
         super().__init__(message if status is None else f"{status}: {message}")
         self.status = status
         self.message = message
+        self.code = code
+        self.request_id = request_id
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+
+def _error_from(status: int, detail: str, request_id: str | None) -> CipherError:
+    """Read either error shape: v1's ``{"error": {code, message, …}}`` or the legacy string."""
+    try:
+        body = json.loads(detail)
+    except ValueError:
+        return CipherError(detail, status=status, request_id=request_id)
+    err = body.get("error", detail) if isinstance(body, dict) else detail
+    if isinstance(err, dict):
+        return CipherError(
+            err.get("message", ""), status=status, code=err.get("code"), request_id=err.get("request_id", request_id),
+            retryable=bool(err.get("retryable")), retry_after=err.get("retry_after"),
+        )
+    return CipherError(
+        str(err), status=status, code=body.get("code") if isinstance(body, dict) else None,
+        request_id=(body.get("request_id") if isinstance(body, dict) else None) or request_id,
+        retryable=bool(body.get("retryable")) if isinstance(body, dict) else False,
+        retry_after=body.get("retry_after") if isinstance(body, dict) else None,
+    )
 
 
 def _token_file() -> Path:
@@ -155,24 +199,55 @@ class Cipher:
         return cls(data["url"], data[scope], timeout=timeout)
 
     # ---- plumbing --------------------------------------------------------------------
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None, *, retries: int = 3) -> Any:
+        """One call. Reads (GET) that hit a rate limit or a busy engine are retried after the
+        server's Retry-After, a few times; anything that changes or runs something is never
+        retried, because the first attempt may have done it."""
         data = None if body is None else json.dumps(body).encode("utf-8")
-        request = urllib.request.Request(f"{self.url}{path}", data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self._token}")
-        if data is not None:
-            request.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8") or "{}")
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
+        request_id = "py-" + uuid.uuid4().hex[:16]
+        for attempt in range(retries + 1):
+            request = urllib.request.Request(f"{self.url}{API}{path}", data=data, method=method)
+            request.add_header("Authorization", f"Bearer {self._token}")
+            request.add_header("X-Request-Id", request_id)
+            if data is not None:
+                request.add_header("Content-Type", "application/json")
             try:
-                message = json.loads(detail).get("error", detail)
-            except ValueError:
-                message = detail
-            raise CipherError(message, status=e.code) from None
-        except urllib.error.URLError as e:
-            raise CipherError(f"{self.url} is not answering: {e.reason}") from None
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return json.loads(response.read().decode("utf-8") or "{}")
+            except urllib.error.HTTPError as e:
+                error = _error_from(e.code, e.read().decode("utf-8", "replace"), e.headers.get("X-Request-Id") or request_id)
+                if method == "GET" and error.status in (429, 503) and attempt < retries:
+                    time.sleep(min(float(error.retry_after or e.headers.get("Retry-After") or 1), 30.0))
+                    continue
+                raise error from None
+            except urllib.error.URLError as e:
+                raise CipherError(f"{self.url} is not answering: {e.reason}", request_id=request_id) from None
+        raise CipherError("unreachable")
+
+    def _events(self, path: str, last_event_id: str | None = None) -> Iterable[dict[str, Any]]:
+        """Read a server-sent event stream: yields {"id", "event", "data"} as each arrives."""
+        request = urllib.request.Request(f"{self.url}{API}{path}", method="GET")
+        request.add_header("Authorization", f"Bearer {self._token}")
+        request.add_header("X-Request-Id", "py-" + uuid.uuid4().hex[:16])
+        if last_event_id:
+            request.add_header("Last-Event-ID", last_event_id)
+        try:
+            response = urllib.request.urlopen(request, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            raise _error_from(e.code, e.read().decode("utf-8", "replace"), e.headers.get("X-Request-Id")) from None
+        with response:
+            event: dict[str, str] = {}
+            for raw in response:
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if not line:
+                    if event:
+                        yield {"id": event.get("id"), "event": event.get("event"), "data": json.loads(event.get("data", "null"))}
+                        event = {}
+                    continue
+                if line.startswith(":"):
+                    continue
+                key, _, value = line.partition(": ")
+                event[key] = value
 
     def __repr__(self) -> str:  # never print the token
         return f"Cipher(url={self.url!r})"
@@ -184,6 +259,22 @@ class Cipher:
 
     def sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/sessions").get("sessions", [])
+
+    def metrics(self) -> dict[str, Any]:
+        """Request counts, latency, limits hit, runs and streams. Never a body or a value."""
+        return self._request("GET", "/metrics")
+
+    def openapi(self) -> dict[str, Any]:
+        """The API's contract, generated from the table the gateway enforces."""
+        return self._request("GET", "/openapi.json")
+
+    def rotate(self, scope: str = "both") -> dict[str, str]:
+        """Replace the viewer token, the operator token or both (operator only). The old ones
+        stop working at once; if you rotate your own, this client switches to the new one."""
+        fresh = self._request("POST", "/tokens/rotate", {"scope": scope})
+        if "operator" in fresh:
+            self._token = fresh["operator"]
+        return fresh
 
     def session(
         self,
@@ -256,6 +347,26 @@ class Session:
         """
         body = {"goal": goal, "approve": list(approve), "rehydrate": rehydrate, "crew": crew}
         return RunResult._from(self.cipher._request("POST", f"/sessions/{self.id}/run", body))
+
+    def start(self, goal: str, *, approve: Iterable[str] = (), mode: str = "ask") -> None:
+        """Start a goal and return at once; follow it with :meth:`events`. Approvals arrive as
+        ``approval`` events and are answered with :meth:`answer`."""
+        body = {"goal": goal, "approve": list(approve), "interactive": True, "mode": mode}
+        self.cipher._request("POST", f"/sessions/{self.id}/run", body)
+
+    def events(self, last_event_id: str | None = None) -> Iterable[dict[str, Any]]:
+        """The current run as it happens: ``step``, ``approval`` and finally ``done`` events.
+        Pass the last id you saw to pick up where a dropped connection left off."""
+        return self.cipher._events(f"/sessions/{self.id}/events", last_event_id)
+
+    def answer(self, approval: dict[str, Any] | int, decision: str) -> dict[str, Any]:
+        """Answer a pending approval (the ``data`` of an ``approval`` event, or its id):
+        ``"once"``, ``"session"`` or ``"deny"``."""
+        approval_id = approval["id"] if isinstance(approval, dict) else approval
+        return self.cipher._request("POST", f"/sessions/{self.id}/approve", {"approval": approval_id, "decision": decision})
+
+    def cancel(self) -> dict[str, Any]:
+        return self.cipher._request("POST", f"/sessions/{self.id}/cancel", {})
 
     def tool(
         self,

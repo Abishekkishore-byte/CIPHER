@@ -194,6 +194,36 @@ try {
   await waitFor(`document.querySelectorAll('.ag-card').length >= 2`);
   await shot("32-agent-studio");
 
+  // 7d. Lab terminal, workflows and a run.
+  await js(`location.hash = '#/chat'`);
+  await click(".spaces .space", "Lab");
+  await click(".new-session");
+  await js(`location.hash = '#/terminal'`);
+  await click("#panel .btn", "Open a terminal");
+  await waitFor(`document.querySelector('.term-in') && !document.querySelector('.term-in').disabled`);
+  await js(`document.querySelector('.term-in').focus()`);
+  await p.type("Get-ChildItem | Select-Object Name, Length; Get-Content config.py");
+  await p.key("Enter");
+  await waitFor(`document.querySelector('.term-out').textContent.includes('TIMEOUT')`);
+  await p.sleep(400);
+  await shot("33-terminal");
+  await js(`document.querySelector('#panel [aria-label="Stop"]').click()`);
+  await click("#panel [aria-label='Close the panel']");
+  await js(`location.hash = '#/workflows'`);
+  await waitFor(`document.querySelectorAll('.wf-tpls .tpl').length`);
+  await click(".wf-tpls .tpl", "Research team");
+  await waitFor(`document.querySelector('.wf-step')`);
+  await shot("34-team-builder");
+  await click("[data-action=save-workflow]");
+  await waitFor(`document.querySelector('.ag-card')`);
+  await js(`document.querySelector('.ag-card .btn.primary').click()`);
+  await waitFor(`document.querySelector('.modal textarea')`);
+  await js(`document.querySelector('.modal textarea').value = 'Should we add offline mode?'`);
+  await click(".modal .btn", "Run");
+  await waitFor(`document.querySelectorAll('.run-step.done').length === 2`, 60000);
+  await p.sleep(500);
+  await shot("35-team-run");
+
   // 8. Dark.
   await click(".side-meta .icon-btn");
   await js(`location.hash = '${sessionA}'`);

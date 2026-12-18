@@ -55,6 +55,13 @@ use std::sync::{Arc, Mutex};
 mod agents;
 mod browse;
 pub mod console;
+mod files;
+mod gateway;
+mod memory;
+mod preview;
+mod settings;
+mod terminal;
+mod workflows;
 
 use cipher_core::agent::{self, Approver, Budget, Decision, Session};
 use cipher_core::audit::{Event, Risk};
@@ -214,7 +221,19 @@ pub(crate) struct State {
     pub(crate) harness: Harness,
     /// The model new runs use. Swapped by `POST /model`; a run holds its own clone.
     provider: std::sync::RwLock<Arc<dyn ModelProvider>>,
-    pub(crate) tokens: Tokens,
+    /// Replaced by `POST /tokens/rotate`; the old ones stop working at once.
+    pub(crate) tokens: std::sync::RwLock<Tokens>,
+    pub(crate) port: u16,
+    pub(crate) limits: gateway::Limits,
+    pub(crate) metrics: gateway::Metrics,
+    /// Files open in the console's editor, each with the vault that holds its secrets.
+    pub(crate) edits: files::Edits,
+    /// The owner's shells (see [`terminal`]).
+    pub(crate) terminals: terminal::Terminals,
+    pub(crate) previews: preview::Previews,
+    pub(crate) runs: workflows::Runs,
+    pub(crate) memories: memory::Memories,
+    pub(crate) settings: settings::Settings,
     hosts: Vec<String>,
     /// The console's own origin, the only browser origin ever accepted (UI mode only).
     origins: Vec<String>,
@@ -244,6 +263,7 @@ impl Running {
     }
 
     pub fn stop(mut self) {
+        self.state.terminals.stop_all();
         self.server.unblock();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -282,10 +302,24 @@ pub fn start(port: u16, tokens: Tokens, mut harness: Harness) -> Result<Running,
         .ok_or("the listener has no IP address")?;
     let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
     let provider: Arc<dyn ModelProvider> = Arc::from(std::mem::replace(&mut harness.provider, Box::new(Moved)));
+    let settings = settings::Settings::new(&harness.workspace);
+    let limits = gateway::Limits::new(
+        settings.get("api.requests_per_minute").as_f64().unwrap_or(1200.0),
+        settings.get("api.heavy_per_minute").as_f64().unwrap_or(120.0),
+    );
     let state = Arc::new(State {
         provider: std::sync::RwLock::new(provider),
         harness,
-        tokens,
+        tokens: std::sync::RwLock::new(tokens),
+        port,
+        limits,
+        metrics: gateway::Metrics::new(),
+        edits: files::Edits::default(),
+        terminals: terminal::Terminals::default(),
+        previews: preview::Previews::default(),
+        runs: workflows::Runs::default(),
+        memories: memory::Memories::default(),
+        settings,
         origins: hosts.iter().map(|h| format!("http://{h}")).collect(),
         hosts,
         sessions: Mutex::new(HashMap::new()),
@@ -304,12 +338,28 @@ pub fn start(port: u16, tokens: Tokens, mut harness: Harness) -> Result<Running,
     Ok(Running { port, server, state, thread: Some(thread) })
 }
 
+/// One request, start to finish. Everything passes the same checks in the same order: the
+/// door (host, origin), the route table, the token, the route's scope, the rate limits; then
+/// the handler; then the standard error model, metrics and the request log.
 fn respond(state: &Arc<State>, mut request: Request) {
+    let started = std::time::Instant::now();
+    let rid = gateway::request_id(header(&request, "X-Request-Id"));
+    let raw = request.url().split('?').next().unwrap_or("").trim_end_matches('/').to_string();
+    let (path, v1) = gateway::unversion(if raw.is_empty() { "/" } else { &raw });
+    let method = request.method().as_str().to_ascii_uppercase();
+    let done = |request: Request, reply: (u16, Value), route: &str| {
+        let status = reply.0;
+        let retry_after = reply.1.get("retry_after").and_then(Value::as_u64);
+        let body = gateway::envelope(status, reply.1, &rid, v1, &state.harness.patterns);
+        let ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+        state.metrics.record(route, status, ms);
+        gateway::log(&rid, &method, route, status, ms);
+        send_json(request, (status, body), &rid, v1, retry_after);
+    };
     if let Err(refused) = door(state, &request) {
-        return send_json(request, refused);
+        return done(request, refused, "door");
     }
-    let path = request.url().split('?').next().unwrap_or("").to_string();
-    if state.harness.ui && *request.method() == Method::Get {
+    if state.harness.ui && method == "GET" && !v1 {
         if let Some((body, kind)) = console::asset(&path) {
             return send_asset(request, body, kind);
         }
@@ -318,21 +368,123 @@ fn respond(state: &Arc<State>, mut request: Request) {
     // from anywhere but the console's own page is not.
     if let Some(site) = header(&request, "Sec-Fetch-Site") {
         if site != "same-origin" && site != "none" {
-            return send_json(request, error(403, "cross-site requests are refused"));
+            return done(request, gateway::coded(403, "cross_site", "cross-site requests are refused"), "door");
         }
     }
-    let reply = handle(state, &mut request);
-    send_json(request, reply)
+    let (route, scope) = match admit(state, &request, &method, &path) {
+        Ok(admitted) => admitted,
+        Err((reply, key)) => return done(request, reply, key),
+    };
+    let key = route.key();
+    if route.stream && route.path.starts_with("/terminals") {
+        let id = path.split('/').nth(2).unwrap_or("").to_string();
+        let Some(term) = state.terminals.get(&id) else { return done(request, gateway::coded(404, "not_found", "no such terminal"), &key) };
+        let after = header(&request, "Last-Event-ID").and_then(|v| v.parse().ok()).or_else(|| query(&request, "after").and_then(|v| v.parse().ok())).unwrap_or(0);
+        state.limits.streams.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        terminal::stream(term, request, after, &rid);
+        state.limits.streams.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        state.metrics.record(&key, 200, started.elapsed().as_millis().min(u32::MAX as u128) as u32);
+        return;
+    }
+    if route.stream {
+        return stream(state, request, &path, &rid, &key, started);
+    }
+    if state.limits.in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= gateway::MAX_IN_FLIGHT {
+        state.limits.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut busy = gateway::coded(503, "overloaded", "the engine is handling too many requests; try again in a moment");
+        busy.1["retry_after"] = json!(1);
+        busy.1["retryable"] = json!(true);
+        return done(request, busy, &key);
+    }
+    let reply = handle(state, &mut request, &path, scope, route);
+    state.limits.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    done(request, reply, &key)
 }
 
-fn send_json(request: Request, (status, body): (u16, Value)) {
+/// The route for a request, and who is calling — or why not.
+fn admit(state: &State, request: &Request, method: &str, path: &str) -> Result<(&'static gateway::Route, Option<Scope>), ((u16, Value), &'static str)> {
+    let scope = {
+        let tokens = state.tokens.read().unwrap();
+        match header(request, "Authorization").and_then(|v| v.strip_prefix("Bearer ")) {
+            Some(t) if same(t, &tokens.operator) => Some(Scope::Operator),
+            Some(t) if same(t, &tokens.viewer) => Some(Scope::Viewer),
+            _ => None,
+        }
+    };
+    let unauthenticated = || (gateway::coded(401, "unauthenticated", "a valid bearer token is required"), "auth");
+    let route = match gateway::find(method, path) {
+        gateway::Lookup::Found(r) if r.path == "/ui/login" && !state.harness.ui => return Err((gateway::coded(404, "route_not_found", "no such endpoint"), "unknown")),
+        gateway::Lookup::Found(r) => r,
+        // Without a token, nobody learns which routes exist.
+        _ if scope.is_none() => return Err(unauthenticated()),
+        gateway::Lookup::WrongMethod(allowed) => return Err((gateway::coded(405, "method_not_allowed", format!("{method} is not allowed here; this path takes {}", allowed.join(", "))), "unknown")),
+        gateway::Lookup::Unknown => return Err((gateway::coded(404, "route_not_found", "no such endpoint"), "unknown")),
+    };
+    match (route.access, scope) {
+        (gateway::Access::Public, _) => {}
+        (_, None) => return Err(unauthenticated()),
+        (gateway::Access::Operator, Some(Scope::Viewer)) => return Err((gateway::coded(403, "forbidden", "this token may only read"), "auth")),
+        _ => {}
+    }
+    let who = match scope {
+        Some(Scope::Operator) => "operator",
+        Some(Scope::Viewer) => "viewer",
+        None => "public",
+    };
+    if let Err(wait) = state.limits.take(who, route.heavy) {
+        let mut slow = gateway::coded(429, "rate_limited", format!("too many requests; try again in {wait} s"));
+        slow.1["retry_after"] = json!(wait);
+        return Err((slow, "limits"));
+    }
+    Ok((route, scope))
+}
+
+/// A live run as server-sent events, on the raw connection so each event leaves at once.
+fn stream(state: &Arc<State>, request: Request, path: &str, rid: &str, key: &str, started: std::time::Instant) {
+    let id = path.split('/').nth(2).unwrap_or("").to_string();
+    let v1 = request.url().starts_with("/api/v1");
+    let fail = |request: Request, reply: (u16, Value)| {
+        let status = reply.0;
+        let retry_after = reply.1.get("retry_after").and_then(Value::as_u64);
+        let body = gateway::envelope(status, reply.1, rid, v1, &state.harness.patterns);
+        state.metrics.record(key, status, started.elapsed().as_millis() as u32);
+        send_json(request, (status, body), rid, v1, retry_after);
+    };
+    if get(state, &id).is_none() && !state.live.lock().unwrap().contains_key(&id) {
+        return fail(request, gateway::coded(404, "not_found", "no such session"));
+    }
+    if state.limits.streams.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= gateway::MAX_STREAMS {
+        state.limits.streams.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut busy = gateway::coded(503, "too_many_streams", "too many event streams are open; close one and try again");
+        busy.1["retry_after"] = json!(2);
+        return fail(request, busy);
+    }
+    let resume = header(&request, "Last-Event-ID")
+        .map(str::to_string)
+        .or_else(|| request.url().split_once('?').and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("after=").map(str::to_string))));
+    console::stream_events(state, request, &id, resume.as_deref(), rid);
+    state.limits.streams.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    state.metrics.record(key, 200, started.elapsed().as_millis().min(u32::MAX as u128) as u32);
+    gateway::log(rid, "GET", key, 200, started.elapsed().as_millis() as u32);
+}
+
+fn send_json(request: Request, (status, body): (u16, Value), rid: &str, v1: bool, retry_after: Option<u64>) {
     let mut response = Response::from_string(body.to_string()).with_status_code(status);
-    for (k, v) in [
+    let retry = retry_after.map(|r| r.to_string());
+    let mut headers: Vec<(&str, &str)> = vec![
         ("Content-Type", "application/json"),
         // Nothing here should be cached anywhere, least of all a response with a value in it.
         ("Cache-Control", "no-store"),
         ("X-Content-Type-Options", "nosniff"),
-    ] {
+        ("X-Request-Id", rid),
+    ];
+    if v1 {
+        headers.push(("X-API-Version", "1"));
+    }
+    if let Some(r) = retry.as_deref() {
+        headers.push(("Retry-After", r));
+    }
+    for (k, v) in headers {
         if let Ok(h) = Header::from_bytes(k, v) {
             response.add_header(h);
         }
@@ -384,12 +536,51 @@ pub(crate) fn error(status: u16, message: impl Into<String>) -> (u16, Value) {
     (status, json!({"error": message.into()}))
 }
 
+/// One query-string parameter (no decoding: the values used are numbers and ids).
+fn query(request: &Request, key: &str) -> Option<String> {
+    request.url().split_once('?').and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix(key).and_then(|r| r.strip_prefix('=')).map(str::to_string)))
+}
+
 fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request
         .headers()
         .iter()
         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
         .map(|h| h.value.as_str())
+}
+
+/// What the gateway has seen, and what is running now. Counts only: no bodies, no values.
+fn metrics(state: &State) -> Value {
+    let mut m = state.metrics.snapshot();
+    let live = state.live.lock().unwrap();
+    m["in_flight"] = json!(state.limits.in_flight.load(std::sync::atomic::Ordering::SeqCst));
+    m["streams"] = json!(state.limits.streams.load(std::sync::atomic::Ordering::SeqCst));
+    m["sessions_open"] = json!(state.sessions.lock().unwrap().len());
+    m["runs_active"] = json!(live.values().filter(|l| l.is_running()).count());
+    m["model"] = json!(state.provider().name());
+    m["connected_app_tools"] = json!(state.harness.registry.specs().iter().filter(|s| s.operation.starts_with("mcp_")).count());
+    m["limits"] = json!({"in_flight": gateway::MAX_IN_FLIGHT, "streams": gateway::MAX_STREAMS, "body_bytes": MAX_BODY, "message_body_bytes": MAX_MESSAGE_BODY});
+    m
+}
+
+/// Replace one token or both. The old ones stop working with this request; whoever holds the
+/// new ones is the only caller from now on. The console signs in again with a fresh link.
+fn rotate(state: &State, body: &Value) -> (u16, Value) {
+    let which = body.get("scope").and_then(Value::as_str).unwrap_or("both");
+    if !matches!(which, "viewer" | "operator" | "both") {
+        return gateway::coded(400, "invalid_request", "\"scope\" is viewer, operator or both");
+    }
+    let mut tokens = state.tokens.write().unwrap();
+    let mut out = json!({"rotated": which});
+    if which != "operator" {
+        tokens.viewer = new_token();
+        out["viewer"] = json!(tokens.viewer);
+    }
+    if which != "viewer" {
+        tokens.operator = new_token();
+        out["operator"] = json!(tokens.operator);
+    }
+    (200, out)
 }
 
 /// Swap the model new runs use. A run already going keeps the one it started with.
@@ -408,8 +599,8 @@ fn switch_model(state: &State, body: &Value) -> (u16, Value) {
     }
 }
 
-fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
-    let path = request.url().split('?').next().unwrap_or("").trim_end_matches('/').to_string();
+fn handle(state: &Arc<State>, request: &mut Request, path: &str, scope: Option<Scope>, route: &gateway::Route) -> (u16, Value) {
+    let path = path.to_string();
     let method = request.method().clone();
     if path == "/health" && method == Method::Get {
         return (200, json!({"ok": true}));
@@ -422,13 +613,11 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
         };
     }
 
-    let scope = match header(request, "Authorization").and_then(|v| v.strip_prefix("Bearer ")) {
-        Some(t) if same(t, &state.tokens.operator) => Scope::Operator,
-        Some(t) if same(t, &state.tokens.viewer) => Scope::Viewer,
-        _ => return error(401, "a valid bearer token is required"),
-    };
+    // The gateway has already checked the token against the route's scope; this second check
+    // inside the arms is a belt to its braces.
+    let Some(scope) = scope else { return gateway::coded(401, "unauthenticated", "a valid bearer token is required") };
     let need = |required: Scope| -> Option<(u16, Value)> {
-        (scope < required).then(|| error(403, "this token may only read"))
+        (scope < required).then(|| gateway::coded(403, "forbidden", "this token may only read"))
     };
 
     let body = if method == Method::Post {
@@ -442,6 +631,12 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
     } else {
         Value::Null
     };
+    // One check, from the route's schema, before any handler sees the body.
+    if method == Method::Post {
+        if let Err(why) = gateway::validate(route, &body) {
+            return gateway::coded(400, "invalid_request", why);
+        }
+    }
 
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (&method, parts.as_slice()) {
@@ -489,6 +684,21 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             Some(ws) => browse::read(ws, &state.harness.patterns, &body),
             None => error(404, "file browsing is off"),
         },
+        (Method::Post, ["files", op @ ("create" | "rename" | "copy" | "delete" | "restore" | "edit" | "save" | "reveal")]) => {
+            need(Scope::Operator).unwrap_or_else(|| match &state.harness.files {
+                Some(ws) => match *op {
+                    "create" => files::create(ws, &body),
+                    "rename" => files::rename(ws, &body),
+                    "copy" => files::copy(ws, &body),
+                    "delete" => files::delete(ws, &body),
+                    "restore" => files::restore(ws, &body),
+                    "edit" => files::edit(ws, &state.harness.patterns, &state.edits, &body),
+                    "save" => files::save(ws, &state.edits, &body),
+                    _ => files::reveal(ws, &body),
+                },
+                None => gateway::coded(404, "not_found", "files are not managed by this engine"),
+            })
+        }
         (Method::Get, ["files", "index"]) => match &state.harness.files {
             Some(ws) => browse::index(ws),
             None => error(404, "file browsing is off"),
@@ -569,6 +779,46 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
             None => error(404, "connected apps are not managed here"),
         }),
         (Method::Get, ["saved"]) => console::saved(state),
+        (Method::Get, ["openapi.json"]) => (200, gateway::openapi(state.port)),
+        (Method::Get, ["settings"]) => state.settings.all(),
+        (Method::Post, ["settings"]) => state.settings.set(&body),
+        (Method::Get, ["memory"]) => state.memories.list(state),
+        (Method::Post, ["memory"]) => state.memories.add(state, &body),
+        (Method::Post, ["memory", id]) => state.memories.change(state, id, &body),
+        (Method::Delete, ["memory", id]) => state.memories.delete(state, id),
+        (Method::Get, ["workflows"]) => workflows::list(state),
+        (Method::Get, ["workflows", "templates"]) => workflows::templates(),
+        (Method::Post, ["workflows"]) => workflows::save(state, &body),
+        (Method::Delete, ["workflows", id]) => workflows::remove(id),
+        (Method::Post, ["workflows", id, "run"]) => state.runs.start(state, id, &body),
+        (Method::Get, ["workflow-runs"]) => state.runs.list(),
+        (Method::Get, ["workflow-runs", id]) => state.runs.get(id),
+        (Method::Post, ["workflow-runs", id, "decide"]) => state.runs.decide(id, &body),
+        (Method::Post, ["workflow-runs", id, "cancel"]) => state.runs.cancel(state, id),
+        (Method::Get, ["previews"]) => state.previews.list(&state.terminals),
+        (Method::Post, ["previews"]) => state.previews.start(&state.terminals, &state.harness.workspace, &state.harness.patterns, &body),
+        (Method::Get, ["previews", id]) => state.previews.get(&state.terminals, id),
+        (Method::Post, ["previews", id, "stop"]) => state.previews.stop(&state.terminals, &state.harness.workspace, id, false),
+        (Method::Delete, ["previews", id]) => state.previews.stop(&state.terminals, &state.harness.workspace, id, true),
+        (Method::Post, ["previews", id, "screenshot"]) => state.previews.screenshot(&state.terminals, id, &body),
+        (Method::Get, ["terminals"]) => state.terminals.list(),
+        (Method::Post, ["terminals"]) => {
+            let mut body = body.clone();
+            if body.get("shell").is_none() {
+                body["shell"] = json!(state.settings.get_str("terminal.shell"));
+            }
+            state.terminals.create(&state.harness.workspace, &state.harness.patterns, &body)
+        }
+        (Method::Post, ["terminals", id, "input"]) => state.terminals.input(&state.harness.workspace, id, &body),
+        (Method::Get, ["terminals", id, "output"]) => {
+            let after = query(request, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let wait = query(request, "wait").and_then(|v| v.parse().ok()).unwrap_or(0);
+            state.terminals.output(id, after, wait)
+        }
+        (Method::Post, ["terminals", id, "stop"]) => state.terminals.stop(&state.harness.workspace, id),
+        (Method::Delete, ["terminals", id]) => state.terminals.close(&state.harness.workspace, id),
+        (Method::Get, ["metrics"]) => (200, metrics(state)),
+        (Method::Post, ["tokens", "rotate"]) => need(Scope::Operator).unwrap_or_else(|| rotate(state, &body)),
         (Method::Get, ["agents"]) => agents::list(state),
         (Method::Get, ["agents", "templates"]) => agents::templates(state),
         (Method::Post, ["agents"]) => need(Scope::Operator).unwrap_or_else(|| agents::save(state, &body)),
@@ -620,24 +870,9 @@ fn handle(state: &Arc<State>, request: &mut Request) -> (u16, Value) {
         (Method::Post, ["sessions", id, "erase"]) => need(Scope::Operator)
             .unwrap_or_else(|| with_session_mut(state, id, |s| erase(state, id, s, &body))),
         (Method::Get, ["sessions", id, "rights"]) => with_session(state, id, rights),
-        (
-            _,
-            ["sessions"]
-            | ["sessions", _]
-            | ["sessions", _, "run" | "tool" | "audit" | "privacy" | "intent" | "passports" | "revoke" | "erase" | "rights" | "checkpoints" | "undo" | "redo" | "rewind" | "settings"]
-            | ["sessions", _, "live" | "approve" | "cancel" | "reveal" | "messages"]
-            | ["project" | "trails" | "inspect" | "saved" | "changes" | "models" | "model" | "apps"]
-            | ["files", "list" | "read" | "index"]
-            | ["models", "key" | "test"]
-            | ["trails", _]
-            | ["history"]
-            | ["history", _]
-            | ["history", _, "export"]
-            | ["agents"]
-            | ["agents", _]
-            | ["agents", _, "duplicate" | "versions" | "restore" | "export"],
-        ) => error(405, "method not allowed here"),
-        _ => error(404, "no such endpoint"),
+        // Unreachable for anything in the route table; kept so a route added to the table
+        // without a handler fails loudly in the contract tests.
+        _ => gateway::coded(501, "not_implemented", "this route is declared but has no handler"),
     }
 }
 
@@ -703,7 +938,7 @@ fn session_id() -> String {
 /// an empty list means to anyone who sends one.
 const UNATTENDED_FLOOR: Risk = Risk::Medium;
 
-fn create(state: &State, body: &Value) -> (u16, Value) {
+pub(crate) fn create(state: &State, body: &Value) -> (u16, Value) {
     let mut session = Session::new();
     session.confirm_from = Some(UNATTENDED_FLOOR);
     // A conversation or work in the project; a resumed session keeps what it was.
@@ -714,6 +949,17 @@ fn create(state: &State, body: &Value) -> (u16, Value) {
         if let Err(e) = bind_agent(state, &mut session, Some(agent)) {
             return e;
         }
+    } else if body.get("resume").is_none() {
+        // The owner's default agent for this kind of session, if it still fits. A default that
+        // no longer exists or is off is skipped, not an error: the session starts plain.
+        let key = if session.info.kind() == "chat" { "agents.default_chat" } else { "agents.default_lab" };
+        let default = state.settings.get_str(key);
+        if !default.is_empty() {
+            let _ = bind_agent(state, &mut session, Some(&default));
+        }
+    }
+    if session.info.kind() == "chat" && body.get("resume").is_none() && state.settings.get_bool("chat.project_context") {
+        session.info.context = "project".into();
     }
     let mut id = session_id();
     if let Some(which) = body.get("resume").and_then(Value::as_str) {
@@ -862,7 +1108,7 @@ fn bind_agent(state: &State, session: &mut Session, agent: Option<&str>) -> Resu
         session.info.agent = None;
         return Ok(());
     };
-    let Some(p) = agents::load(state, id) else { return Err(error(404, format!("no agent '{id}'"))) };
+    let Some(p) = agents::resolve(state, id) else { return Err(error(404, format!("no agent '{id}'"))) };
     if !p.enabled {
         return Err(error(409, format!("{} is turned off in Agent Studio", p.name)));
     }
@@ -914,7 +1160,7 @@ fn list(state: &State) -> (u16, Value) {
 }
 
 /// Approves exactly the tools the request named, and nothing else.
-struct Named(Vec<String>);
+pub(crate) struct Named(pub(crate) Vec<String>);
 impl Approver for Named {
     fn approve(&self, _call: &ToolCall, spec: &ToolSpec) -> Decision {
         if self.0.iter().any(|n| n == &spec.name) {
@@ -1087,12 +1333,14 @@ pub(crate) fn run_turn(
     // A saved agent narrows further (never widens), brings its prompt, its model and its limits.
     let profile = match session.info.agent.clone() {
         None => None,
-        Some(aid) => match agents::load(state, &aid) {
+        Some(aid) => match agents::resolve(state, &aid) {
             Some(p) if p.enabled => Some(p),
             Some(p) => { session.tools = saved_tools; return json!({"error": format!("{} is turned off in Agent Studio", p.name), "stopped": "error"}); }
             None => { session.tools = saved_tools; return json!({"error": format!("the agent '{aid}' no longer exists; choose another"), "stopped": "error"}); }
         },
     };
+    // What the owner approved CIPHER to remember here, for this turn only.
+    session.memory = state.memories.for_turn(state, session.info.kind(), session.info.agent.as_deref());
     let mut model_note = None;
     let mut budget = Budget::default();
     let provider = if let Some(p) = &profile {
@@ -1111,32 +1359,63 @@ pub(crate) fn run_turn(
     } else {
         provider
     };
-    let outcome = if chat.is_none() && body.get("crew").and_then(Value::as_bool).unwrap_or(false) {
-        cipher_core::crew::run_with_roles(
-            goal,
-            &*provider,
-            &state.harness.registry,
-            approver,
-            session,
-            &state.harness.workspace,
-            budget,
-            state.harness.roles.clone(),
-            state.harness.max_tasks,
-        )
-    } else {
-        agent::run(
-            goal,
-            &*provider,
-            &state.harness.registry,
-            approver,
-            session,
-            &state.harness.workspace,
-            budget,
-        )
+    let crew = chat.is_none() && body.get("crew").and_then(Value::as_bool).unwrap_or(false);
+    let go = |p: &dyn ModelProvider, session: &mut Session| {
+        if crew {
+            cipher_core::crew::run_with_roles(goal, p, &state.harness.registry, approver, session, &state.harness.workspace, budget,
+                state.harness.roles.clone(), state.harness.max_tasks)
+        } else {
+            agent::run(goal, p, &state.harness.registry, approver, session, &state.harness.workspace, budget)
+        }
     };
+    let messages_before = session.messages.len();
+    let attachments = session.attachments.clone();
+    let mut provider = provider;
+    let mut outcome = go(&*provider, session);
+    // Routing: if the model failed before anything ran, the owner's policy may name another to
+    // try. A refusal by the leak check is not a failure to route around: it is CIPHER saying no.
+    let mut routing = None;
+    let policy = state.settings.get_str("routing.fallback_policy");
+    if policy != "off"
+        && outcome.stopped == cipher_core::audit::StopReason::ModelError
+        && outcome.steps.is_empty()
+        && !outcome.reply_protected.starts_with("Refused")
+    {
+        let failed = provider.name();
+        let reason = outcome.reply_protected.chars().take(200).collect::<String>();
+        let mut tried = Vec::new();
+        for spec in state.settings.get("routing.fallback_models").as_array().cloned().unwrap_or_default().iter().filter_map(Value::as_str) {
+            if spec.replacen(':', "/", 1) == provider.name() {
+                continue;
+            }
+            let Some(next) = state.harness.models.as_ref().and_then(|m| m.build(spec, None).ok()) else {
+                tried.push(format!("{spec}: not available here"));
+                continue;
+            };
+            if policy == "same_privacy" && next.is_local() != provider.is_local() {
+                tried.push(format!("{spec}: runs {} — not allowed by the same_privacy policy", if next.is_local() { "on this computer" } else { "in the cloud" }));
+                continue;
+            }
+            session.messages.truncate(messages_before);
+            session.attachments = attachments.clone();
+            let next: Arc<dyn ModelProvider> = Arc::from(next);
+            outcome = go(&*next, session);
+            let worked = outcome.stopped != cipher_core::audit::StopReason::ModelError;
+            tried.push(format!("{spec}: {}", if worked { "answered" } else { "failed too" }));
+            provider = next;
+            if worked {
+                break;
+            }
+        }
+        routing = Some(json!({"from": failed, "to": provider.name(), "policy": policy, "reason": reason, "tried": tried}));
+    }
     session.tools = saved_tools;
     session.persona = None;
+    session.memory = None;
     persist(state, id, session);
+    if outcome.stopped == cipher_core::audit::StopReason::Done && state.settings.get_bool("memory.suggestions") {
+        state.memories.suggest_from(state, id, goal);
+    }
     let real = rehydrate(body);
     let steps: Vec<Value> = outcome.steps.iter().map(|s| step_json(s, session, real)).collect();
     let reply = if real {
@@ -1158,6 +1437,7 @@ pub(crate) fn run_turn(
         "agent": profile.as_ref().map(|p| json!({"id": p.id, "name": p.name})),
         "model": provider.name(),
         "model_note": model_note,
+        "routing": routing,
     })
 }
 

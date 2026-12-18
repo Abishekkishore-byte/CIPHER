@@ -165,6 +165,9 @@ pub struct Session {
     /// The saved agent this turn runs as, in words for the system prompt (see
     /// [`crate::studio::AgentProfile::prompt`]). Set per turn by the caller; never saved.
     pub persona: Option<String>,
+    /// What the owner approved for CIPHER to remember here, for this turn's system prompt. Set
+    /// per turn by the caller from the memory store; never saved with the session.
+    pub memory: Option<String>,
     approved_for_session: Vec<String>,
 }
 
@@ -242,6 +245,7 @@ impl Session {
             attachments: Vec::new(),
             info: SessionInfo::default(),
             persona: None,
+            memory: None,
             approved_for_session: Vec::new(),
         }
     }
@@ -535,6 +539,13 @@ pub fn run_with(
             system.push_str("\n\n<agent-profile>\n");
             system.push_str(&protected.text);
             system.push_str("\n</agent-profile>");
+        }
+        if let Some(text) = session.memory.clone().filter(|t| !t.trim().is_empty()) {
+            // Approved by the owner, one by one; protected all the same.
+            let protected = output::protect_with(&text, &mut session.vault, &session.patterns);
+            system.push_str("\n\nWhat the owner asked you to remember:\n<owner-memory>\n");
+            system.push_str(&protected.text);
+            system.push_str("\n</owner-memory>");
         }
         if let Some(text) = session.info.instructions.clone().filter(|t| !t.trim().is_empty()) {
             // The owner wrote these, so they may direct the run, but a key pasted into them

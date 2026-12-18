@@ -143,6 +143,36 @@ try {
   await r.delete();
 }
 
+// The gateway: error model, request ids, the contract, metrics, a live run streamed.
+try {
+  await operator.open("no-such-session").info();
+  check("a missing session is an error", false, "it was found");
+} catch (e) {
+  check("errors carry a code and a request id", e.code === "not_found" && !!e.requestId && e.status === 404, `${e.code} ${e.requestId}`);
+}
+const spec = await operator.openapi();
+check("the contract is published", String(spec.openapi).startsWith("3.1") && "/sessions/{id}/events" in (spec.paths ?? {}));
+check("metrics count requests", ((await viewer.metrics()).requests ?? 0) > 0);
+const live = await operator.session();
+try {
+  await live.start(`Set TIMEOUT to 41 in ${TARGET}`);
+  const kinds = [];
+  const seen = [];
+  let answered = false;
+  for await (const ev of live.events()) {
+    kinds.push(ev.event);
+    seen.push(ev);
+    if (ev.event === "approval" && !answered) {
+      answered = true;
+      await live.answer(ev.data, "deny");
+    }
+  }
+  check("a live run streams steps, an approval and done", kinds.includes("approval") && kinds.at(-1) === "done", kinds.join(","));
+  noSecret("the event stream", seen);
+} finally {
+  await live.delete();
+}
+
 console.log();
 if (failures.length) {
   console.log(`${failures.length} failed: ${failures.join(", ")}`);

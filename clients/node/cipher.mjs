@@ -28,6 +28,7 @@
  * pass `rehydrate: true`. Programs log what they receive, so that stays a decision you make.
  */
 
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -35,14 +36,39 @@ import { join } from "node:path";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const DEFAULT_TIMEOUT_MS = 600_000;
 
+/** The versioned surface. The unprefixed paths still work; this client uses the stable one. */
+export const API = "/api/v1";
+
+/**
+ * An error from the API, or a refusal by this client. `code` is the API's error code
+ * (`not_found`, `forbidden`, `rate_limited` …), `requestId` the id to quote when reporting it,
+ * `retryable` whether trying again later can help, `retryAfter` the seconds the server asked for.
+ */
 export class CipherError extends Error {
-  constructor(message, status) {
+  constructor(message, status, { code, requestId, retryable = false, retryAfter } = {}) {
     super(status === undefined ? message : `${status}: ${message}`);
     this.name = "CipherError";
     this.status = status;
     this.detail = message;
+    this.code = code;
+    this.requestId = requestId;
+    this.retryable = retryable;
+    this.retryAfter = retryAfter;
   }
 }
+
+/** Read either error shape: v1's `{error: {code, message, …}}` or the legacy string. */
+function errorFrom(status, parsed, text, requestId) {
+  const err = parsed?.error;
+  if (err && typeof err === "object") {
+    return new CipherError(err.message ?? "", status, { code: err.code, requestId: err.request_id ?? requestId, retryable: !!err.retryable, retryAfter: err.retry_after });
+  }
+  return new CipherError(err ?? text ?? "request failed", status, {
+    code: parsed?.code, requestId: parsed?.request_id ?? requestId, retryable: !!parsed?.retryable, retryAfter: parsed?.retry_after,
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function tokenFile() {
   const home = process.env.CIPHER_HOME;
@@ -142,32 +168,92 @@ export class Cipher {
     return { url: this.url };
   }
 
-  async request(method, path, body) {
-    const headers = { Authorization: `Bearer ${this.#token}` };
+  /**
+   * One call. Reads (GET) that hit a rate limit or a busy engine are retried after the server's
+   * Retry-After, a few times; anything that changes or runs something is never retried, because
+   * the first attempt may have done it.
+   */
+  async request(method, path, body, { retries = 3 } = {}) {
+    const requestId = "js-" + randomUUID().replaceAll("-", "").slice(0, 16);
+    const headers = { Authorization: `Bearer ${this.#token}`, "X-Request-Id": requestId };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    let response;
-    try {
-      response = await fetch(`${this.url}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (e) {
-      throw new CipherError(`${this.url} is not answering: ${e.message}`);
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetch(`${this.url}${API}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (e) {
+        throw new CipherError(`${this.url} is not answering: ${e.message}`, undefined, { requestId });
+      }
+      const text = await response.text();
+      let parsed;
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        parsed = null;
+      }
+      if (!response.ok) {
+        const error = errorFrom(response.status, parsed, text, response.headers.get("X-Request-Id") ?? requestId);
+        if (method === "GET" && (error.status === 429 || error.status === 503) && attempt < retries) {
+          await sleep(Math.min(Number(error.retryAfter ?? response.headers.get("Retry-After") ?? 1), 30) * 1000);
+          continue;
+        }
+        throw error;
+      }
+      if (parsed === null) throw new CipherError(`${path} did not return JSON`, response.status, { requestId });
+      return parsed;
     }
-    const text = await response.text();
-    let parsed;
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = null;
-    }
+  }
+
+  /** Read a server-sent event stream: yields `{id, event, data}` as each arrives. */
+  async *events(path, lastEventId) {
+    const headers = { Authorization: `Bearer ${this.#token}`, "X-Request-Id": "js-" + randomUUID().replaceAll("-", "").slice(0, 16) };
+    if (lastEventId) headers["Last-Event-ID"] = lastEventId;
+    const response = await fetch(`${this.url}${API}${path}`, { headers, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!response.ok) {
-      throw new CipherError(parsed?.error ?? text ?? response.statusText, response.status);
+      const text = await response.text();
+      let parsed = null;
+      try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+      throw errorFrom(response.status, parsed, text, response.headers.get("X-Request-Id"));
     }
-    if (parsed === null) throw new CipherError(`${path} did not return JSON`, response.status);
-    return parsed;
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const ev = {};
+        for (const line of block.split("\n")) {
+          if (!line || line.startsWith(":")) continue;
+          const at = line.indexOf(": ");
+          ev[at < 0 ? line : line.slice(0, at)] = at < 0 ? "" : line.slice(at + 2);
+        }
+        if (ev.event) yield { id: ev.id, event: ev.event, data: JSON.parse(ev.data ?? "null") };
+      }
+    }
+  }
+
+  /** Request counts, latency, limits hit, runs and streams. Never a body or a value. */
+  metrics() {
+    return this.request("GET", "/metrics");
+  }
+
+  /** The API's contract, generated from the table the gateway enforces. */
+  openapi() {
+    return this.request("GET", "/openapi.json");
+  }
+
+  /** Replace the viewer token, the operator token or both (operator only). */
+  async rotate(scope = "both") {
+    const fresh = await this.request("POST", "/tokens/rotate", { scope });
+    if (fresh.operator) this.#token = fresh.operator;
+    return fresh;
   }
 
   /** The one endpoint that needs no token. */
@@ -226,6 +312,25 @@ export class Session {
    * Call one tool directly. It goes through the same gate as the agent's own calls, and does
    * not become part of the conversation the model is shown.
    */
+  /** Start a goal and return at once; follow it with `events()`. */
+  async start(goal, { approve = [], mode = "ask" } = {}) {
+    await this.cipher.request("POST", `/sessions/${this.id}/run`, { goal, approve: [...approve], interactive: true, mode });
+  }
+
+  /** The current run as it happens: `step`, `approval` and finally `done`. Resumable by id. */
+  events(lastEventId) {
+    return this.cipher.events(`/sessions/${this.id}/events`, lastEventId);
+  }
+
+  /** Answer a pending approval (an `approval` event's data, or its id): once, session or deny. */
+  answer(approval, decision) {
+    return this.cipher.request("POST", `/sessions/${this.id}/approve`, { approval: typeof approval === "object" ? approval.id : approval, decision });
+  }
+
+  cancel() {
+    return this.cipher.request("POST", `/sessions/${this.id}/cancel`, {});
+  }
+
   async tool(tool, args = {}, { approve = [], rehydrate = false } = {}) {
     const body = { tool, arguments: args, approve: [...approve], rehydrate };
     return new Step(await this.cipher.request("POST", `/sessions/${this.id}/tool`, body));

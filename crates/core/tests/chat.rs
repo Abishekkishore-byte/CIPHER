@@ -59,3 +59,14 @@ fn a_lab_session_keeps_the_engineering_prompt() {
     agent::run("fix it", &provider, &Registry::new(), &AutoApprove, &mut session, &std::env::temp_dir(), Budget::default());
     assert!(provider.seen.lock().unwrap()[0].system.contains("software engineer"));
 }
+
+#[test]
+fn approved_memories_reach_the_model_protected_and_only_for_that_turn() {
+    let provider = Scripted::new(vec![reply("Noted.")]);
+    let mut session = chat();
+    session.memory = Some("- Always use pytest.\n- The deploy key is sk-live-4f8a2bd91c7e5506.".into());
+    agent::run("hello", &provider, &Registry::new(), &AutoApprove, &mut session, &std::env::temp_dir(), Budget::default());
+    let system = provider.seen.lock().unwrap()[0].system.clone();
+    assert!(system.contains("<owner-memory>") && system.contains("Always use pytest"), "{system}");
+    assert!(!system.contains("sk-live-4f8a2bd91c7e5506"), "a secret in memory still reaches the model only as a reference");
+}

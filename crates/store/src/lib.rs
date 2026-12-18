@@ -515,6 +515,44 @@ impl Store {
         Ok(header)
     }
 
+    /// Seal a small named file (memories, say) beside the sessions, with the same key. The
+    /// name is bound into the encryption, so one file cannot be swapped for another.
+    pub fn seal_file(&self, name: &str, plaintext: &[u8]) -> Result<(), Error> {
+        if !name.chars().all(|c| c.is_ascii_lowercase() || c == '-' || c == '.') || name.is_empty() {
+            return Err(Error::BadId);
+        }
+        fs::create_dir_all(&self.dir).map_err(io)?;
+        let mut nonce = [0u8; 24];
+        getrandom::getrandom(&mut nonce).map_err(io)?;
+        let aad = format!("cipher-file-v1:{name}");
+        let ciphertext = self
+            .cipher()?
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad: aad.as_bytes() })
+            .map_err(|_| Error::Io("encryption failed".into()))?;
+        let bytes = serde_json::to_vec(&SealedIndex { nonce: hex(&nonce), ciphertext: hex(&ciphertext) }).map_err(io)?;
+        let path = self.dir.join(format!("{name}.sealed"));
+        let tmp = path.with_extension("sealed.tmp");
+        fs::write(&tmp, bytes).map_err(io)?;
+        fs::rename(&tmp, &path).map_err(io)
+    }
+
+    /// Open a file sealed with [`Store::seal_file`]; `None` if there is none yet.
+    pub fn open_file(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        let path = self.dir.join(format!("{name}.sealed"));
+        let Ok(bytes) = fs::read(&path) else { return Ok(None) };
+        let sealed: SealedIndex = serde_json::from_slice(&bytes).map_err(|e| Error::Format(e.to_string()))?;
+        let nonce = unhex(&sealed.nonce)?;
+        if nonce.len() != 24 {
+            return Err(Error::Unsealed);
+        }
+        let aad = format!("cipher-file-v1:{name}");
+        let plain = self
+            .cipher()?
+            .decrypt(XNonce::from_slice(&nonce), Payload { msg: &unhex(&sealed.ciphertext)?, aad: aad.as_bytes() })
+            .map_err(|_| Error::Unsealed)?;
+        Ok(Some(Zeroizing::new(plain)))
+    }
+
     fn read_index(&self) -> Vec<HistoryEntry> {
         let read = || -> Result<Vec<HistoryEntry>, Error> {
             let bytes = fs::read(self.dir.join(INDEX_FILE)).map_err(io)?;
