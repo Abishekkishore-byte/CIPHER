@@ -3,6 +3,50 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.9.0 — 18 December 2026
+
+**Lab: files, terminal and preview**
+- Create, rename, move, copy and delete files and folders from the Files panel. Delete moves
+  them to the project's trash, and Undo brings them back.
+- Edit any text file in the app. Secrets show as references (CREDENTIAL_01) and the real values
+  are written back when you save. A file changed elsewhere since you opened it is never silently
+  overwritten.
+- A real terminal in the project: PowerShell, PowerShell 7 or Command Prompt. Secrets in its
+  output are masked, and every command is recorded in the project's activity log.
+- Preview: start your dev server, see the page inside CIPHER-H, take a screenshot, stop it.
+
+**Workflows and agent teams**
+- Chain agents into a workflow, or have a team work side by side. Steps can be an agent, several
+  agents at once, your approval, or a condition. Each agent works in its own session, with its
+  own permissions, and a step can only use the tools you allow it.
+- Three templates to start from: Review then fix, Research team, Security gate.
+
+**Memory**
+- When you say something meant to last ("always…", "remember that…"), CIPHER-H offers to remember
+  it. Nothing is kept until you say so, and nothing secret is ever suggested or saved.
+- Memories are encrypted with your vault key and scoped to a project or an agent. You can edit,
+  switch off or delete each one, on the new Memory page.
+
+**Settings, in one place**
+- Preferences in Settings show where each value comes from: this project, you, or the default.
+  You can save for yourself or for the project, reset, and search.
+- New: default agents for chats and Lab, project context for new chats, terminal shell, preview
+  command, memory suggestions, and model fallback.
+- Model fallback follows your policy. It is off by default. "Same privacy" never moves work from
+  this computer to the cloud. A request CIPHER-H refused for privacy is never retried elsewhere.
+
+**The local API (v1)**
+- `/api/v1` with one contract (`docs/api/openapi.json`), checked against the code. The old paths
+  still work.
+- Request ids, one error format, request validation, rate limits, token rotation, metrics and
+  live event streams.
+- Security fix: searching and exporting conversations from History now needs the full-access
+  token, as reading a conversation always did.
+- The Python and Node clients use v1 and can follow a run live.
+
+**Also**
+- Measured: CIPHER-H starts in about 1.1 s and opens a project in about 1.7 s.
+
 ## 0.8.2 — 17 December 2026
 
 **Fixed: updates finish and reopen CIPHER-H, for real this time**
