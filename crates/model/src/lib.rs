@@ -395,6 +395,41 @@ pub fn pick_model(provider: &str, available: &[String]) -> String {
     available.iter().find(|m| usable(m)).cloned().unwrap_or_else(|| default.to_string())
 }
 
+/// Models on the same key that are more capable than the one picked, best first, so a paid key is
+/// not left on the fast default without anyone saying so. Names only; no plan is guessed.
+pub fn upgrades(picked: &str, available: &[String]) -> Vec<String> {
+    let usable = |m: &&String| !["preview", "image", "live", "tts", "computer-use", "research", "exp", "embedding", "imagen", "veo", "aqa"].iter().any(|w| m.contains(w));
+    // Whole words only: "gemini" contains "mini".
+    let rank = |m: &str| {
+        let has = |w: &str| m.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == w);
+        if has("pro") || has("opus") { 0 } else if has("lite") || has("mini") || has("small") || has("haiku") { 3 } else if has("flash") || has("sonnet") { 1 } else { 2 }
+    };
+    let floor = rank(picked);
+    let mut better: Vec<&String> = available.iter().filter(usable).filter(|m| m.as_str() != picked && rank(m) < floor).collect();
+    better.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| b.cmp(a)));
+    better.into_iter().take(4).cloned().collect()
+}
+
+/// The stronger models to offer after a key connects. Where the provider lists what the key can use
+/// that is the list; where it does not (Vertex AI with an API key), the likely names are each
+/// asked one fixed question, and only those that answer are offered: never a guess.
+fn offered_upgrades(provider: &str, picked: &str, available: &[String]) -> Vec<String> {
+    if !available.is_empty() {
+        return upgrades(picked, available);
+    }
+    let mut out = Vec::new();
+    if let Some(stem) = picked.strip_suffix("-flash-lite") {
+        for name in [format!("{stem}-pro"), format!("{stem}-flash")] {
+            if let Ok(choice) = Choice::parse(&format!("{provider}:{name}")) {
+                if crate::health_check(&choice).is_ok() {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Paste any key, and the rest happens: recognise the provider from the key's shape, store it,
 /// ask the provider which models the key may use, pick one, and prove it answers (following a
 /// retired model's named successor). Only the providers the shape names are tried — a key is
@@ -450,7 +485,7 @@ pub fn connect_any_key(key: &str, provider: Option<&str>) -> Result<serde_json::
                     },
                 };
                 Ok::<_, String>(serde_json::json!({"provider": p.id, "label": p.label, "model": model, "spec": choice.spec(),
-                    "millis": health.millis as u64, "models": available}))
+                    "millis": health.millis as u64, "upgrades": offered_upgrades(p.id, &model, &available), "models": available}))
             })();
             match tried {
                 Ok(v) => return Ok(v),
@@ -693,6 +728,15 @@ mod tests {
         let said = "the provider does not know this model (HTTP 404). It said: This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
         assert_eq!(successor(said).as_deref(), Some("gemini-3.5-flash-lite"));
         assert_eq!(successor("HTTP 401: invalid key"), None);
+    }
+
+    #[test]
+    fn stronger_models_are_offered_best_first_and_never_the_one_picked() {
+        let have = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let all = have(&["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro", "gemini-3.1-pro", "gemini-3.5-pro-preview", "gemini-3-pro-image", "text-embedding-004"]);
+        assert_eq!(upgrades("gemini-3.5-flash-lite", &all), ["gemini-3.5-pro", "gemini-3.1-pro", "gemini-3.5-flash"]);
+        assert!(upgrades("gemini-3.5-pro", &all).is_empty());
+        assert!(upgrades("gemini-3.5-flash-lite", &have(&["gemini-3.5-flash-lite"])).is_empty());
     }
 
     #[test]

@@ -2714,6 +2714,11 @@
       toast(`Connected ${r.label} · ${r.model} (${r.millis} ms)`);
       await loadModels();
       await switchModel(r.spec);
+      if ((r.upgrades || []).length) {
+        status.textContent = `Using ${r.model}, a fast, light model. Your key can also use these stronger ones:`;
+        clear(choose).append(...r.upgrades.map((n) => h("button", { type: "button", class: "chip-btn", "data-upgrade": n, onclick: async () => { choose.hidden = true; status.textContent = ""; await switchModel(`${r.provider}:${n}`); } }, n)));
+        choose.hidden = false;
+      }
     };
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
     return h("div", { class: "paste-key" }, h("div", { class: "row" }, h("span", { class: "grow" }, input), h("button", { type: "button", class: "btn primary", onclick: () => go() }, "Connect")), choose, status);

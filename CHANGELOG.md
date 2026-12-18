@@ -3,6 +3,17 @@
 What changed in each release of CIPHER, newest first. Each entry says what was verified and
 what was not; FINAL_STATUS.md has the full ledger.
 
+## 0.9.1 — 18 December 2026
+
+- **Opening a project no longer fails with "the engine did not start in time".** Connected apps
+  (Blender, GitHub…) start before a project opens, and one slow app could use up the 40 seconds
+  allowed. CIPHER-H now waits up to 2½ minutes, says on screen that your apps are still starting,
+  and if one really is stuck, names it as the likely cause.
+- **Pasting a key now shows the stronger models it can use.** A key connects on the fast, light
+  default, as before, but the connect step now lists the stronger models your key can use (Pro,
+  then Flash), one click each. For Google Cloud (Vertex) keys, which cannot list models, the
+  likely names are each tried on your key and only those that answer are offered.
+
 ## 0.9.0 — 18 December 2026
 
 **Lab: files, terminal and preview**

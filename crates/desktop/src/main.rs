@@ -413,7 +413,9 @@ impl Engine {
             }
         });
 
-        let deadline = Instant::now() + Duration::from_secs(40);
+        // Connected apps (Blender, GitHub…) start one after another before the engine is ready,
+        // and one can take most of a minute: wait for them, and say so in the error if they do not.
+        let deadline = Instant::now() + Duration::from_secs(150);
         let reason = |errors: &Arc<Mutex<VecDeque<String>>>| {
             let e = errors.lock().unwrap();
             let text: Vec<&str> = e.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect();
@@ -433,7 +435,7 @@ impl Engine {
                     }
                     if Instant::now() > deadline {
                         let _ = child.kill();
-                        return Err("the engine did not start in time".into());
+                        return Err("the engine did not start in time. A connected app may be slow to start: turn it off under Apps, then open the project again".into());
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

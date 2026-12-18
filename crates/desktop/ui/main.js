@@ -39,12 +39,14 @@
   async function go(label, command, args) {
     showError("");
     busy(label);
+    // Connected apps start before a project opens, and some take most of a minute.
+    const slow = label.startsWith("Starting") ? setTimeout(() => busy(`${label}\nStill starting your connected apps. Blender and similar apps can take up to a minute.`), 10000) : null;
     try {
       await invoke(command, args);
     } catch (e) {
       busy("");
       showError(String(e));
-    }
+    } finally { if (slow) clearTimeout(slow); }
   }
 
   // ---- tabs ----
@@ -236,6 +238,23 @@
     results.set(r.provider, { kind: "ok", fresh: true, text: `Connected · ${r.model} · answered in ${r.millis} ms`, spec: { model: r.spec, base: null } });
     renderKeys();
     renderHome();
+    offerUpgrades(r);
+  }
+
+  /** After a key connects on the fast default, name the stronger models it can use, one click each. */
+  function offerUpgrades(r) {
+    const box = $("upgrades");
+    if (!box) return;
+    const names = r.upgrades || [];
+    box.hidden = !names.length;
+    if (!names.length) return;
+    box.replaceChildren(`Using ${r.model}, a fast, light model. Your key can also use: `,
+      ...names.flatMap((n, i) => [i ? " · " : "", h("button", { type: "button", class: "link", "data-upgrade": n, onclick: () => {
+        const sel = $("model-name");
+        if (![...sel.options].some((o) => o.value === n)) sel.append(h("option", { value: n }, n));
+        sel.value = n; box.hidden = true;
+        if (active) { active.model = n; autoTest(); }
+      } }, n)]));
   }
 
   $("open-folder").addEventListener("click", async () => {
